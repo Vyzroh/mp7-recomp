@@ -183,6 +183,11 @@ void EnsureDolphinCoreDevices(const fs::path &user_directory, bool enable_mic) {
   bool found_si[4] = {false, false, false, false};
   bool found_slot_a = false;
   bool found_slot_b = false;
+  bool found_speed = false;
+  bool found_fast_disc = false;
+  bool found_precision = false;
+  bool found_audio_fill = false;
+  bool found_audio_pitch = false;
 
   const auto key_matches = [](const std::string &line,
                               std::string_view key) -> bool {
@@ -215,6 +220,21 @@ void EnsureDolphinCoreDevices(const fs::path &user_directory, bool enable_mic) {
     } else if (key_matches(l, "SlotB")) {
       lines[i] = slot_b_line;
       found_slot_b = true;
+    } else if (key_matches(l, "EmulationSpeed")) {
+      lines[i] = "EmulationSpeed = 1.0";
+      found_speed = true;
+    } else if (key_matches(l, "FastDiscSpeed")) {
+      lines[i] = "FastDiscSpeed = False";
+      found_fast_disc = true;
+    } else if (key_matches(l, "PrecisionFrameTiming")) {
+      lines[i] = "PrecisionFrameTiming = True";
+      found_precision = true;
+    } else if (key_matches(l, "AudioFillGaps")) {
+      lines[i] = "AudioFillGaps = True";
+      found_audio_fill = true;
+    } else if (key_matches(l, "AudioPreservePitch")) {
+      lines[i] = "AudioPreservePitch = True";
+      found_audio_pitch = true;
     }
   }
   if (in_core)
@@ -233,6 +253,16 @@ void EnsureDolphinCoreDevices(const fs::path &user_directory, bool enable_mic) {
     to_add.push_back("SlotA = 8");
   if (!found_slot_b)
     to_add.push_back(slot_b_line);
+  if (!found_speed)
+    to_add.push_back("EmulationSpeed = 1.0");
+  if (!found_fast_disc)
+    to_add.push_back("FastDiscSpeed = False");
+  if (!found_precision)
+    to_add.push_back("PrecisionFrameTiming = True");
+  if (!found_audio_fill)
+    to_add.push_back("AudioFillGaps = True");
+  if (!found_audio_pitch)
+    to_add.push_back("AudioPreservePitch = True");
 
   if (!to_add.empty())
     lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(core_insert_pos),
