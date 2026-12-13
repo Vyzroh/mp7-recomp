@@ -149,6 +149,17 @@
       ]
     },
     {
+      "id": "microphone",
+      "group": "Audio",
+      "label": "GameCube Microphone (Slot B)",
+      "help": "Uses your system's default microphone via Cubeb for Mario Party 7 Mic Minigames. Hold Back/Select or L1 (gamepad) or M/Space (keyboard) to talk.",
+      "in": "args",
+      "choices": [
+        { "label": "Enabled (System Default Mic)", "args": [] },
+        { "label": "Disabled", "args": ["--no-mic"] }
+      ]
+    },
+    {
       "id": "play_mode",
       "group": "Multiplayer",
       "label": "Multiplayer Mode",
@@ -226,6 +237,17 @@
       "version": "10",
       "graphics": {
         "vulkan": "1.1"
+      }
+    },
+    "linux": {
+      "graphics": {
+        "vulkan": "1.1"
+      }
+    },
+    "macos": {
+      "version": "13",
+      "graphics": {
+        "metal": "2"
       }
     }
   },

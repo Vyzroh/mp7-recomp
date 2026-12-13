@@ -23,8 +23,15 @@ endif()
 
 add_subdirectory(lib/ModernGekko)
 
+# Recomp Achievements SDK (no-op outside RecompLauncher; zero external accounts).
+set(RL_ACH_TESTS OFF CACHE BOOL "" FORCE)
+set(RL_ACH_SAMPLES OFF CACHE BOOL "" FORCE)
+set(RL_ACH_RETROACHIEVEMENTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(lib/RecompAchievements/sdk)
+
 # Move upstream moderngekko-run out of the root build dir so our MP7-specific
-# runner (with 4-port local multiplayer + GameCube Netplay) owns MP7RecompRunner.
+# runner (with 4-port local multiplayer + GameCube Netplay + Mic + Achievements)
+# owns MP7RecompRunner.
 set_target_properties(moderngekko-run PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/upstream")
 
@@ -77,7 +84,7 @@ else()
   target_compile_definitions(mp7-runner PRIVATE _M_GENERIC=1)
 endif()
 target_link_libraries(mp7-runner PRIVATE
-  ModernGekko::Runtime core uicommon imgui ${_mp7_sdl_target})
+  ModernGekko::Runtime core uicommon imgui rl_achievements ${_mp7_sdl_target})
 if(WIN32)
   target_compile_definitions(mp7-runner PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
   if(MSVC)

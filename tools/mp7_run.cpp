@@ -1,5 +1,8 @@
-// Mario Party 7 (GP7E01) Native Runner with 4-Port Local Multiplayer (2-4P / 8P)
-// and GameCube Online Netplay support.
+// Mario Party 7 (GP7E01) Native Runner with:
+// - 4-Port Local Multiplayer (2-4P / 8-Player Mode)
+// - GameCube Online Netplay (m_pad_map + --netplay-menu)
+// - GameCube Microphone in Slot B (Windows/system default mic via Cubeb)
+// - Recomp Achievements (RAM reader + 60 Hz frame loop; no-op outside RecompLauncher)
 
 #include "cache_affinity.hpp"
 #include "dol_patch.hpp"
@@ -8,11 +11,12 @@
 #include "moderngekko/runtime.hpp"
 #include "netplay_session.hpp"
 
-namespace moderngekko::frontend {
-int RunNetplayMenu(RuntimeConfig runtime_config, ConfigResult frontend_config);
-} // namespace moderngekko::frontend
+#include <rl_achievements.h>
 
 #include "Common/StringUtil.h"
+#include "Core/Core.h"
+#include "Core/HW/Memmap.h"
+#include "Core/System.h"
 
 #include <SDL3/SDL.h>
 
@@ -20,11 +24,14 @@ int RunNetplayMenu(RuntimeConfig runtime_config, ConfigResult frontend_config);
 #include <charconv>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -40,6 +47,10 @@ int RunNetplayMenu(RuntimeConfig runtime_config, ConfigResult frontend_config);
 #endif
 #include <windows.h>
 #endif
+
+namespace moderngekko::frontend {
+int RunNetplayMenu(RuntimeConfig runtime_config, ConfigResult frontend_config);
+} // namespace moderngekko::frontend
 
 namespace fs = std::filesystem;
 
@@ -57,12 +68,33 @@ volatile std::sig_atomic_t s_stop_requested = 0;
 
 void HandleStopSignal(int) { s_stop_requested = 1; }
 
+// Recomp Achievements memory callback: safely reads GameCube MEM1 (24 MB)
+// while the core is running; returns 0 when stopped or out of bounds.
+std::uint32_t ReadGameCubeRam(std::uint32_t address, std::uint8_t *buffer,
+                              std::uint32_t num_bytes, void *) {
+  if (!buffer || num_bytes == 0)
+    return 0;
+  auto &system = Core::System::GetInstance();
+  if (Core::GetState(system) != Core::State::Running)
+    return 0;
+  auto &memory = system.GetMemory();
+  const std::uint8_t *ram = memory.GetRAM();
+  const std::uint32_t ram_size = memory.GetRamSize();
+  if (!ram || ram_size == 0)
+    return 0;
+  const std::uint32_t phys = address & 0x1FFFFFFFu;
+  if (phys >= ram_size || num_bytes > ram_size - phys)
+    return 0;
+  std::memcpy(buffer, ram + phys, num_bytes);
+  return num_bytes;
+}
+
 void Usage() {
   std::cerr << "usage: " MODERNGEKKO_RUNNER_NAME
                " [--game <extracted-root>] [--module <path>]\n"
                "       [--user-dir <path>] [--title <text>] [--load-state <path>]\n"
                "       [--graphics <backend>] [--audio <backend>] [--mute]\n"
-               "       [--mods <directory>] [--no-mods]\n"
+               "       [--mic | --no-mic] [--mods <directory>] [--no-mods]\n"
                "       [--wayland] [-X11] [--headless] [--allow-interpreter]\n"
                "       [--auto-controllers] [--cache-affinity | --no-cache-affinity]\n"
                "       [--netplay-menu | --netplay-host | --netplay-join <host>] [--netplay-port <port>]\n"
@@ -122,9 +154,12 @@ fs::path ExecutableDirectory(const char *argv0) {
   return ec ? fs::current_path() : exe.parent_path();
 }
 
-// Enable all 4 GameCube controller ports (SIDevice0..3 = 6) in Dolphin.ini so
-// Mario Party 7 immediately supports 2-4 local players and 8-Player Mode.
-void EnsureFourGameCubePorts(const fs::path &user_directory) {
+// Configure Dolphin.ini [Core]:
+// - SIDevice0..3 = 6 (GameCube controllers on all 4 ports for 1-4P / 8P)
+// - SlotA = 8 (MemoryCardFolder) if unset
+// - SlotB = 4 (EXIDeviceType::Microphone -> system/Windows default mic via Cubeb)
+//           or 255 (EXIDeviceType::None) when --no-mic is passed.
+void EnsureDolphinCoreDevices(const fs::path &user_directory, bool enable_mic) {
   const fs::path dolphin_ini = user_directory / "Config" / "Dolphin.ini";
   std::error_code ec;
   fs::create_directories(dolphin_ini.parent_path(), ec);
@@ -139,10 +174,22 @@ void EnsureFourGameCubePorts(const fs::path &user_directory) {
     }
   }
 
+  const std::string slot_b_line =
+      enable_mic ? "SlotB = 4" : "SlotB = 255";
+
   bool in_core = false;
   bool has_core_section = false;
   std::size_t core_insert_pos = lines.size();
-  bool found[4] = {false, false, false, false};
+  bool found_si[4] = {false, false, false, false};
+  bool found_slot_a = false;
+  bool found_slot_b = false;
+
+  const auto key_matches = [](const std::string &line,
+                              std::string_view key) -> bool {
+    return line.starts_with(key) &&
+           (line.size() == key.size() || line[key.size()] == ' ' ||
+            line[key.size()] == '=');
+  };
 
   for (std::size_t i = 0; i < lines.size(); ++i) {
     const std::string &l = lines[i];
@@ -157,13 +204,17 @@ void EnsureFourGameCubePorts(const fs::path &user_directory) {
     if (!in_core)
       continue;
     for (int p = 0; p < 4; ++p) {
-      const std::string prefix = "SIDevice" + std::to_string(p);
-      if (l.starts_with(prefix) &&
-          (l.size() == prefix.size() || l[prefix.size()] == ' ' ||
-           l[prefix.size()] == '=')) {
-        lines[i] = prefix + " = 6";
-        found[p] = true;
+      const std::string key = "SIDevice" + std::to_string(p);
+      if (key_matches(l, key)) {
+        lines[i] = key + " = 6";
+        found_si[p] = true;
       }
+    }
+    if (key_matches(l, "SlotA")) {
+      found_slot_a = true;
+    } else if (key_matches(l, "SlotB")) {
+      lines[i] = slot_b_line;
+      found_slot_b = true;
     }
   }
   if (in_core)
@@ -175,9 +226,14 @@ void EnsureFourGameCubePorts(const fs::path &user_directory) {
   }
   std::vector<std::string> to_add;
   for (int p = 0; p < 4; ++p) {
-    if (!found[p])
+    if (!found_si[p])
       to_add.push_back("SIDevice" + std::to_string(p) + " = 6");
   }
+  if (!found_slot_a)
+    to_add.push_back("SlotA = 8");
+  if (!found_slot_b)
+    to_add.push_back(slot_b_line);
+
   if (!to_add.empty())
     lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(core_insert_pos),
                  to_add.begin(), to_add.end());
@@ -209,45 +265,10 @@ std::vector<std::string> DetectConnectedSdlGamepads() {
   return pads;
 }
 
-void EnsureLocalMultiplayerPads(const fs::path &user_directory,
-                                bool force_refresh) {
-  const fs::path pad_ini = user_directory / "Config" / "GCPadNew.ini";
-  std::error_code ec;
-  const std::vector<std::string> connected = DetectConnectedSdlGamepads();
-
-  // If GCPadNew.ini already exists and we aren't forcing a refresh, check if
-  // additional controllers were plugged in (e.g. player plugged in P2-P4 after
-  // initial single-controller setup) and only upgrade when more pads are live.
-  if (!force_refresh && fs::is_regular_file(pad_ini, ec)) {
-    const auto existing =
-        moderngekko::frontend::ReadConfiguredControllers(user_directory);
-    if (!existing.empty() && existing.size() >= connected.size())
-      return;
-  }
-
-  if (!connected.empty()) {
-    std::string msg;
-    if (moderngekko::frontend::GenerateControllerConfig(user_directory,
-                                                        connected, &msg)) {
-      std::cout << "multiplayer: bound " << connected.size()
-                << " GameCube controller(s): ";
-      for (std::size_t i = 0; i < connected.size(); ++i)
-        std::cout << (i ? ", " : "") << "P" << (i + 1) << "=" << connected[i];
-      std::cout << '\n';
-    }
-    return;
-  }
-
-  if (fs::is_regular_file(pad_ini, ec))
-    return;
-
-#if defined(_WIN32)
-  fs::create_directories(pad_ini.parent_path(), ec);
-  std::ofstream out(pad_ini, std::ios::trunc);
-  if (out) {
-    out << "[GCPad1]\n"
-           "Device = DInput/0/Keyboard Mouse\n"
-           "Buttons/A = Z\n"
+void WriteFullPadBindings(std::ofstream &out, const std::string &device) {
+  out << "Device = " << device << '\n';
+  if (device == kKeyboardDevice) {
+    out << "Buttons/A = Z\n"
            "Buttons/B = X\n"
            "Buttons/X = C\n"
            "Buttons/Y = V\n"
@@ -271,8 +292,88 @@ void EnsureLocalMultiplayerPads(const fs::path &user_directory,
            "D-Pad/Down = G\n"
            "D-Pad/Left = F\n"
            "D-Pad/Right = H\n"
-           "[GCPad2]\n[GCPad3]\n[GCPad4]\n";
+           "Microphone/Button = M | SPACE\n";
+  } else {
+    out << "Buttons/A = `Button A`\n"
+           "Buttons/B = `Button B`\n"
+           "Buttons/X = `Button X`\n"
+           "Buttons/Y = `Button Y`\n"
+           "Buttons/Z = `Shoulder R`\n"
+           "Buttons/Start = Start\n"
+           "Main Stick/Up = `Left Y+`\n"
+           "Main Stick/Down = `Left Y-`\n"
+           "Main Stick/Left = `Left X-`\n"
+           "Main Stick/Right = `Left X+`\n"
+           "Main Stick/Calibration = 100.00\n"
+           "C-Stick/Up = `Right Y+`\n"
+           "C-Stick/Down = `Right Y-`\n"
+           "C-Stick/Left = `Right X-`\n"
+           "C-Stick/Right = `Right X+`\n"
+           "C-Stick/Calibration = 100.00\n"
+           "Triggers/L = `Trigger L`\n"
+           "Triggers/R = `Trigger R`\n"
+           "Triggers/L-Analog = `Trigger L`\n"
+           "Triggers/R-Analog = `Trigger R`\n"
+           "D-Pad/Up = `Pad N`\n"
+           "D-Pad/Down = `Pad S`\n"
+           "D-Pad/Left = `Pad W`\n"
+           "D-Pad/Right = `Pad E`\n"
+           "Rumble/Motor = `Motor L` | `Motor R`\n"
+           "Microphone/Button = Back | `Shoulder L`\n";
   }
+}
+
+void EnsureLocalMultiplayerPads(const fs::path &user_directory,
+                                bool force_refresh) {
+  const fs::path pad_ini = user_directory / "Config" / "GCPadNew.ini";
+  std::error_code ec;
+
+  if (!force_refresh && fs::is_regular_file(pad_ini, ec)) {
+    std::ifstream check_in(pad_ini);
+    std::string contents((std::istreambuf_iterator<char>(check_in)),
+                         std::istreambuf_iterator<char>());
+    if (contents.find("Device =") != std::string::npos &&
+        contents.find("Microphone/Button") != std::string::npos)
+      return;
+  }
+
+  const std::vector<std::string> connected = DetectConnectedSdlGamepads();
+
+  fs::create_directories(pad_ini.parent_path(), ec);
+  std::ofstream out(pad_ini, std::ios::trunc);
+  if (!out)
+    return;
+
+  if (!connected.empty()) {
+    for (std::size_t i = 0; i < 4; ++i) {
+      out << "[GCPad" << (i + 1) << "]\n";
+      if (i < connected.size()) {
+        WriteFullPadBindings(out, connected[i]);
+      } else if (i == 1 && connected.size() == 1) {
+        // Dolphin reads Slot B's GameCube Microphone button from Pad::GetMicButton(1)
+        // ([GCPad2]). In solo 1-controller play, pass through ONLY Microphone/Button
+        // from P1's device without binding gameplay buttons on Port 2.
+        out << "Device = " << connected[0] << '\n'
+            << "Microphone/Button = Back | `Shoulder L`\n";
+      }
+    }
+    std::cout << "multiplayer: bound " << connected.size()
+              << " GameCube controller(s): ";
+    for (std::size_t i = 0; i < connected.size(); ++i)
+      std::cout << (i ? ", " : "") << "P" << (i + 1) << "=" << connected[i];
+    std::cout << '\n';
+    return;
+  }
+
+#if defined(_WIN32)
+  out << "[GCPad1]\n";
+  WriteFullPadBindings(out, kKeyboardDevice);
+  out << "[GCPad2]\n"
+      << "Device = " << kKeyboardDevice << '\n'
+      << "Microphone/Button = M | SPACE\n"
+      << "[GCPad3]\n[GCPad4]\n";
+#else
+  out << "[GCPad1]\n[GCPad2]\n[GCPad3]\n[GCPad4]\n";
 #endif
 }
 
@@ -292,6 +393,7 @@ int RunMain(int argc, char **argv) {
   fs::path module_path;
   bool use_default_mods = true;
   bool auto_controllers = false;
+  bool enable_mic = true;
   bool netplay_menu = false;
   std::optional<moderngekko::frontend::NetplayRole> netplay_role;
   std::string netplay_address;
@@ -338,6 +440,10 @@ int RunMain(int argc, char **argv) {
       config.window_system = moderngekko::WindowSystem::Wayland;
     else if (arg == "--mute")
       config.audio.mute = true;
+    else if (arg == "--mic")
+      enable_mic = true;
+    else if (arg == "--no-mic")
+      enable_mic = false;
     else if (arg == "--automation-dir")
       config.automation.directory = value("--automation-dir");
     else if (arg == "--headless")
@@ -450,8 +556,10 @@ int RunMain(int argc, char **argv) {
     config.graphics.backend = "Vulkan";
 #endif
 
-  // Enable all 4 GameCube SI controller ports for local & online multiplayer.
-  EnsureFourGameCubePorts(config.user_directory);
+  // Enable all 4 GameCube SI controller ports and Slot B Microphone (if enabled).
+  // During headless tests without audio, avoid opening a host microphone stream.
+  const bool active_mic = enable_mic && !config.headless && config.audio.backend != "Null";
+  EnsureDolphinCoreDevices(config.user_directory, active_mic);
 
   if (netplay_menu && !netplay_role) {
     return moderngekko::frontend::RunNetplayMenu(std::move(config),
@@ -500,13 +608,20 @@ int RunMain(int argc, char **argv) {
 
   EnsureLocalMultiplayerPads(config.user_directory, auto_controllers);
 
+  // Initialize Recomp Achievements (safe no-op outside RecompLauncher).
+  rl_ach_set_info("mp7-recomp", "0.3.0");
+  const int ach_connected = rl_ach_init("gc", ReadGameCubeRam, nullptr);
+  if (config.load_state_path)
+    rl_ach_casual("savestate");
+
   auto created = moderngekko::Runtime::Create(std::move(config));
   if (!created) {
+    rl_ach_shutdown();
     std::cerr << "initialization failed: " << created.error->message << '\n';
     return 1;
   }
   std::cout << "audio backend: " << created.runtime->GetConfig().audio.backend
-            << '\n';
+            << (active_mic ? " (Slot B GameCube Microphone enabled)\n" : "\n");
 
   std::signal(SIGINT, HandleStopSignal);
   std::signal(SIGTERM, HandleStopSignal);
@@ -520,8 +635,22 @@ int RunMain(int argc, char **argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
   });
+
+  // Poll Recomp Achievements at ~60 Hz while the game runs.
+  std::jthread ach_poller([ach_connected](std::stop_token stop_token) {
+    if (!ach_connected && !std::getenv("RL_ACH_TEST"))
+      return;
+    while (!stop_token.stop_requested()) {
+      rl_ach_frame();
+      std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+  });
+
   const moderngekko::RuntimeRunResult result = created.runtime->Run();
+  ach_poller.request_stop();
+  ach_poller.join();
   signal_watcher.request_stop();
+  rl_ach_shutdown();
   if (result.error) {
     std::cerr << "runtime failed: " << result.error->message << '\n';
     return 1;
