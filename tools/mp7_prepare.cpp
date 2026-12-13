@@ -287,11 +287,16 @@ void WriteGameSettings(const fs::path& data_dir, const fs::path& main_dol)
       << "[Core]\n"
       << "StaticRecompIdlePC = 0x" << std::uppercase << std::hex << std::setw(8)
       << std::setfill('0') << idle_pc << "\n"
-      << "FastDiscSpeed = True\n\n"
+      << "FastDiscSpeed = False\n"
+      << "EmulationSpeed = 1.0\n"
+      << "SyncOnSkipIdle = True\n"
+      << "PrecisionFrameTiming = True\n"
+      << "AudioFillGaps = True\n"
+      << "AudioPreservePitch = True\n\n"
       << "[Video_Hacks]\n"
       << "EFBAccessEnable = True\n"
       << "EFBEmulateFormatChanges = True\n"
-      << "ImmediateXFBEnable = True\n\n"
+      << "ImmediateXFBEnable = False\n\n"
       << "[Video_Settings]\n"
       << "SafeTextureCacheColorSamples = 512\n";
 }
