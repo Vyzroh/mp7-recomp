@@ -294,11 +294,11 @@ def verify_extracted_game(game_dir: Path) -> tuple[str, str, int | None]:
 
 
 def build_runtime(game_ini: Path, jobs: int) -> None:
-    step("Building ModernGekko runtime, launcher, and DolRecomp")
+    step("Building ModernGekko runtime, launcher, preparer, and DolRecomp")
     configure_argv = [
         "cmake",
         "-S",
-        str(MODERNGEKKO_SRC),
+        str(REPO_ROOT),
         "-B",
         str(BUILD_MG),
         "-G",
@@ -328,6 +328,7 @@ def build_runtime(game_ini: Path, jobs: int) -> None:
         "moderngekko-port",
         "moderngekko-run",
         "moderngekko-launcher",
+        "mp7-prepare",
         "-j",
         str(jobs),
     ]
@@ -371,11 +372,15 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path) -> No
     exe = ".exe" if platform.system() == "Windows" else ""
     DIST_DIR.mkdir(parents=True, exist_ok=True)
 
-    for name in (f"MP7Recomp{exe}", f"MP7RecompRunner{exe}"):
+    for name in (f"MP7Recomp{exe}", f"MP7RecompRunner{exe}", f"MP7RecompPrepare{exe}"):
         src = BUILD_MG / name
         if not src.is_file():
             raise RuntimeError(f"Expected binary missing: {src}")
         shutil.copy2(src, DIST_DIR / name)
+
+    manifest = REPO_ROOT / "recomplauncher.json"
+    if manifest.is_file():
+        shutil.copy2(manifest, DIST_DIR / "recomplauncher.json")
 
     shutil.copy2(module_path, DIST_DIR / module_path.name)
 
