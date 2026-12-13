@@ -81,14 +81,14 @@ Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 playe
 
 ## GameCube Microphone & Recomp Achievements
 
-- **GameCube Microphone (Slot B):** Enabled by default using your system's default recording microphone (Windows / macOS / Linux via Cubeb) for Mario Party 7's Mic Minigames. Hold **Back / Select** or **L1** on a controller (or **M** / **Space** on keyboard) to talk. Toggle it off anytime via `--no-mic` or in RecompLauncher under **Audio → GameCube Microphone (Slot B)**.
+- **GameCube Microphone (Slot B):** Enabled by default using your system's default recording microphone (Windows / macOS / Linux via Cubeb) for Mario Party 7's Mic Minigames. Hold **Back / Select** or **L1** on a controller (or **M** on keyboard) to talk. Toggle it off anytime via `--no-mic` or in RecompLauncher under **Audio → GameCube Microphone (Slot B)**.
 - **Recomp Achievements:** Integrates the [RecompAchievements](https://github.com/elripalda/RecompAchievements) SDK (`gc` memory reader, 60 Hz frame polling) for RecompLauncher achievements, Beaten/Mastered tracking, and leaderboards. Automatically acts as a no-op outside RecompLauncher.
-- **RecompLauncher Native Recomp:** Release archives bundle `dolrecomp` and the open-source `recomp-sdk/` templates (zero game data). If Clang, CMake, and Ninja are installed, `MP7RecompPrepare` automatically compiles `gGP7E01_recomp` natively during Easy Setup; otherwise the runner falls back seamlessly to its built-in JIT64 core.
+- **RecompLauncher Native Recomp (Zero External Dev Tools):** Release archives bundle `dolrecomp` and the open-source `recomp-sdk/` templates (zero game data). During Easy Setup, `MP7RecompPrepare` automatically downloads and caches portable **Zig 0.14.0** (`zig cc`) inside `{data}/Cache/zig/` and compiles `gGP7E01_recomp` natively with `-march=native` / `-mcpu=native` (no Clang, CMake, Ninja, Python, or Visual Studio required). If offline, the runner falls back seamlessly to Dolphin's full-speed JIT64/JITARM64 core.
 
 ## Controllers & Settings
 
-- Launch **`python play.py`** (or `dist/MP7Recomp/MP7Recomp.exe`) to open the built-in GUI launcher, where you can:
-  - Select your graphics backend (**Vulkan**, **OpenGL**, or **D3D11**) and internal resolution (default `1920x1080`)
+- Launch **`python play.py`** (or `dist/MP7Recomp/MP7Recomp.exe`) to open the built-in GUI launcher (or configure in **RecompLauncher**), where you can:
+  - Select your graphics backend (**Vulkan** for NVIDIA/Linux, **Direct3D 12** recommended for AMD Radeon on Windows 11, **Direct3D 11**, **OpenGL**, or **Metal** on macOS), internal resolution (default `1280x720` 2x for smooth handheld/iGPU performance; 1x–6x selectable), **Shader Compilation** (**Hybrid UberShaders** or **Async Skip Drawing** for handhelds/iGPUs), and **VSync**
   - Toggle fullscreen and FPS counter
   - Configure GameCube controller bindings (supports Xbox, PlayStation, Switch, and generic SDL3 controllers via `Config/GCPadNew.ini`)
   - Manage save states and netplay
