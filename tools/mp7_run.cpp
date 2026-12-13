@@ -8,6 +8,10 @@
 #include "moderngekko/runtime.hpp"
 #include "netplay_session.hpp"
 
+namespace moderngekko::frontend {
+int RunNetplayMenu(RuntimeConfig runtime_config, ConfigResult frontend_config);
+} // namespace moderngekko::frontend
+
 #include "Common/StringUtil.h"
 
 #include <SDL3/SDL.h>
@@ -61,7 +65,7 @@ void Usage() {
                "       [--mods <directory>] [--no-mods]\n"
                "       [--wayland] [-X11] [--headless] [--allow-interpreter]\n"
                "       [--auto-controllers] [--cache-affinity | --no-cache-affinity]\n"
-               "       [--netplay-host | --netplay-join <host>] [--netplay-port <port>]\n"
+               "       [--netplay-menu | --netplay-host | --netplay-join <host>] [--netplay-port <port>]\n"
                "       [--nickname <name>] [--buffer <auto|1-20>] [--controller <device>]...\n"
                "       With no --game, boots the path in default-game.txt.\n";
 }
@@ -288,6 +292,7 @@ int RunMain(int argc, char **argv) {
   fs::path module_path;
   bool use_default_mods = true;
   bool auto_controllers = false;
+  bool netplay_menu = false;
   std::optional<moderngekko::frontend::NetplayRole> netplay_role;
   std::string netplay_address;
   std::optional<std::uint16_t> netplay_port;
@@ -343,6 +348,8 @@ int RunMain(int argc, char **argv) {
       auto_controllers = true;
     else if (arg == "--cache-affinity" || arg == "--no-cache-affinity")
       ;
+    else if (arg == "--netplay-menu")
+      netplay_menu = true;
     else if (arg == "--netplay-host")
       netplay_role = moderngekko::frontend::NetplayRole::Host;
     else if (arg == "--netplay-join") {
@@ -445,6 +452,11 @@ int RunMain(int argc, char **argv) {
 
   // Enable all 4 GameCube SI controller ports for local & online multiplayer.
   EnsureFourGameCubePorts(config.user_directory);
+
+  if (netplay_menu && !netplay_role) {
+    return moderngekko::frontend::RunNetplayMenu(std::move(config),
+                                                 std::move(frontend_config));
+  }
 
   if (netplay_role) {
     moderngekko::frontend::NetplayOptions options;
