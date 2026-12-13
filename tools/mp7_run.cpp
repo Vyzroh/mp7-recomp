@@ -13,14 +13,18 @@
 
 #include <rl_achievements.h>
 
+#include "Common/HookableEvent.h"
 #include "Common/StringUtil.h"
 #include "Core/Core.h"
+#include "Core/HW/GCPad.h"
 #include "Core/HW/Memmap.h"
 #include "Core/System.h"
+#include "InputCommon/ControllerInterface/ControllerInterface.h"
 
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <csignal>
@@ -275,9 +279,15 @@ void EnsureDolphinCoreDevices(const fs::path &user_directory, bool enable_mic) {
 }
 
 std::vector<std::string> DetectConnectedSdlGamepads() {
+  SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "0");
+  SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
+  SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "1");
+  SDL_SetHint("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1");
+
   std::vector<std::string> pads;
   if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK))
     return pads;
+  SDL_UpdateJoysticks();
   std::unordered_map<std::string, int> counts;
   int count = 0;
   if (SDL_JoystickID *ids = SDL_GetJoysticks(&count)) {
@@ -406,6 +416,89 @@ void EnsureLocalMultiplayerPads(const fs::path &user_directory,
 #else
   out << "[GCPad1]\n[GCPad2]\n[GCPad3]\n[GCPad4]\n";
 #endif
+}
+
+std::string ReadPad1Device(const fs::path &pad_ini) {
+  std::ifstream in(pad_ini);
+  if (!in)
+    return {};
+  bool in_pad1 = false;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (!line.empty() && line.front() == '[') {
+      if (in_pad1)
+        break;
+      in_pad1 = (line == "[GCPad1]");
+      continue;
+    }
+    if (!in_pad1)
+      continue;
+    constexpr std::string_view kPrefix = "Device = ";
+    if (line.starts_with(kPrefix)) {
+      std::string dev = line.substr(kPrefix.size());
+      while (!dev.empty() && (dev.back() == ' ' || dev.back() == '\t'))
+        dev.pop_back();
+      return dev;
+    }
+  }
+  return {};
+}
+
+void AutoBindConnectedSdlPads(const fs::path &user_directory,
+                              bool force_refresh) {
+  if (!Pad::IsInitialized() || !g_controller_interface.IsInit())
+    return;
+
+  std::vector<std::string> sdl_pads;
+  for (const std::string &dev : g_controller_interface.GetAllDeviceStrings()) {
+    if (dev.starts_with("SDL/")) {
+      sdl_pads.push_back(dev);
+      if (sdl_pads.size() == 4)
+        break;
+    }
+  }
+  if (sdl_pads.empty())
+    return;
+
+  const fs::path pad_ini = user_directory / "Config" / "GCPadNew.ini";
+  const std::string pad1_device = ReadPad1Device(pad_ini);
+  bool pad1_connected = false;
+  if (!pad1_device.empty()) {
+    ciface::Core::DeviceQualifier q;
+    q.FromString(pad1_device);
+    pad1_connected = g_controller_interface.HasConnectedDevice(q);
+  }
+
+  if (!force_refresh && !pad1_device.empty() &&
+      pad1_device != kKeyboardDevice && pad1_connected) {
+    return;
+  }
+
+  std::error_code ec;
+  fs::create_directories(pad_ini.parent_path(), ec);
+  {
+    std::ofstream out(pad_ini, std::ios::trunc);
+    if (!out)
+      return;
+    for (std::size_t i = 0; i < 4; ++i) {
+      out << "[GCPad" << (i + 1) << "]\n";
+      if (i < sdl_pads.size()) {
+        WriteFullPadBindings(out, sdl_pads[i]);
+      } else if (i == 1 && sdl_pads.size() == 1) {
+        out << "Device = " << sdl_pads[0] << '\n'
+            << "Microphone/Button = Back | `Shoulder L`\n";
+      }
+    }
+  }
+
+  Pad::LoadConfig();
+  std::cout << "multiplayer: auto-bound " << sdl_pads.size()
+            << " SDL controller(s): ";
+  for (std::size_t i = 0; i < sdl_pads.size(); ++i)
+    std::cout << (i ? ", " : "") << "P" << (i + 1) << "=" << sdl_pads[i];
+  std::cout << '\n';
 }
 
 int RunMain(int argc, char **argv) {
@@ -659,6 +752,19 @@ int RunMain(int argc, char **argv) {
   std::cout << "audio backend: " << created.runtime->GetConfig().audio.backend
             << (active_mic ? " (Slot B GameCube Microphone enabled)\n" : "\n");
 
+  const fs::path user_dir = created.runtime->GetConfig().user_directory;
+  const bool is_headless = created.runtime->GetConfig().headless;
+  std::atomic<bool> devices_dirty{false};
+  Common::EventHook devices_changed_hook;
+  if (!is_headless) {
+    AutoBindConnectedSdlPads(user_dir, auto_controllers);
+    devices_dirty.store(true, std::memory_order_relaxed);
+    devices_changed_hook =
+        g_controller_interface.RegisterDevicesChangedCallback([&devices_dirty] {
+          devices_dirty.store(true, std::memory_order_relaxed);
+        });
+  }
+
   std::signal(SIGINT, HandleStopSignal);
   std::signal(SIGTERM, HandleStopSignal);
   std::jthread signal_watcher([&](std::stop_token stop_token) {
@@ -667,6 +773,10 @@ int RunMain(int argc, char **argv) {
         s_stop_requested = 0;
         created.runtime->RequestStop();
         return;
+      }
+      if (!is_headless &&
+          devices_dirty.exchange(false, std::memory_order_relaxed)) {
+        AutoBindConnectedSdlPads(user_dir, false);
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
@@ -686,6 +796,8 @@ int RunMain(int argc, char **argv) {
   ach_poller.request_stop();
   ach_poller.join();
   signal_watcher.request_stop();
+  signal_watcher.join();
+  devices_changed_hook = {};
   rl_ach_shutdown();
   if (result.error) {
     std::cerr << "runtime failed: " << result.error->message << '\n';

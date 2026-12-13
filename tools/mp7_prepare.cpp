@@ -167,9 +167,15 @@ void EnsureDefaultControllerConfig(const fs::path& data_dir)
     return;
   fs::create_directories(pad_ini.parent_path(), ec);
 
+  SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "0");
+  SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
+  SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "1");
+  SDL_SetHint("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1");
+
   std::vector<std::string> gamepads;
   if (SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK))
   {
+    SDL_UpdateJoysticks();
     std::unordered_map<std::string, int> counts;
     int count = 0;
     if (SDL_JoystickID* ids = SDL_GetJoysticks(&count))

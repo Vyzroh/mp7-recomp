@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build ${{ matrix.name }}
@@ -24,13 +28,13 @@ jobs:
         include:
           - name: Windows-x64
             os: windows-latest
-            cmake_args: '-DCMAKE_BUILD_TYPE=Release'
+            cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded'
           - name: Linux-x64
             os: ubuntu-24.04
-            cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++'
+            cmake_args: '-DCMAKE_BUILD_TYPE=Release'
           - name: macOS-arm64
             os: macos-15
-            cmake_args: '-DCMAKE_BUILD_TYPE=Release'
+            cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-fexperimental-library'
 
     steps:
       - name: Checkout repository with submodules
@@ -55,7 +59,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential cmake ninja-build clang lld pkg-config \
+            build-essential cmake ninja-build pkg-config \
             libasound2-dev libpulse-dev libudev-dev libevdev-dev \
             libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev \
             libxcursor-dev libxinerama-dev libxkbcommon-dev \
@@ -66,18 +70,25 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install cmake ninja pkg-config
 
+      - name: Cache compiled objects (sccache)
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: ${{ matrix.name }}-${{ hashFiles('.gitmodules', '**/CMakeLists.txt') }}
+          variant: sccache
+          max-size: 2G
+
       - name: Configure & build (Windows)
         if: runner.os == 'Windows'
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }}
+          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare
 
       - name: Configure & build (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
-          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }}
+          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare
 
       - name: Determine version
