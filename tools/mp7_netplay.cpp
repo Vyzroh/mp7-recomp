@@ -832,4 +832,148 @@ int RunNetplayLobby(RuntimeConfig runtime_config, ConfigResult frontend_config,
   return result;
 }
 
+int RunNetplayMenu(RuntimeConfig runtime_config, ConfigResult frontend_config) {
+  std::array<char, 64> nickname_buf{};
+  std::array<char, 128> address_buf{};
+  std::snprintf(nickname_buf.data(), nickname_buf.size(), "%s",
+                frontend_config.netplay_nickname.empty()
+                    ? "Player"
+                    : frontend_config.netplay_nickname.c_str());
+  std::snprintf(address_buf.data(), address_buf.size(), "%s",
+                frontend_config.netplay_address.empty()
+                    ? "127.0.0.1"
+                    : frontend_config.netplay_address.c_str());
+  int port = frontend_config.netplay_port > 0 ? frontend_config.netplay_port
+                                              : 2626;
+  const char *buffer_choices[] = {"auto", "2", "4", "6", "8", "10", "12"};
+  int buffer_idx = 0;
+  for (int i = 0; i < 7; ++i) {
+    if (frontend_config.netplay_buffer == buffer_choices[i]) {
+      buffer_idx = i;
+      break;
+    }
+  }
+
+  std::optional<NetplayRole> chosen_role;
+  std::vector<std::string> chosen_controllers;
+  std::string status_error;
+
+  {
+    Mp7LobbyWindow window;
+    if (!window.Open(runtime_config.window_system)) {
+      std::cerr << "netplay: failed to open multiplayer menu window\n";
+      return 1;
+    }
+
+    std::vector<ControllerOption> available = EnumerateLocalControllers();
+    if (!available.empty())
+      chosen_controllers.push_back(available.front().device);
+    else
+      chosen_controllers.push_back(kKeyboardDevice);
+
+    auto last_refresh = std::chrono::steady_clock::now();
+    while (window.Frame()) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now - last_refresh >= std::chrono::seconds(1)) {
+        available = EnumerateLocalControllers();
+        last_refresh = now;
+      }
+
+      const ImGuiViewport *viewport = ImGui::GetMainViewport();
+      ImGui::SetNextWindowPos(viewport->WorkPos);
+      ImGui::SetNextWindowSize(viewport->WorkSize);
+      ImGui::Begin("Mario Party 7 — Online Multiplayer", nullptr,
+                   ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                       ImGuiWindowFlags_NoSavedSettings);
+
+      ImGui::TextUnformatted("Mario Party 7 — Online Netplay (Direct-IP UDP)");
+      ImGui::TextDisabled(
+          "Host or join a 2-4 port party (supports up to 8 players in shared-controller mode).");
+      ImGui::Separator();
+      ImGui::Spacing();
+
+      ImGui::InputText("Nickname", nickname_buf.data(), nickname_buf.size());
+      ImGui::InputInt("UDP Port", &port);
+      port = std::clamp(port, 1, 65535);
+      ImGui::Combo("Input Buffer", &buffer_idx, buffer_choices, 7);
+
+      ImGui::Spacing();
+      ImGui::Separator();
+      ImGui::TextUnformatted("Local Controllers to Bring Into Party (1-4):");
+      for (const ControllerOption &opt : available) {
+        bool selected =
+            std::ranges::contains(chosen_controllers, opt.device);
+        ImGui::BeginDisabled(!selected && chosen_controllers.size() >= 4);
+        if (ImGui::Checkbox(opt.label.c_str(), &selected)) {
+          if (selected)
+            chosen_controllers.push_back(opt.device);
+          else if (chosen_controllers.size() > 1)
+            std::erase(chosen_controllers, opt.device);
+        }
+        ImGui::EndDisabled();
+      }
+
+      ImGui::Spacing();
+      ImGui::Separator();
+      ImGui::TextUnformatted("Host a New Online Party");
+      ImGui::TextDisabled(
+          "Forward UDP port %d on your router, or connect with friends over LAN / Tailscale / ZeroTier.",
+          port);
+      if (ImGui::Button("Host Online Party", ImVec2(220, 42))) {
+        chosen_role = NetplayRole::Host;
+        break;
+      }
+
+      ImGui::Spacing();
+      ImGui::Separator();
+      ImGui::TextUnformatted("Join a Friend's Party");
+      ImGui::InputText("Host IP / Address", address_buf.data(),
+                       address_buf.size());
+      if (ImGui::Button("Join Online Party", ImVec2(220, 42))) {
+        if (address_buf[0] == '\0') {
+          status_error = "Enter the host's IP address before joining.";
+        } else {
+          chosen_role = NetplayRole::Join;
+          break;
+        }
+      }
+
+      if (!status_error.empty()) {
+        ImGui::Spacing();
+        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "%s",
+                           status_error.c_str());
+      }
+
+      ImGui::End();
+      window.Present();
+    }
+    window.Close();
+  }
+
+  if (!chosen_role)
+    return 0;
+
+  NetplayOptions options;
+  options.role = *chosen_role;
+  options.address =
+      address_buf[0] != '\0' ? std::string(address_buf.data()) : "127.0.0.1";
+  options.port = static_cast<std::uint16_t>(port);
+  options.nickname =
+      nickname_buf[0] != '\0' ? std::string(nickname_buf.data()) : "Player";
+  options.buffer = buffer_choices[buffer_idx];
+  options.controllers = std::move(chosen_controllers);
+
+  frontend_config.netplay_address = options.address;
+  frontend_config.netplay_port = options.port;
+  frontend_config.netplay_nickname = options.nickname;
+  frontend_config.netplay_buffer = options.buffer;
+  frontend_config.controllers = options.controllers;
+  frontend_config.controller = options.controllers.front();
+  std::string save_err;
+  SaveConfig(runtime_config.user_directory, frontend_config, &save_err);
+
+  return RunNetplayLobby(std::move(runtime_config), std::move(frontend_config),
+                         std::move(options));
+}
+
 } // namespace moderngekko::frontend

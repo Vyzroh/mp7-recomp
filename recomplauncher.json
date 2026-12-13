@@ -146,6 +146,36 @@
         { "label": "Enabled (Cubeb)", "args": [] },
         { "label": "Muted", "args": ["--mute"] }
       ]
+    },
+    {
+      "id": "play_mode",
+      "group": "Multiplayer",
+      "label": "Multiplayer Mode",
+      "help": "Local enables all 4 GameCube ports (1-4P and 8-Player Mode). Choose Online Netplay to host or join a party over Direct-IP UDP.",
+      "in": "args",
+      "choices": [
+        { "label": "Local (1-4P / 8-Player)", "args": [] },
+        { "label": "Online Netplay (Host / Join)", "args": ["--netplay-menu"] },
+        { "label": "Quick Host Online Party (Port 2626)", "args": ["--netplay-host"] }
+      ]
+    },
+    {
+      "id": "netplay_buffer",
+      "group": "Multiplayer",
+      "label": "Netplay Input Buffer",
+      "advanced": true,
+      "help": "Frames of input delay used when hosting Online Netplay. Auto adapts to player ping.",
+      "in": "main",
+      "defaults": {
+        "Netplay/buffer": "auto"
+      },
+      "choices": [
+        { "label": "Auto (Recommended)", "set": { "Netplay/buffer": "auto" } },
+        { "label": "2 frames (LAN)", "set": { "Netplay/buffer": "2" } },
+        { "label": "4 frames", "set": { "Netplay/buffer": "4" } },
+        { "label": "6 frames", "set": { "Netplay/buffer": "6" } },
+        { "label": "8 frames", "set": { "Netplay/buffer": "8" } }
+      ]
     }
   ],
   "looks": {
