@@ -73,6 +73,12 @@ Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 playe
 - Inside the **Mario Party 7 — Online Netplay Lobby**, each player can select 1–4 local controllers (gamepads or keyboard), chat, ready up, and see live **GameCube Port 1–4** assignments before the host clicks **Start Party**.
 - All players must use the same Mario Party 7 disc revision (`GP7E01` USA Rev 1).
 
+## GameCube Microphone & Recomp Achievements
+
+- **GameCube Microphone (Slot B):** Enabled by default using your system's default recording microphone (Windows / macOS / Linux via Cubeb) for Mario Party 7's Mic Minigames. Hold **Back / Select** or **L1** on a controller (or **M** / **Space** on keyboard) to talk. Toggle it off anytime via `--no-mic` or in RecompLauncher under **Audio → GameCube Microphone (Slot B)**.
+- **Recomp Achievements:** Integrates the [RecompAchievements](https://github.com/elripalda/RecompAchievements) SDK (`gc` memory reader, 60 Hz frame polling) for RecompLauncher achievements, Beaten/Mastered tracking, and leaderboards. Automatically acts as a no-op outside RecompLauncher.
+- **RecompLauncher Native Recomp:** Release archives bundle `dolrecomp` and the open-source `recomp-sdk/` templates (zero game data). If Clang, CMake, and Ninja are installed, `MP7RecompPrepare` automatically compiles `gGP7E01_recomp` natively during Easy Setup; otherwise the runner falls back seamlessly to its built-in JIT64 core.
+
 ## Controllers & Settings
 
 - Launch **`python play.py`** (or `dist/MP7Recomp/MP7Recomp.exe`) to open the built-in GUI launcher, where you can:

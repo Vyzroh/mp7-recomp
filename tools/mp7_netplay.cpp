@@ -131,7 +131,8 @@ bool WriteMultiControllerGCPadIni(const fs::path &user_directory,
              "D-Pad/Up = T\n"
              "D-Pad/Down = G\n"
              "D-Pad/Left = F\n"
-             "D-Pad/Right = H\n";
+             "D-Pad/Right = H\n"
+             "Microphone/Button = M | SPACE\n";
     } else {
       out << "Buttons/A = `Button A`\n"
              "Buttons/B = `Button B`\n"
@@ -157,7 +158,8 @@ bool WriteMultiControllerGCPadIni(const fs::path &user_directory,
              "D-Pad/Down = `Pad S`\n"
              "D-Pad/Left = `Pad W`\n"
              "D-Pad/Right = `Pad E`\n"
-             "Rumble/Motor = `Motor L` | `Motor R`\n";
+             "Rumble/Motor = `Motor L` | `Motor R`\n"
+             "Microphone/Button = Back | `Shoulder L`\n";
     }
   }
   return true;

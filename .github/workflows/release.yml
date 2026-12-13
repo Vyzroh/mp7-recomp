@@ -1,0 +1,122 @@
+name: Release Build (Windows, Linux, macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 0.3.0)'
+        required: true
+        default: '0.3.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows-x64
+            os: windows-latest
+            cmake_args: '-DCMAKE_BUILD_TYPE=Release'
+          - name: Linux-x64
+            os: ubuntu-24.04
+            cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++'
+          - name: macOS-arm64
+            os: macos-14
+            cmake_args: '-DCMAKE_BUILD_TYPE=Release'
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install jsonschema for manifest validation
+        run: python -m pip install --upgrade jsonschema
+
+      - name: Verify zero game files in repository
+        run: python tools/verify_clean_repo.py
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build clang lld pkg-config \
+            libasound2-dev libpulse-dev libudev-dev libevdev-dev \
+            libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev \
+            libxcursor-dev libxinerama-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libgl1-mesa-dev \
+            libvulkan-dev libcurl4-openssl-dev libusb-1.0-0-dev
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja pkg-config
+
+      - name: Configure & build (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }}
+          cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare
+
+      - name: Configure & build (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }}
+          cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare
+
+      - name: Determine version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package & audit clean RecompLauncher release archive
+        run: python tools/package_release.py --version "${{ steps.ver.outputs.version }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: |
+            dist/MP7Recomp-v*.zip
+            dist/MP7Recomp-v*.tar.xz
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish archives to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/MP7Recomp-v*.zip
+            artifacts/MP7Recomp-v*.tar.xz
+          generate_release_notes: true

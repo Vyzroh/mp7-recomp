@@ -26,6 +26,16 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace
@@ -144,7 +154,9 @@ void EnsureFourGameCubePorts(const fs::path& data_dir)
          "SIDevice0 = 6\n"
          "SIDevice1 = 6\n"
          "SIDevice2 = 6\n"
-         "SIDevice3 = 6\n";
+         "SIDevice3 = 6\n"
+         "SlotA = 8\n"
+         "SlotB = 4\n";
 }
 
 void EnsureDefaultControllerConfig(const fs::path& data_dir)
@@ -186,7 +198,14 @@ void EnsureDefaultControllerConfig(const fs::path& data_dir)
     {
       out << "[GCPad" << (i + 1) << "]\n";
       if (i >= gamepads.size())
+      {
+        if (i == 1 && gamepads.size() == 1)
+        {
+          out << "Device = " << gamepads[0] << '\n'
+              << "Microphone/Button = Back | `Shoulder L`\n";
+        }
         continue;
+      }
       out << "Device = " << gamepads[i] << '\n'
           << "Buttons/A = `Button A`\n"
              "Buttons/B = `Button B`\n"
@@ -212,7 +231,8 @@ void EnsureDefaultControllerConfig(const fs::path& data_dir)
              "D-Pad/Down = `Pad S`\n"
              "D-Pad/Left = `Pad W`\n"
              "D-Pad/Right = `Pad E`\n"
-             "Rumble/Motor = `Motor L` | `Motor R`\n";
+             "Rumble/Motor = `Motor L` | `Motor R`\n"
+             "Microphone/Button = Back | `Shoulder L`\n";
     }
     return;
   }
@@ -246,7 +266,11 @@ void EnsureDefaultControllerConfig(const fs::path& data_dir)
          "D-Pad/Down = G\n"
          "D-Pad/Left = F\n"
          "D-Pad/Right = H\n"
-         "[GCPad2]\n[GCPad3]\n[GCPad4]\n";
+         "Microphone/Button = M | SPACE\n"
+      << "[GCPad2]\n"
+      << "Device = " << kbd_device << '\n'
+      << "Microphone/Button = M | SPACE\n"
+      << "[GCPad3]\n[GCPad4]\n";
 #else
   out << "[GCPad1]\n[GCPad2]\n[GCPad3]\n[GCPad4]\n";
 #endif
@@ -316,17 +340,238 @@ bool CopyExtractedFolder(const fs::path& src, const fs::path& staging, std::stri
   return true;
 }
 
+fs::path ExecutableDirectory(const char* argv0)
+{
+  std::error_code ec;
+#if defined(_WIN32)
+  wchar_t buf[MAX_PATH * 4]{};
+  const DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+  if (len > 0 && len < std::size(buf))
+    return fs::path(buf).parent_path();
+#elif defined(__linux__)
+  const fs::path proc_exe = fs::read_symlink("/proc/self/exe", ec);
+  if (!ec)
+    return proc_exe.parent_path();
+  ec.clear();
+#endif
+  const fs::path exe = fs::weakly_canonical(argv0, ec);
+  return ec ? fs::current_path() : exe.parent_path();
+}
+
+std::string ModuleLibraryName()
+{
+#if defined(_WIN32)
+  return "gGP7E01_recomp.dll";
+#elif defined(__APPLE__)
+  return "gGP7E01_recomp.dylib";
+#else
+  return "gGP7E01_recomp.so";
+#endif
+}
+
+std::optional<fs::path> FindToolExecutable(const char* base_name)
+{
+  std::error_code ec;
+#if defined(_WIN32)
+  const std::string exe_name = std::string(base_name) + ".exe";
+  const char sep = ';';
+#else
+  const std::string exe_name = base_name;
+  const char sep = ':';
+#endif
+  if (const char* path_env = std::getenv("PATH"))
+  {
+    std::string_view remaining(path_env);
+    while (!remaining.empty())
+    {
+      const std::size_t pos = remaining.find(sep);
+      const std::string_view part =
+          (pos == std::string_view::npos) ? remaining : remaining.substr(0, pos);
+      if (!part.empty())
+      {
+        const fs::path candidate = fs::path(part) / exe_name;
+        if (fs::is_regular_file(candidate, ec))
+          return candidate;
+      }
+      if (pos == std::string_view::npos)
+        break;
+      remaining.remove_prefix(pos + 1);
+    }
+  }
+#if defined(_WIN32)
+  std::vector<fs::path> fallback_dirs = {
+      fs::path("C:/Program Files/LLVM/bin"),
+      fs::path("C:/Program Files/CMake/bin"),
+  };
+  if (const char* user_profile = std::getenv("USERPROFILE"); user_profile && *user_profile)
+  {
+    fallback_dirs.push_back(fs::path(user_profile) / "scoop" / "apps" / "llvm" / "current" / "bin");
+    fallback_dirs.push_back(fs::path(user_profile) / "scoop" / "shims");
+  }
+  for (const fs::path& dir : fallback_dirs)
+  {
+    if (fs::is_regular_file(dir / exe_name, ec))
+      return dir / exe_name;
+  }
+#else
+  for (const char* dir : {"/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/homebrew/opt/llvm/bin"})
+  {
+    if (fs::is_regular_file(fs::path(dir) / exe_name, ec))
+      return fs::path(dir) / exe_name;
+  }
+#endif
+  return std::nullopt;
+}
+
+bool RunLoggedCommand(const std::string& cmd_line, const fs::path& work_dir,
+                      const fs::path& log_file, bool append_log)
+{
+#if defined(_WIN32)
+  std::wstring wcmd(cmd_line.begin(), cmd_line.end());
+  std::wstring wlog = log_file.wstring();
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  HANDLE hlog = CreateFileW(wlog.c_str(), append_log ? FILE_APPEND_DATA : GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                            append_log ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                            nullptr);
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  if (hlog != INVALID_HANDLE_VALUE)
+  {
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = hlog;
+    si.hStdError = hlog;
+  }
+  PROCESS_INFORMATION pi{};
+  DWORD exit_code = 1;
+  if (CreateProcessW(nullptr, wcmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                     work_dir.wstring().c_str(), &si, &pi))
+  {
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+  if (hlog != INVALID_HANDLE_VALUE)
+    CloseHandle(hlog);
+  return exit_code == 0;
+#else
+  const std::string redir = append_log ? " >> " : " > ";
+  const std::string full = "cd \"" + work_dir.string() + "\" && " + cmd_line + redir + "\"" +
+                           log_file.string() + "\" 2>&1";
+  return std::system(full.c_str()) == 0;
+#endif
+}
+
+// Optional portable native static-recompilation during setup when Clang, CMake,
+// Ninja, and the bundled recomp-sdk/ + dolrecomp are present. Never fails setup
+// if dev tools are absent; the runner falls back seamlessly to JIT64.
+void TryBuildStaticModule(const fs::path& exe_dir, const fs::path& data_dir,
+                          const fs::path& game_dir, bool skip_recomp)
+{
+  if (skip_recomp)
+    return;
+
+  std::error_code ec;
+  const std::string mod_name = ModuleLibraryName();
+  const fs::path dest_dir = data_dir / "StaticRecompModules";
+  const fs::path dest_mod = dest_dir / mod_name;
+  if (fs::is_regular_file(dest_mod, ec))
+    return;
+
+#if defined(_WIN32)
+  const fs::path dolrecomp_exe = exe_dir / "dolrecomp.exe";
+#else
+  const fs::path dolrecomp_exe = exe_dir / "dolrecomp";
+#endif
+  const fs::path sdk_dir = exe_dir / "recomp-sdk";
+  const fs::path tpl_dir = sdk_dir / "module-template";
+  const fs::path gx_dir = sdk_dir / "GXRuntime";
+  const fs::path abi_dir = sdk_dir / "StaticRecomp";
+  if (!fs::is_regular_file(dolrecomp_exe, ec) || !fs::is_directory(tpl_dir, ec) ||
+      !fs::is_directory(gx_dir, ec) || !fs::is_directory(abi_dir, ec))
+    return;
+
+  const auto clang_exe = FindToolExecutable("clang");
+  const auto cmake_exe = FindToolExecutable("cmake");
+  const auto ninja_exe = FindToolExecutable("ninja");
+  if (!clang_exe || !cmake_exe || !ninja_exe)
+    return;
+
+  const fs::path gen_root = data_dir / "Cache" / "recomp" / "gen";
+  const fs::path build_dir = data_dir / "Cache" / "recomp" / "build";
+  const fs::path log_file = data_dir / "Logs" / "static_recomp_build.log";
+  fs::remove_all(gen_root, ec);
+  fs::remove_all(build_dir, ec);
+  fs::create_directories(gen_root, ec);
+  fs::create_directories(build_dir, ec);
+  fs::create_directories(dest_dir, ec);
+  fs::create_directories(log_file.parent_path(), ec);
+
+  const char* cur_path = std::getenv("PATH");
+#if defined(_WIN32)
+  const std::string new_path = clang_exe->parent_path().string() + ";" +
+                               cmake_exe->parent_path().string() + ";" +
+                               ninja_exe->parent_path().string() + ";" + exe_dir.string() +
+                               (cur_path ? (std::string(";") + cur_path) : "");
+  _putenv_s("PATH", new_path.c_str());
+#else
+  const std::string new_path = clang_exe->parent_path().string() + ":" +
+                               cmake_exe->parent_path().string() + ":" +
+                               ninja_exe->parent_path().string() + ":" + exe_dir.string() +
+                               (cur_path ? (std::string(":") + cur_path) : "");
+  setenv("PATH", new_path.c_str(), 1);
+#endif
+
+  EmitProgress(0.75, "Lifting Mario Party 7 DOL to C (DolRecomp)...");
+  const std::string lift_cmd = "\"" + dolrecomp_exe.string() +
+                               "\" --backend=c --cpu gekko --gamecube \"" +
+                               (game_dir / "sys" / "main.dol").string() + "\" \"" +
+                               gen_root.string() + "\"";
+  if (!RunLoggedCommand(lift_cmd, exe_dir, log_file, false))
+    return;
+  fs::copy_file(game_dir / "sys" / "main.dol", gen_root / "generated" / "main.dol",
+                fs::copy_options::overwrite_existing, ec);
+
+  EmitProgress(0.82, "Compiling Mario Party 7 natively with Clang (-O2)...");
+  const std::string cfg_cmd =
+      "\"" + cmake_exe->string() + "\" -S \"" + tpl_dir.string() + "\" -B \"" +
+      build_dir.string() + "\" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=\"" +
+      clang_exe->generic_string() + "\" -DGAME_ID=GP7E01 -DGENERATED_DIR=\"" +
+      (gen_root / "generated").generic_string() + "\" -DGXRUNTIME_DIR=\"" +
+      gx_dir.generic_string() + "\" -DCHASSIS_ABI_DIR=\"" + abi_dir.generic_string() +
+      "\" -DRECOMPCORE_MODULE_OPT_LEVEL=2";
+  if (!RunLoggedCommand(cfg_cmd, exe_dir, log_file, true))
+    return;
+
+  const std::string build_cmd = "\"" + cmake_exe->string() + "\" --build \"" + build_dir.string() + "\"";
+  if (!RunLoggedCommand(build_cmd, exe_dir, log_file, true))
+    return;
+
+  const fs::path built_mod = build_dir / mod_name;
+  if (fs::is_regular_file(built_mod, ec))
+  {
+    fs::copy_file(built_mod, dest_mod, fs::copy_options::overwrite_existing, ec);
+    if (!ec)
+      EmitProgress(0.98, "Native static-recomp module ready");
+  }
+}
+
 void PrintUsage()
 {
-  std::cerr << "usage: MP7RecompPrepare --data <recompdata-dir> [--game=<disc-or-folder>]\n";
+  std::cerr << "usage: MP7RecompPrepare --data <recompdata-dir> [--game=<disc-or-folder>] [--force] [--skip-recomp]\n";
 }
 }  // namespace
 
 int main(int argc, char** argv)
 {
+  const fs::path exe_dir = ExecutableDirectory(argv[0]);
   fs::path data_dir;
   fs::path source_path;
   bool force = false;
+  bool skip_recomp = false;
 
   if (const char* env_data = std::getenv("RECOMPLAUNCHER_DATA"); env_data && *env_data)
     data_dir = env_data;
@@ -344,6 +589,8 @@ int main(int argc, char** argv)
       source_path = std::string(arg.substr(7));
     else if (arg == "--force")
       force = true;
+    else if (arg == "--skip-recomp")
+      skip_recomp = true;
     else if (arg == "--help" || arg == "-h")
     {
       PrintUsage();
@@ -379,6 +626,7 @@ int main(int argc, char** argv)
     WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
     EnsureFourGameCubePorts(data_dir);
     EnsureDefaultControllerConfig(data_dir);
+    TryBuildStaticModule(exe_dir, data_dir, game_dir, skip_recomp);
     EmitProgress(1.0, "Already set up");
     return 0;
   }
@@ -401,6 +649,7 @@ int main(int argc, char** argv)
     WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
     EnsureFourGameCubePorts(data_dir);
     EnsureDefaultControllerConfig(data_dir);
+    TryBuildStaticModule(exe_dir, data_dir, game_dir, skip_recomp);
     EmitProgress(1.0, "Already set up");
     return 0;
   }
@@ -500,6 +749,7 @@ int main(int argc, char** argv)
   WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
   EnsureFourGameCubePorts(data_dir);
   EnsureDefaultControllerConfig(data_dir);
+  TryBuildStaticModule(exe_dir, data_dir, game_dir, skip_recomp);
   EmitProgress(1.0, "Setup complete");
   return 0;
 }

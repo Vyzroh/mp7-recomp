@@ -94,13 +94,36 @@ def collect_release_files() -> list[tuple[Path, str]]:
         (MANIFEST_PATH, "recomplauncher.json"),
         (REPO_ROOT / "LICENSE", "LICENSE"),
     ]
-    for name in (f"MP7Recomp{exe}", f"MP7RecompRunner{exe}", f"MP7RecompPrepare{exe}"):
+    for name in (
+        f"MP7Recomp{exe}",
+        f"MP7RecompRunner{exe}",
+        f"MP7RecompPrepare{exe}",
+        f"dolrecomp{exe}",
+    ):
         p = BUILD_DIR / name
         if not p.is_file():
             raise FileNotFoundError(
                 f"Missing built binary: {p}. Run `python setup.py` first."
             )
         files.append((p, name))
+
+    # Bundle portable open-source static-recomp module SDK (zero game data) so
+    # MP7RecompPrepare can optionally compile gGP7E01_recomp locally if the
+    # player has Clang + CMake + Ninja installed.
+    dolphin_dir = REPO_ROOT / "lib" / "ModernGekko" / "vendor" / "dolphin"
+    sdk_roots = [
+        (dolphin_dir / "module-template", "recomp-sdk/module-template"),
+        (dolphin_dir / "GXRuntime" / "include", "recomp-sdk/GXRuntime/include"),
+        (dolphin_dir / "GXRuntime" / "src" / "core", "recomp-sdk/GXRuntime/src/core"),
+        (dolphin_dir / "Source" / "Core" / "Core" / "PowerPC" / "StaticRecomp", "recomp-sdk/StaticRecomp"),
+    ]
+    for src_root, arc_prefix in sdk_roots:
+        if not src_root.is_dir():
+            raise FileNotFoundError(f"Missing recomp-sdk source directory: {src_root}")
+        for item in sorted(src_root.rglob("*")):
+            if item.is_file() and item.suffix.lower() in (".c", ".h", ".hpp", ".py", ".txt", ".cmake", ".in"):
+                rel = f"{arc_prefix}/{item.relative_to(src_root).as_posix()}"
+                files.append((item, rel))
 
     sys_dir = BUILD_DIR / "Sys"
     if not sys_dir.is_dir():

@@ -372,7 +372,13 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path) -> No
     exe = ".exe" if platform.system() == "Windows" else ""
     DIST_DIR.mkdir(parents=True, exist_ok=True)
 
-    for name in (f"MP7Recomp{exe}", f"MP7RecompRunner{exe}", f"MP7RecompPrepare{exe}"):
+    for name in (
+        f"MP7Recomp{exe}",
+        f"MP7RecompRunner{exe}",
+        f"MP7RecompPrepare{exe}",
+        f"dolrecomp{exe}",
+        f"moderngekko-port{exe}",
+    ):
         src = BUILD_MG / name
         if not src.is_file():
             raise RuntimeError(f"Expected binary missing: {src}")
