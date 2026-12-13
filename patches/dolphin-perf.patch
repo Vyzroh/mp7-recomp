@@ -1,0 +1,63 @@
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
+index e8d0287..94d988c 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
+@@ -99,6 +99,7 @@ void StaticRecompCore::SyncOut()
+   ppc.downcount += static_cast<int>(m_guest.downcount);
+   m_guest.downcount = 0;
+ 
++  const u32 old_fpscr = ppc.fpscr.Hex;
+   SetPPCStateFromGuestState(m_guest, ppc);
+   // Timebase is owned by Dolphin's CoreTiming; native code cannot write it.
+ 
+@@ -107,7 +108,8 @@ void StaticRecompCore::SyncOut()
+     ppc.msr.Hex = m_guest.msr;
+     power_pc.MSRUpdated();
+   }
+-  PowerPC::RoundingModeUpdated(ppc);
++  if (((old_fpscr ^ m_guest.fpscr) & 0x7u) != 0)
++    PowerPC::RoundingModeUpdated(ppc);
+ }
+ 
+ void StaticRecompCore::PropagateGuestMSR()
+diff --git a/Source/Core/DolphinNoGUI/PlatformWin32.cpp b/Source/Core/DolphinNoGUI/PlatformWin32.cpp
+index 3402fda..e50ed0d 100644
+--- a/Source/Core/DolphinNoGUI/PlatformWin32.cpp
++++ b/Source/Core/DolphinNoGUI/PlatformWin32.cpp
+@@ -248,6 +248,7 @@ void PlatformWin32::ToggleFullscreen()
+                  monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+                  SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+     m_fullscreen = true;
++    m_window_fullscreen = true;
+     return;
+   }
+ 
+@@ -258,6 +259,7 @@ void PlatformWin32::ToggleFullscreen()
+                m_windowed_rect.bottom - m_windowed_rect.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOZORDER);
+   m_fullscreen = false;
++  m_window_fullscreen = false;
+ }
+ 
+ bool PlatformWin32::Init()
+@@ -265,9 +267,9 @@ bool PlatformWin32::Init()
+   if (!RegisterRenderWindowClass() || !CreateRenderWindow() || !CreateMenus())
+     return false;
+ 
+-  // TODO: Enter fullscreen if enabled.
+   if (Config::Get(Config::MAIN_FULLSCREEN))
+   {
++    ToggleFullscreen();
+     ProcessEvents();
+   }
+ 
+@@ -292,8 +294,7 @@ void PlatformWin32::MainLoop()
+     ProcessEvents();
+     UpdateWindowPosition();
+ 
+-    // TODO: Is this sleep appropriate?
+-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
++    MsgWaitForMultipleObjects(0, nullptr, FALSE, 16, QS_ALLINPUT);
+   }
+ }
+ 

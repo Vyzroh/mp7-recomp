@@ -11,6 +11,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -19,11 +20,15 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -34,6 +39,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -272,10 +279,10 @@ void EnsureDefaultControllerConfig(const fs::path& data_dir)
          "D-Pad/Down = G\n"
          "D-Pad/Left = F\n"
          "D-Pad/Right = H\n"
-         "Microphone/Button = M | SPACE\n"
+         "Microphone/Button = M\n"
       << "[GCPad2]\n"
       << "Device = " << kbd_device << '\n'
-      << "Microphone/Button = M | SPACE\n"
+      << "Microphone/Button = M\n"
       << "[GCPad3]\n[GCPad4]\n";
 #else
   out << "[GCPad1]\n[GCPad2]\n[GCPad3]\n[GCPad4]\n";
@@ -289,22 +296,12 @@ void WriteGameSettings(const fs::path& data_dir, const fs::path& main_dol)
   std::ofstream out(ini_path, std::ios::trunc);
   if (!out)
     return;
+  // Keep only the per-disc StaticRecompIdlePC here so bundled Sys/GameSettings/GP7E01.ini
+  // continues to own Core & Video tunings across app updates.
   out << "# GP7E01 - Mario Party 7 (USA)\n"
       << "[Core]\n"
       << "StaticRecompIdlePC = 0x" << std::uppercase << std::hex << std::setw(8)
-      << std::setfill('0') << idle_pc << "\n"
-      << "FastDiscSpeed = False\n"
-      << "EmulationSpeed = 1.0\n"
-      << "SyncOnSkipIdle = True\n"
-      << "PrecisionFrameTiming = True\n"
-      << "AudioFillGaps = True\n"
-      << "AudioPreservePitch = True\n\n"
-      << "[Video_Hacks]\n"
-      << "EFBAccessEnable = True\n"
-      << "EFBEmulateFormatChanges = True\n"
-      << "ImmediateXFBEnable = False\n\n"
-      << "[Video_Settings]\n"
-      << "SafeTextureCacheColorSamples = 512\n";
+      << std::setfill('0') << idle_pc << "\n";
 }
 
 bool IsValidExtractedMp7(const fs::path& game_dir)
@@ -344,7 +341,7 @@ bool CopyExtractedFolder(const fs::path& src, const fs::path& staging, std::stri
     }
     if ((i + 1) % 20 == 0 || i + 1 == files.size())
     {
-      const double frac = 0.05 + 0.90 * (static_cast<double>(i + 1) / static_cast<double>(total));
+      const double frac = 0.05 + 0.63 * (static_cast<double>(i + 1) / static_cast<double>(total));
       EmitProgress(frac, "Copying " + rel.filename().string());
     }
   }
@@ -434,6 +431,344 @@ std::optional<fs::path> FindToolExecutable(const char* base_name)
   return std::nullopt;
 }
 
+void SetEnvVar(const char* name, const std::string& value)
+{
+#if defined(_WIN32)
+  _putenv_s(name, value.c_str());
+#else
+  setenv(name, value.c_str(), 1);
+#endif
+}
+
+void AppendLogLine(const fs::path& log_file, std::string_view message)
+{
+  std::ofstream out(log_file, std::ios::app);
+  if (out)
+    out << message << '\n';
+}
+
+bool ParseHexU32(std::string_view text, std::size_t& pos, std::uint32_t& out)
+{
+  if (pos + 2 <= text.size() && text[pos] == '0' &&
+      (text[pos + 1] == 'x' || text[pos + 1] == 'X'))
+    pos += 2;
+  std::uint32_t val = 0;
+  std::size_t digits = 0;
+  while (pos < text.size())
+  {
+    const char c = text[pos];
+    std::uint32_t d = 0;
+    if (c >= '0' && c <= '9')
+      d = static_cast<std::uint32_t>(c - '0');
+    else if (c >= 'a' && c <= 'f')
+      d = static_cast<std::uint32_t>(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F')
+      d = static_cast<std::uint32_t>(c - 'A' + 10);
+    else
+      break;
+    val = (val << 4) | d;
+    ++pos;
+    ++digits;
+  }
+  if (digits == 0)
+    return false;
+  if (pos < text.size() && (text[pos] == 'u' || text[pos] == 'U'))
+    ++pos;
+  out = val;
+  return true;
+}
+
+void SkipWhitespace(std::string_view text, std::size_t& pos)
+{
+  while (pos < text.size() &&
+         (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\r' || text[pos] == '\n'))
+  {
+    ++pos;
+  }
+}
+
+std::uint64_t Fnv1a64(const std::uint8_t* data, std::size_t size)
+{
+  std::uint64_t h = 0xCBF29CE484222325ULL;
+  constexpr std::uint64_t prime = 0x100000001B3ULL;
+  for (std::size_t i = 0; i < size; ++i)
+  {
+    h ^= static_cast<std::uint64_t>(data[i]);
+    h *= prime;
+  }
+  return h;
+}
+
+bool GenerateModuleTables(const fs::path& generated_h, const fs::path& smc_txt,
+                          const fs::path& dol_path, const fs::path& out_path,
+                          std::string* error)
+{
+  std::string header;
+  {
+    std::ifstream in(generated_h, std::ios::binary);
+    if (!in)
+    {
+      if (error)
+        *error = "cannot read " + generated_h.string();
+      return false;
+    }
+    header.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  }
+
+  std::set<std::pair<std::uint32_t, std::uint32_t>> code_range_set;
+  {
+    constexpr std::string_view kPat = "address >= 0x";
+    std::size_t pos = 0;
+    while ((pos = header.find(kPat, pos)) != std::string::npos)
+    {
+      std::size_t p = pos + kPat.size();
+      std::uint32_t start = 0;
+      if (ParseHexU32(header, p, start))
+      {
+        constexpr std::string_view kMid = " && address < 0x";
+        if (std::string_view(header).substr(p, kMid.size()) == kMid)
+        {
+          p += kMid.size();
+          std::uint32_t end = 0;
+          if (ParseHexU32(header, p, end) && start < end)
+            code_range_set.emplace(start, end);
+        }
+      }
+      pos += kPat.size();
+    }
+  }
+  {
+    constexpr std::string_view kPat = "address - 0x";
+    std::size_t pos = 0;
+    while ((pos = header.find(kPat, pos)) != std::string::npos)
+    {
+      std::size_t p = pos + kPat.size();
+      std::uint32_t base = 0;
+      if (ParseHexU32(header, p, base))
+      {
+        SkipWhitespace(header, p);
+        if (p < header.size() && header[p] == ';')
+        {
+          ++p;
+          SkipWhitespace(header, p);
+          if (std::string_view(header).substr(p, 2) == "if")
+          {
+            p += 2;
+            SkipWhitespace(header, p);
+            if (p < header.size() && header[p] == '(')
+            {
+              ++p;
+              SkipWhitespace(header, p);
+              if (std::string_view(header).substr(p, 6) == "offset")
+              {
+                p += 6;
+                SkipWhitespace(header, p);
+                if (p < header.size() && header[p] == '<')
+                {
+                  ++p;
+                  SkipWhitespace(header, p);
+                  std::uint32_t span = 0;
+                  if (ParseHexU32(header, p, span) && span > 0)
+                    code_range_set.emplace(base, base + span);
+                }
+              }
+            }
+          }
+        }
+      }
+      pos += kPat.size();
+    }
+  }
+  if (code_range_set.empty())
+  {
+    if (error)
+      *error = "no coverage ranges found in " + generated_h.string();
+    return false;
+  }
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> code_ranges(
+      code_range_set.begin(), code_range_set.end());
+
+  std::set<std::uint32_t> func_addr_set;
+  {
+    constexpr std::string_view kPat = "void func_";
+    std::size_t pos = 0;
+    while ((pos = header.find(kPat, pos)) != std::string::npos)
+    {
+      std::size_t p = pos + kPat.size();
+      std::uint32_t addr = 0;
+      if (p + 8 <= header.size() && ParseHexU32(header, p, addr))
+      {
+        if (p == pos + kPat.size() + 8 &&
+            (std::string_view(header).substr(p, 15) == "(CPUState* ctx)" ||
+             std::string_view(header).substr(p, 15) == "(CPUState *ctx)"))
+        {
+          func_addr_set.insert(addr);
+        }
+      }
+      pos += kPat.size();
+    }
+  }
+  if (func_addr_set.empty())
+  {
+    if (error)
+      *error = "no func_ declarations found in " + generated_h.string();
+    return false;
+  }
+  std::vector<std::uint32_t> func_addrs(func_addr_set.begin(), func_addr_set.end());
+
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> chunk_ranges;
+  chunk_ranges.reserve(func_addrs.size());
+  for (std::size_t i = 0; i < func_addrs.size(); ++i)
+  {
+    const std::uint32_t addr = func_addrs[i];
+    const auto it = std::find_if(code_ranges.begin(), code_ranges.end(),
+                                 [addr](const auto& r) { return r.first <= addr && addr < r.second; });
+    if (it == code_ranges.end())
+    {
+      if (error)
+        *error = "func outside all code ranges";
+      return false;
+    }
+    std::uint32_t end = it->second;
+    if (i + 1 < func_addrs.size() && it->first <= func_addrs[i + 1] &&
+        func_addrs[i + 1] < it->second)
+    {
+      end = func_addrs[i + 1];
+    }
+    chunk_ranges.emplace_back(addr, end);
+  }
+
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> smc_ranges;
+  if (std::ifstream smc_in(smc_txt); smc_in)
+  {
+    std::string line;
+    while (std::getline(smc_in, line))
+    {
+      std::size_t p = 0;
+      SkipWhitespace(line, p);
+      std::uint32_t start = 0;
+      if (!ParseHexU32(line, p, start))
+        continue;
+      if (p < line.size() && line[p] == '-')
+      {
+        ++p;
+        std::uint32_t end_incl = 0;
+        if (ParseHexU32(line, p, end_incl))
+          smc_ranges.emplace_back(start, end_incl + 4u);
+      }
+    }
+    std::sort(smc_ranges.begin(), smc_ranges.end());
+  }
+
+  std::vector<std::uint8_t> dol;
+  {
+    std::ifstream in(dol_path, std::ios::binary);
+    if (!in)
+    {
+      if (error)
+        *error = "cannot read " + dol_path.string();
+      return false;
+    }
+    dol.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  }
+  if (dol.size() < 0x100)
+  {
+    if (error)
+      *error = "invalid main.dol";
+    return false;
+  }
+
+  struct DolSection
+  {
+    std::uint32_t addr;
+    std::uint32_t size;
+    std::uint32_t file_off;
+  };
+  std::vector<DolSection> sections;
+  for (std::size_t i = 0; i < 18; ++i)
+  {
+    const std::uint32_t file_off = ReadBE32(dol, i * 4);
+    const std::uint32_t addr = ReadBE32(dol, 0x48 + i * 4);
+    const std::uint32_t size = ReadBE32(dol, 0x90 + i * 4);
+    if (file_off && addr && size)
+      sections.push_back({addr, size, file_off});
+  }
+
+  std::ofstream out(out_path, std::ios::trunc);
+  if (!out)
+  {
+    if (error)
+      *error = "cannot write " + out_path.string();
+    return false;
+  }
+
+  const auto hex32 = [](std::uint32_t v) {
+    std::ostringstream os;
+    os << "0x" << std::uppercase << std::hex << std::setw(8) << std::setfill('0') << v << "u";
+    return os.str();
+  };
+  const auto hex64 = [](std::uint64_t v) {
+    std::ostringstream os;
+    os << "0x" << std::uppercase << std::hex << std::setw(16) << std::setfill('0') << v << "u";
+    return os.str();
+  };
+
+  out << "// Generated by MP7RecompPrepare — do not edit.\n";
+  out << "static const StaticRecompRange s_code_ranges[] = {\n";
+  for (const auto& [a, b] : code_ranges)
+    out << "    {" << hex32(a) << ", " << hex32(b) << "},\n";
+  out << "};\n";
+  out << "#define MODULE_CODE_RANGE_COUNT " << code_ranges.size() << "u\n";
+
+  out << "static const StaticRecompRange s_smc_ranges[] = {\n";
+  if (!smc_ranges.empty())
+  {
+    for (const auto& [a, b] : smc_ranges)
+      out << "    {" << hex32(a) << ", " << hex32(b) << "},\n";
+  }
+  else
+  {
+    out << "    {0u, 0u}, /* C and MSVC do not support zero-sized arrays. */\n";
+  }
+  out << "};\n";
+  out << "#define MODULE_SMC_RANGE_COUNT " << smc_ranges.size() << "u\n";
+
+  out << "static const StaticRecompRange s_chunk_ranges[] = {\n";
+  for (const auto& [a, b] : chunk_ranges)
+    out << "    {" << hex32(a) << ", " << hex32(b) << "},\n";
+  out << "};\n";
+  out << "#define MODULE_CHUNK_RANGE_COUNT " << chunk_ranges.size() << "u\n";
+
+  out << "static const u64 s_chunk_hashes[] = {\n";
+  for (const auto& [a, b] : chunk_ranges)
+  {
+    bool hashed = false;
+    for (const DolSection& sec : sections)
+    {
+      const std::uint64_t sec_end = static_cast<std::uint64_t>(sec.addr) + sec.size;
+      if (sec.addr <= a && b <= sec_end)
+      {
+        const std::size_t lo = static_cast<std::size_t>(sec.file_off) + (a - sec.addr);
+        const std::size_t len = static_cast<std::size_t>(b - a);
+        if (lo + len <= dol.size())
+        {
+          out << "    " << hex64(Fnv1a64(dol.data() + lo, len)) << ",\n";
+          hashed = true;
+          break;
+        }
+      }
+    }
+    if (!hashed)
+    {
+      if (error)
+        *error = "chunk range not inside one DOL section";
+      return false;
+    }
+  }
+  out << "};\n";
+  return true;
+}
+
 bool RunLoggedCommand(const std::string& cmd_line, const fs::path& work_dir,
                       const fs::path& log_file, bool append_log)
 {
@@ -476,21 +811,173 @@ bool RunLoggedCommand(const std::string& cmd_line, const fs::path& work_dir,
 #endif
 }
 
-// Optional portable native static-recompilation during setup when Clang, CMake,
-// Ninja, and the bundled recomp-sdk/ + dolrecomp are present. Never fails setup
-// if dev tools are absent; the runner falls back seamlessly to JIT64.
+// Portable native static-recompilation during setup using bundled dolrecomp,
+// recomp-sdk/, and an auto-cached Zig 0.14.0 C compiler (no external Clang,
+// CMake, Ninja, Python, or Visual Studio required). Never fails setup if
+// offline or compilation fails; the runner falls back seamlessly to JIT64.
+std::optional<fs::path> EnsurePortableZig(const fs::path& data_dir, const fs::path& log_file)
+{
+  constexpr const char* kZigVersion = "0.14.0";
+#if defined(_WIN32)
+#if defined(_M_ARM64) || defined(__aarch64__)
+  const std::string archive_name = std::string("zig-windows-aarch64-") + kZigVersion;
+#else
+  const std::string archive_name = std::string("zig-windows-x86_64-") + kZigVersion;
+#endif
+  const std::string ext = ".zip";
+  const std::string zig_bin = "zig.exe";
+#elif defined(__APPLE__)
+#if defined(__aarch64__) || defined(__arm64__)
+  const std::string archive_name = std::string("zig-macos-aarch64-") + kZigVersion;
+#else
+  const std::string archive_name = std::string("zig-macos-x86_64-") + kZigVersion;
+#endif
+  const std::string ext = ".tar.xz";
+  const std::string zig_bin = "zig";
+#else
+#if defined(__aarch64__) || defined(_M_ARM64)
+  const std::string archive_name = std::string("zig-linux-aarch64-") + kZigVersion;
+#else
+  const std::string archive_name = std::string("zig-linux-x86_64-") + kZigVersion;
+#endif
+  const std::string ext = ".tar.xz";
+  const std::string zig_bin = "zig";
+#endif
+
+  std::error_code ec;
+  const fs::path zig_cache_dir = data_dir / "Cache" / "zig";
+  const fs::path cached_zig = zig_cache_dir / archive_name / zig_bin;
+  if (fs::is_regular_file(cached_zig, ec))
+    return cached_zig;
+
+  if (const auto system_zig = FindToolExecutable("zig"))
+    return system_zig;
+
+  auto curl_exe = FindToolExecutable("curl");
+  auto tar_exe = FindToolExecutable("tar");
+#if defined(_WIN32)
+  if (!curl_exe && fs::is_regular_file("C:/Windows/System32/curl.exe", ec))
+    curl_exe = fs::path("C:/Windows/System32/curl.exe");
+  if (!tar_exe && fs::is_regular_file("C:/Windows/System32/tar.exe", ec))
+    tar_exe = fs::path("C:/Windows/System32/tar.exe");
+#endif
+  if (!curl_exe || !tar_exe)
+  {
+    AppendLogLine(log_file, "portable-zig: curl or tar not found; skipping Zig download.");
+    return std::nullopt;
+  }
+
+  fs::create_directories(zig_cache_dir, ec);
+  const fs::path part_file = zig_cache_dir / (archive_name + ext + ".part");
+  const fs::path archive_file = zig_cache_dir / (archive_name + ext);
+  fs::remove(part_file, ec);
+  fs::remove(archive_file, ec);
+
+  const std::string url =
+      std::string("https://ziglang.org/download/") + kZigVersion + "/" + archive_name + ext;
+
+  EmitProgress(0.76, "Downloading portable C compiler (Zig 0.14.0)...");
+  const std::string dl_cmd = "\"" + curl_exe->string() +
+                             "\" -fsSL --retry 2 --connect-timeout 15 -o \"" +
+                             part_file.string() + "\" \"" + url + "\"";
+  if (!RunLoggedCommand(dl_cmd, zig_cache_dir, log_file, true) ||
+      !fs::is_regular_file(part_file, ec))
+  {
+    AppendLogLine(log_file, "portable-zig: failed to download " + url);
+    fs::remove(part_file, ec);
+    return std::nullopt;
+  }
+
+  fs::rename(part_file, archive_file, ec);
+  if (ec)
+  {
+    AppendLogLine(log_file, "portable-zig: failed to rename archive: " + ec.message());
+    fs::remove(part_file, ec);
+    return std::nullopt;
+  }
+
+  EmitProgress(0.79, "Extracting portable C compiler...");
+  const std::string extract_cmd = "\"" + tar_exe->string() + "\" -xf \"" +
+                                  archive_file.string() + "\" -C \"" +
+                                  zig_cache_dir.string() + "\"";
+  const bool extracted = RunLoggedCommand(extract_cmd, zig_cache_dir, log_file, true);
+  fs::remove(archive_file, ec);
+  if (!extracted || !fs::is_regular_file(cached_zig, ec))
+  {
+    AppendLogLine(log_file, "portable-zig: extraction failed.");
+    return std::nullopt;
+  }
+
+  return cached_zig;
+}
+
+std::size_t ComputeSafeWorkerCount()
+{
+  const unsigned int hw = std::thread::hardware_concurrency();
+  std::size_t workers = std::clamp<std::size_t>(hw ? hw : 4, 1, 16);
+  std::uint64_t total_mb = 0;
+  std::uint64_t avail_mb = 0;
+
+#if defined(_WIN32)
+  MEMORYSTATUSEX ms{};
+  ms.dwLength = sizeof(ms);
+  if (GlobalMemoryStatusEx(&ms))
+  {
+    total_mb = ms.ullTotalPhys / (1024ULL * 1024ULL);
+    avail_mb = ms.ullAvailPhys / (1024ULL * 1024ULL);
+  }
+#elif defined(__linux__)
+  if (std::ifstream meminfo("/proc/meminfo"); meminfo)
+  {
+    std::string key;
+    std::uint64_t kb = 0;
+    std::string unit;
+    while (meminfo >> key >> kb >> unit)
+    {
+      if (key == "MemTotal:")
+        total_mb = kb / 1024ULL;
+      else if (key == "MemAvailable:")
+        avail_mb = kb / 1024ULL;
+    }
+  }
+#elif defined(__APPLE__)
+  std::uint64_t mem_bytes = 0;
+  std::size_t sz = sizeof(mem_bytes);
+  if (sysctlbyname("hw.memsize", &mem_bytes, &sz, nullptr, 0) == 0)
+    total_mb = mem_bytes / (1024ULL * 1024ULL);
+#endif
+
+  if (avail_mb > 0)
+    workers = std::min<std::size_t>(workers, std::max<std::size_t>(2, static_cast<std::size_t>(avail_mb / 450)));
+  if (total_mb > 0 && total_mb <= 14336)
+    workers = std::min<std::size_t>(workers, 8);
+  return workers;
+}
+
 void TryBuildStaticModule(const fs::path& exe_dir, const fs::path& data_dir,
                           const fs::path& game_dir, bool skip_recomp)
 {
   if (skip_recomp)
     return;
 
+  constexpr std::string_view kModuleBuildStamp = "mp7-zig-0.14.0-O2-native-v1";
   std::error_code ec;
   const std::string mod_name = ModuleLibraryName();
   const fs::path dest_dir = data_dir / "StaticRecompModules";
   const fs::path dest_mod = dest_dir / mod_name;
+  const fs::path stamp_file = dest_dir / "gGP7E01_recomp.version";
   if (fs::is_regular_file(dest_mod, ec))
-    return;
+  {
+    std::ifstream sin(stamp_file);
+    std::string stamp;
+    if (sin && std::getline(sin, stamp))
+    {
+      if (!stamp.empty() && stamp.back() == '\r')
+        stamp.pop_back();
+      if (stamp == kModuleBuildStamp)
+        return;
+    }
+  }
 
 #if defined(_WIN32)
   const fs::path dolrecomp_exe = exe_dir / "dolrecomp.exe";
@@ -505,68 +992,221 @@ void TryBuildStaticModule(const fs::path& exe_dir, const fs::path& data_dir,
       !fs::is_directory(gx_dir, ec) || !fs::is_directory(abi_dir, ec))
     return;
 
-  const auto clang_exe = FindToolExecutable("clang");
-  const auto cmake_exe = FindToolExecutable("cmake");
-  const auto ninja_exe = FindToolExecutable("ninja");
-  if (!clang_exe || !cmake_exe || !ninja_exe)
-    return;
-
-  const fs::path gen_root = data_dir / "Cache" / "recomp" / "gen";
-  const fs::path build_dir = data_dir / "Cache" / "recomp" / "build";
+  const fs::path recomp_tmp = data_dir / "Cache" / "recomp";
+  const fs::path gen_root = recomp_tmp / "gen";
+  const fs::path gen_dir = gen_root / "generated";
+  const fs::path build_dir = recomp_tmp / "build";
+  const fs::path obj_dir = build_dir / "obj";
   const fs::path log_file = data_dir / "Logs" / "static_recomp_build.log";
-  fs::remove_all(gen_root, ec);
-  fs::remove_all(build_dir, ec);
+  fs::remove_all(recomp_tmp, ec);
   fs::create_directories(gen_root, ec);
-  fs::create_directories(build_dir, ec);
+  fs::create_directories(obj_dir, ec);
   fs::create_directories(dest_dir, ec);
   fs::create_directories(log_file.parent_path(), ec);
 
-  const char* cur_path = std::getenv("PATH");
-#if defined(_WIN32)
-  const std::string new_path = clang_exe->parent_path().string() + ";" +
-                               cmake_exe->parent_path().string() + ";" +
-                               ninja_exe->parent_path().string() + ";" + exe_dir.string() +
-                               (cur_path ? (std::string(";") + cur_path) : "");
-  _putenv_s("PATH", new_path.c_str());
-#else
-  const std::string new_path = clang_exe->parent_path().string() + ":" +
-                               cmake_exe->parent_path().string() + ":" +
-                               ninja_exe->parent_path().string() + ":" + exe_dir.string() +
-                               (cur_path ? (std::string(":") + cur_path) : "");
-  setenv("PATH", new_path.c_str(), 1);
-#endif
+  const std::size_t num_workers = ComputeSafeWorkerCount();
 
-  EmitProgress(0.75, "Lifting Mario Party 7 DOL to C (DolRecomp)...");
+  EmitProgress(0.72, "Lifting Mario Party 7 DOL to C (DolRecomp)...");
   const std::string lift_cmd = "\"" + dolrecomp_exe.string() +
-                               "\" --backend=c --cpu gekko --gamecube \"" +
+                               "\" --backend=c --cpu gekko --gamecube -j" +
+                               std::to_string(num_workers) + " \"" +
                                (game_dir / "sys" / "main.dol").string() + "\" \"" +
                                gen_root.string() + "\"";
   if (!RunLoggedCommand(lift_cmd, exe_dir, log_file, false))
     return;
-  fs::copy_file(game_dir / "sys" / "main.dol", gen_root / "generated" / "main.dol",
-                fs::copy_options::overwrite_existing, ec);
 
-  EmitProgress(0.82, "Compiling Mario Party 7 natively with Clang (-O2)...");
-  const std::string cfg_cmd =
-      "\"" + cmake_exe->string() + "\" -S \"" + tpl_dir.string() + "\" -B \"" +
-      build_dir.string() + "\" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=\"" +
-      clang_exe->generic_string() + "\" -DGAME_ID=GP7E01 -DGENERATED_DIR=\"" +
-      (gen_root / "generated").generic_string() + "\" -DGXRUNTIME_DIR=\"" +
-      gx_dir.generic_string() + "\" -DCHASSIS_ABI_DIR=\"" + abi_dir.generic_string() +
-      "\" -DRECOMPCORE_MODULE_OPT_LEVEL=2";
-  if (!RunLoggedCommand(cfg_cmd, exe_dir, log_file, true))
+  const fs::path gen_dol = gen_dir / "main.dol";
+  fs::copy_file(game_dir / "sys" / "main.dol", gen_dol, fs::copy_options::overwrite_existing, ec);
+  if (ec)
+  {
+    AppendLogLine(log_file, "failed to copy main.dol: " + ec.message());
+    return;
+  }
+
+  std::string table_err;
+  if (!GenerateModuleTables(gen_dir / "generated.h", gen_dir / "generated_smc.txt", gen_dol,
+                            build_dir / "module_tables.inc", &table_err))
+  {
+    AppendLogLine(log_file, "GenerateModuleTables failed: " + table_err);
+    return;
+  }
+
+  const auto zig_exe = EnsurePortableZig(data_dir, log_file);
+  if (!zig_exe)
     return;
 
-  const std::string build_cmd = "\"" + cmake_exe->string() + "\" --build \"" + build_dir.string() + "\"";
-  if (!RunLoggedCommand(build_cmd, exe_dir, log_file, true))
+  const fs::path zig_local_cache = data_dir / "Cache" / "zig-cache";
+  fs::create_directories(zig_local_cache, ec);
+  SetEnvVar("ZIG_GLOBAL_CACHE_DIR", zig_local_cache.string());
+  SetEnvVar("ZIG_LOCAL_CACHE_DIR", zig_local_cache.string());
+
+  bool have_v3 = false;
+  if (std::ifstream hdr_in(gen_dir / "generated.h"); hdr_in)
+  {
+    const std::string hdr((std::istreambuf_iterator<char>(hdr_in)),
+                          std::istreambuf_iterator<char>());
+    have_v3 = hdr.find("dolrecomp_call__x86_64_v3") != std::string::npos;
+  }
+
+  std::vector<fs::path> sources;
+  sources.push_back(tpl_dir / "module_export.c");
+  for (const char* gx_src : {
+           "cpu.c",
+           "cpu_exception.c",
+           "cpu_interpreter.c",
+           "cpu_interpreter_table.c",
+           "cpu_interpreter_float.c",
+           "cpu_interpreter_integer.c",
+       })
+  {
+    sources.push_back(gx_dir / "src" / "core" / gx_src);
+  }
+  std::vector<fs::path> chunk_sources;
+  for (const auto& entry : fs::directory_iterator(gen_dir / "chunks", ec))
+  {
+    if (!ec && entry.is_regular_file(ec) && entry.path().extension() == ".c")
+      chunk_sources.push_back(entry.path());
+  }
+  std::sort(chunk_sources.begin(), chunk_sources.end(),
+            [](const fs::path& a, const fs::path& b) {
+              std::error_code sa_ec, sb_ec;
+              const auto sa = fs::file_size(a, sa_ec);
+              const auto sb = fs::file_size(b, sb_ec);
+              if (sa != sb)
+                return sa > sb;
+              return a < b;
+            });
+  sources.insert(sources.end(), chunk_sources.begin(), chunk_sources.end());
+  if (chunk_sources.empty())
+  {
+    AppendLogLine(log_file, "no generated chunk C files found");
+    return;
+  }
+
+  std::string common_flags = "-std=c11 -O2 -ffp-contract=off -fno-fast-math -fvisibility=hidden";
+#if defined(__x86_64__) || defined(_M_X64)
+  common_flags += " -march=native";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  common_flags += " -mcpu=native";
+#endif
+#if !defined(_WIN32)
+  common_flags += " -fPIC";
+#endif
+#if defined(_WIN32)
+  common_flags += " -DMODULE_GAME_ID=\\\"GP7E01\\\" -DDOLRECOMP_CPU_HEADER=\\\"core/cpu.h\\\"";
+#else
+  common_flags += " '-DMODULE_GAME_ID=\"GP7E01\"' '-DDOLRECOMP_CPU_HEADER=\"core/cpu.h\"'";
+#endif
+  if (have_v3)
+    common_flags += " -DDOLRECOMP_MODULE_HAVE_X86_64_V3=1";
+  common_flags += " -I\"" + gen_dir.generic_string() + "\"";
+  common_flags += " -I\"" + (gx_dir / "include").generic_string() + "\"";
+  common_flags += " -I\"" + abi_dir.generic_string() + "\"";
+  common_flags += " -I\"" + build_dir.generic_string() + "\"";
+
+  const std::size_t total = sources.size();
+  std::vector<fs::path> objects(total);
+  for (std::size_t i = 0; i < total; ++i)
+  {
+    std::ostringstream name;
+    name << "obj_" << std::setw(4) << std::setfill('0') << i << ".o";
+    objects[i] = obj_dir / name.str();
+  }
+
+  EmitProgress(0.80, "Compiling Mario Party 7 natively (0/" + std::to_string(total) + ")...");
+
+  std::atomic<std::size_t> next_index{0};
+  std::atomic<std::size_t> completed{0};
+  std::atomic<bool> failed{false};
+  std::mutex io_mutex;
+
+  auto worker = [&]() {
+    while (!failed.load(std::memory_order_relaxed))
+    {
+      const std::size_t idx = next_index.fetch_add(1, std::memory_order_relaxed);
+      if (idx >= total)
+        return;
+
+      const fs::path job_log = obj_dir / ("job_" + std::to_string(idx) + ".log");
+      const std::string cmd = "\"" + zig_exe->string() + "\" cc " + common_flags + " -c \"" +
+                              sources[idx].generic_string() + "\" -o \"" +
+                              objects[idx].generic_string() + "\"";
+      if (!RunLoggedCommand(cmd, build_dir, job_log, false))
+      {
+        // Retry once serially under io_mutex so transient memory spikes on 12 GB APUs recover.
+        std::lock_guard lock(io_mutex);
+        if (!RunLoggedCommand(cmd, build_dir, job_log, false))
+        {
+          failed.store(true, std::memory_order_relaxed);
+          AppendLogLine(log_file, "compile failed: " + sources[idx].string());
+          if (std::ifstream jin(job_log); jin)
+          {
+            std::string line;
+            while (std::getline(jin, line))
+              AppendLogLine(log_file, "  " + line);
+          }
+          return;
+        }
+      }
+      std::error_code job_ec;
+      fs::remove(job_log, job_ec);
+
+      const std::size_t done = completed.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (done % 10 == 0 || done == total)
+      {
+        const double frac = 0.80 + 0.15 * (static_cast<double>(done) / static_cast<double>(total));
+        std::lock_guard lock(io_mutex);
+        EmitProgress(frac, "Compiling Mario Party 7 natively (" + std::to_string(done) + "/" +
+                               std::to_string(total) + ")...");
+      }
+    }
+  };
+
+  std::vector<std::thread> threads;
+  threads.reserve(num_workers);
+  for (std::size_t t = 0; t < num_workers; ++t)
+    threads.emplace_back(worker);
+  for (std::thread& t : threads)
+    t.join();
+
+  if (failed.load())
     return;
 
+  const fs::path rsp_file = build_dir / "objects.rsp";
+  {
+    std::ofstream rsp(rsp_file, std::ios::trunc);
+    if (!rsp)
+    {
+      AppendLogLine(log_file, "cannot write objects.rsp");
+      return;
+    }
+    for (const fs::path& obj : objects)
+      rsp << '"' << obj.generic_string() << "\"\n";
+  }
+
+  EmitProgress(0.96, "Linking Mario Party 7 native module...");
   const fs::path built_mod = build_dir / mod_name;
+  std::string link_cmd = "\"" + zig_exe->string() + "\" cc -shared -O2 @\"" +
+                         rsp_file.generic_string() + "\" -o \"" +
+                         built_mod.generic_string() + "\"";
+#if defined(__linux__)
+  link_cmd += " -Wl,--version-script=\"" + (tpl_dir / "module.exports").generic_string() + "\" -lm";
+#elif defined(__APPLE__)
+  link_cmd += " -lm";
+#endif
+  if (!RunLoggedCommand(link_cmd, build_dir, log_file, true))
+    return;
+
   if (fs::is_regular_file(built_mod, ec))
   {
     fs::copy_file(built_mod, dest_mod, fs::copy_options::overwrite_existing, ec);
     if (!ec)
+    {
+      if (std::ofstream sout(stamp_file, std::ios::trunc); sout)
+        sout << kModuleBuildStamp << '\n';
+      fs::remove_all(recomp_tmp, ec);
       EmitProgress(0.98, "Native static-recomp module ready");
+    }
   }
 }
 
@@ -622,6 +1262,15 @@ int main(int argc, char** argv)
   }
 
   std::error_code ec;
+  if (const fs::path abs_data = fs::absolute(data_dir, ec); !ec)
+    data_dir = abs_data;
+  ec.clear();
+  if (!source_path.empty())
+  {
+    if (const fs::path abs_src = fs::absolute(source_path, ec); !ec)
+      source_path = abs_src;
+    ec.clear();
+  }
   EnsureDataDirectories(data_dir);
 
   // Clean up any partial extraction left behind by a previously cancelled run.
@@ -732,14 +1381,14 @@ int main(int argc, char** argv)
           if (completed % 20 == 0 || completed >= total)
           {
             const double frac =
-                0.06 + 0.89 * (static_cast<double>(completed) / static_cast<double>(total));
+                0.06 + 0.61 * (static_cast<double>(completed) / static_cast<double>(total));
             EmitProgress(frac, "Extracting " + rel_path);
           }
           return false;
         });
   }
 
-  EmitProgress(0.96, "Verifying extracted files");
+  EmitProgress(0.68, "Verifying extracted files");
   if (!IsValidExtractedMp7(staging_dir))
   {
     fs::remove_all(staging_dir, ec);

@@ -43,6 +43,12 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
+      - name: Apply ModernGekko & Dolphin performance patches
+        shell: bash
+        run: |
+          git -C lib/ModernGekko apply ../../patches/moderngekko-perf.patch
+          git -C lib/ModernGekko/vendor/dolphin apply ../../../../patches/dolphin-perf.patch
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
