@@ -1,0 +1,205 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Mario Party 7 Recompiled",
+  "repo": "Vyzroh/mp7-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Mario Party 7 (USA) disc image (.iso, .rvz) or extracted folder (GP7E01)",
+      "help": "Provide your legally dumped USA copy of Mario Party 7 (GP7E01). Both Rev 0 and Rev 1 are supported.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": ["iso", "rvz", "gcm", "gcz", "wia"]
+        },
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "ids": ["GP7E01"]
+      },
+      "dumps": [
+        {
+          "name": "USA (Rev 1)",
+          "size": 1459978240,
+          "crc32": "8582361b"
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": ["MP7RecompPrepare.exe", "MP7RecompPrepare"],
+    "args": ["--data", "{data}", "--game={input:game}"],
+    "label": "Extracting Mario Party 7 game files",
+    "done": [
+      "{data}/Game/sys/main.dol",
+      "{data}/Game/sys/boot.bin"
+    ],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["MP7RecompRunner.exe", "MP7RecompRunner"],
+    "args": [
+      "--game",
+      "{data}/Game",
+      "--user-dir",
+      "{data}",
+      "--allow-interpreter"
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/config.ini"
+        }
+      ],
+      "ensure": {
+        "Video/resolution": "1920x1080",
+        "Video/backend": "Vulkan"
+      },
+      "new": {
+        "Video/resolution": "1920x1080",
+        "Video/backend": "Vulkan",
+        "Video/fullscreen": "true",
+        "Video/show_fps_in_title": "false",
+        "Netplay/nickname": "Player",
+        "Netplay/address": "127.0.0.1",
+        "Netplay/port": "2626",
+        "Netplay/buffer": "auto"
+      }
+    }
+  ],
+  "groups": [
+    { "id": "Display" },
+    { "id": "Audio" }
+  ],
+  "settings": [
+    {
+      "id": "resolution",
+      "group": "Display",
+      "label": "Internal Resolution",
+      "help": "Internal GameCube EFB rendering scale, independent of window size.",
+      "choices": [
+        { "label": "1x Native (640x528)", "set": { "Video/resolution": "640x528" } },
+        { "label": "2x (1280x720)", "set": { "Video/resolution": "1280x720" } },
+        { "label": "3x (1920x1080)", "set": { "Video/resolution": "1920x1080" } },
+        { "label": "4x (2560x1440)", "set": { "Video/resolution": "2560x1440" } },
+        { "label": "6x (3840x2160)", "set": { "Video/resolution": "3840x2160" } }
+      ],
+      "defaults": {
+        "Video/resolution": "1920x1080"
+      }
+    },
+    {
+      "id": "backend",
+      "group": "Display",
+      "label": "Graphics Backend",
+      "help": "Vulkan is recommended for best performance and stability.",
+      "choices": [
+        { "label": "Vulkan", "set": { "Video/backend": "Vulkan" } },
+        { "label": "OpenGL", "set": { "Video/backend": "OpenGL" } }
+      ],
+      "defaults": {
+        "Video/backend": "Vulkan"
+      }
+    },
+    {
+      "id": "window",
+      "group": "Display",
+      "label": "Display Mode",
+      "help": "Start in fullscreen or a resizable window.",
+      "choices": [
+        { "label": "Fullscreen", "set": { "Video/fullscreen": "true" } },
+        { "label": "Windowed", "set": { "Video/fullscreen": "false" } }
+      ],
+      "defaults": {
+        "Video/fullscreen": "true"
+      }
+    },
+    {
+      "id": "fps_title",
+      "group": "Display",
+      "advanced": true,
+      "label": "Show FPS in Window Title",
+      "help": "Display frame rate in the title bar when running windowed.",
+      "choices": [
+        { "label": "Off", "set": { "Video/show_fps_in_title": "false" } },
+        { "label": "On", "set": { "Video/show_fps_in_title": "true" } }
+      ],
+      "defaults": {
+        "Video/show_fps_in_title": "false"
+      }
+    },
+    {
+      "id": "audio",
+      "group": "Audio",
+      "label": "Audio Output",
+      "help": "Enable or mute game audio.",
+      "in": "args",
+      "choices": [
+        { "label": "Enabled (Cubeb)", "args": [] },
+        { "label": "Muted", "args": ["--mute"] }
+      ]
+    }
+  ],
+  "looks": {
+    "graphics_key": "Video/backend",
+    "in": "main"
+  },
+  "saves": [
+    "{data}/GC",
+    "{data}/StateSaves"
+  ],
+  "folders": {
+    "game": [
+      { "path": "{data}/Game" }
+    ],
+    "logs": [
+      { "path": "{data}/Logs" }
+    ],
+    "mods": [
+      { "path": "{data}/Mods" }
+    ],
+    "cache": [
+      { "path": "{data}/Cache" }
+    ]
+  },
+  "actions": [
+    {
+      "id": "mods",
+      "label": "Open Mods Folder",
+      "help": "Drop .mgm code mod packages here.",
+      "open": "mods"
+    },
+    {
+      "id": "logs",
+      "label": "Open Logs Folder",
+      "help": "Runtime logs for troubleshooting.",
+      "open": "logs"
+    },
+    {
+      "id": "clear_cache",
+      "label": "Clear Shader Cache",
+      "help": "Deletes compiled shader pipelines so they rebuild on next launch.",
+      "clear": "cache"
+    }
+  ],
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.1"
+      }
+    }
+  },
+  "exit_codes": {
+    "1": "Mario Party 7 could not start. Check the Logs folder.",
+    "2": "Could not find or validate your extracted Mario Party 7 files. Run setup again."
+  }
+}
