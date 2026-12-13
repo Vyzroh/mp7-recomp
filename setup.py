@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+"""One-command setup for Mario Party 7 Recompiled (GP7E01).
+
+This script builds the ModernGekko runtime + DolRecomp static recompiler,
+extracts your legally owned Mario Party 7 disc image (.iso or .rvz), detects
+the exact OSThread::SelectThread idle loop address for your disc revision,
+recompiles sys/main.dol into a native x86-64 module (gGP7E01_recomp.dll), and
+stages a ready-to-play portable folder under dist/MP7Recomp/.
+
+No game files are included in or downloaded by this repository.
+
+Usage:
+    python setup.py --disc "path/to/Mario Party 7 (USA).iso"
+    python setup.py --disc "path/to/Mario Party 7 (USA).rvz"
+    python setup.py --game-dir "work/game" --skip-extract
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent
+MODERNGEKKO_SRC = REPO_ROOT / "lib" / "ModernGekko"
+BUILD_MG = REPO_ROOT / "build" / "mg"
+BUILD_MOD = REPO_ROOT / "build" / "mod"
+WORK_GAME = REPO_ROOT / "work" / "game"
+DIST_DIR = REPO_ROOT / "dist" / "MP7Recomp"
+GAME_INI_TEMPLATE = REPO_ROOT / "config" / "GameSettings" / "GP7E01.ini"
+
+SUPPORTED_DISC_IDS = {"GP7E01"}
+
+# Known retail USA main.dol SHA-256 hashes (informational only; other revisions
+# with Disc ID GP7E01 are still allowed with a warning).
+KNOWN_DOLS = {
+    "57946fbbc2f24907dca8d77690c05150a0eb014e87f0335e51e4d978a2361a74": "GP7E01 (USA Rev 1)",
+}
+
+
+def step(msg: str) -> None:
+    print(f"\n==> {msg}", flush=True)
+
+
+def find_vs_vcvars64() -> Path | None:
+    """Locate Visual Studio 2022/2026 vcvars64.bat on Windows."""
+    if platform.system() != "Windows":
+        return None
+    vswhere = Path(
+        r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+    )
+    if vswhere.is_file():
+        try:
+            out = subprocess.check_output(
+                [
+                    str(vswhere),
+                    "-latest",
+                    "-products",
+                    "*",
+                    "-requires",
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property",
+                    "installationPath",
+                ],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            if out:
+                cand = Path(out) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+                if cand.is_file():
+                    return cand
+        except Exception:
+            pass
+
+    for base in [
+        Path(r"C:\Program Files\Microsoft Visual Studio"),
+        Path(r"C:\Program Files (x86)\Microsoft Visual Studio"),
+    ]:
+        if not base.is_dir():
+            continue
+        for cand in sorted(base.glob("*/*/VC/Auxiliary/Build/vcvars64.bat"), reverse=True):
+            if cand.is_file():
+                return cand
+    return None
+
+
+def extra_tool_paths() -> list[str]:
+    """Return common user-level tool directories (Scoop, LLVM, CMake, Ninja)."""
+    paths: list[str] = []
+    home = Path.home()
+    candidates = [
+        home / "scoop" / "apps" / "llvm" / "current" / "bin",
+        home / "scoop" / "shims",
+        Path(r"C:\Program Files\LLVM\bin"),
+        Path(r"C:\Program Files\CMake\bin"),
+    ]
+    for p in candidates:
+        if p.is_dir():
+            paths.append(str(p))
+    return paths
+
+
+def augmented_env() -> dict[str, str]:
+    env = os.environ.copy()
+    extras = extra_tool_paths()
+    if extras:
+        env["PATH"] = os.pathsep.join(extras + [env.get("PATH", "")])
+    return env
+
+
+def run_in_build_env(commands: list[list[str]], cwd: Path = REPO_ROOT) -> None:
+    """Run commands, initializing MSVC x64 environment on Windows."""
+    env = augmented_env()
+    if platform.system() == "Windows":
+        vcvars = find_vs_vcvars64()
+        if not vcvars:
+            raise RuntimeError(
+                "Visual Studio 2022 (or Build Tools) with the 'Desktop development with C++' "
+                "workload was not found. Install it and re-run setup.py."
+            )
+        extra_path = ";".join(extra_tool_paths())
+        lines = [
+            "@echo off",
+            f'call "{vcvars}" >nul',
+            "if errorlevel 1 exit /b 1",
+        ]
+        if extra_path:
+            lines.append(f'set "PATH=%PATH%;{extra_path}"')
+        for argv in commands:
+            lines.append(subprocess.list2cmdline(argv))
+            lines.append("if errorlevel 1 exit /b 1")
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".cmd", delete=False, encoding="utf-8"
+        ) as tf:
+            tf.write("\r\n".join(lines) + "\r\n")
+            bat_path = Path(tf.name)
+        try:
+            res = subprocess.run(["cmd.exe", "/c", str(bat_path)], cwd=cwd, env=env)
+            if res.returncode != 0:
+                raise RuntimeError(f"Build step failed with exit code {res.returncode}")
+        finally:
+            bat_path.unlink(missing_ok=True)
+    else:
+        for argv in commands:
+            res = subprocess.run(argv, cwd=cwd, env=env)
+            if res.returncode != 0:
+                raise RuntimeError(f"Build step failed with exit code {res.returncode}")
+
+
+def check_prereqs(requested_toolchain: str) -> str:
+    step("Checking build prerequisites")
+    env = augmented_env()
+    for tool in ("git", "cmake", "ninja"):
+        found = shutil.which(tool, path=env["PATH"])
+        if not found:
+            raise RuntimeError(
+                f"Required tool '{tool}' was not found on PATH.\n"
+                "On Windows you can install them with Scoop: `scoop install cmake ninja llvm`"
+            )
+        print(f"  {tool:8s}: {found}")
+
+    clang = shutil.which("clang", path=env["PATH"])
+    if requested_toolchain == "auto":
+        if clang:
+            print(f"  clang   : {clang} (selected for fast -O3 static module)")
+            return "clang"
+        print("  clang   : not found (falling back to default compiler; install LLVM/Clang for best FPS)")
+        return "auto"
+    if requested_toolchain == "clang" and not clang:
+        raise RuntimeError(
+            "Requested --toolchain clang, but clang was not found on PATH.\n"
+            "Install LLVM (e.g. `scoop install llvm`) or pass `--toolchain auto`."
+        )
+    return requested_toolchain
+
+
+def ensure_submodules() -> None:
+    step("Ensuring ModernGekko / RecompCore / DolRecomp submodules")
+    if (MODERNGEKKO_SRC / "CMakeLists.txt").is_file() and (
+        MODERNGEKKO_SRC / "vendor" / "dolphin" / "CMakeLists.txt"
+    ).is_file():
+        print("  Submodules already initialized.")
+        return
+    res = subprocess.run(
+        ["git", "submodule", "update", "--init", "--recursive", "--depth", "1"],
+        cwd=REPO_ROOT,
+    )
+    if res.returncode != 0:
+        res = subprocess.run(
+            ["git", "submodule", "update", "--init", "--recursive"], cwd=REPO_ROOT
+        )
+        if res.returncode != 0:
+            raise RuntimeError("Failed to initialize git submodules.")
+
+
+def detect_idle_pc(main_dol: Path) -> int | None:
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    import find_idle_loops
+
+    loops = find_idle_loops.find_idle_loops(main_dol.read_bytes(), include_all=False)
+    if not loops:
+        return None
+    # OSThread::SelectThread is the first SDK-IDLE loop with the double-check shape
+    # (in Mario Party 7 USA Rev 1 this is 0x800A5248).
+    return loops[0][2]
+
+
+def write_game_ini(idle_pc: int | None) -> Path:
+    """Create a local game INI in build/ with the detected StaticRecompIdlePC."""
+    out_ini = REPO_ROOT / "build" / "GP7E01.ini"
+    out_ini.parent.mkdir(parents=True, exist_ok=True)
+    text = GAME_INI_TEMPLATE.read_text(encoding="utf-8")
+    if idle_pc is not None:
+        text = re.sub(
+            r"StaticRecompIdlePC\s*=\s*0x[0-9A-Fa-f]+",
+            f"StaticRecompIdlePC = 0x{idle_pc:08X}",
+            text,
+        )
+    out_ini.write_text(text, encoding="utf-8")
+    return out_ini
+
+
+def extract_disc(disc_path: Path, game_dir: Path) -> None:
+    step(f"Extracting {disc_path.name} -> {game_dir}")
+    if not disc_path.is_file():
+        raise FileNotFoundError(f"Disc image not found: {disc_path}")
+
+    with disc_path.open("rb") as f:
+        magic = f.read(4)
+
+    use_gcdisc = True
+    if magic == b"RVZ\x01":
+        try:
+            __import__("zstandard")
+        except ImportError:
+            use_gcdisc = False
+
+    if use_gcdisc:
+        res = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "tools" / "gcdisc.py"), "extract", str(disc_path), str(game_dir)],
+            cwd=REPO_ROOT,
+        )
+        if res.returncode != 0:
+            raise RuntimeError("Disc extraction failed.")
+    else:
+        # Fall back to the built ModernGekko launcher's built-in Dolphin DiscIO RVZ extractor.
+        launcher = BUILD_MG / ("MP7Recomp.exe" if platform.system() == "Windows" else "MP7Recomp")
+        if not launcher.is_file():
+            raise RuntimeError(
+                "Extracting .rvz before building requires `pip install zstandard`, "
+                "or convert to .iso first."
+            )
+        res = subprocess.run([str(launcher), "--extract", str(disc_path), str(game_dir)], cwd=REPO_ROOT)
+        if res.returncode != 0:
+            raise RuntimeError("RVZ extraction via MP7Recomp --extract failed.")
+
+
+def verify_extracted_game(game_dir: Path) -> tuple[str, str, int | None]:
+    step("Verifying extracted Mario Party 7 files")
+    boot_bin = game_dir / "sys" / "boot.bin"
+    main_dol = game_dir / "sys" / "main.dol"
+    if not boot_bin.is_file() or not main_dol.is_file():
+        raise RuntimeError(
+            f"Extracted game directory is incomplete: expected {main_dol} and {boot_bin}"
+        )
+    hdr = boot_bin.read_bytes()
+    disc_id = hdr[0:6].decode("ascii", errors="replace")
+    rev = hdr[7]
+    title = hdr[0x20:0x60].split(b"\x00")[0].decode("shift_jis", errors="replace")
+    dol_sha = hashlib.sha256(main_dol.read_bytes()).hexdigest()
+
+    print(f"  Title      : {title}")
+    print(f"  Disc ID    : {disc_id} (Rev {rev})")
+    print(f"  DOL SHA-256: {dol_sha}")
+    if dol_sha in KNOWN_DOLS:
+        print(f"  Verified   : {KNOWN_DOLS[dol_sha]}")
+    if disc_id not in SUPPORTED_DISC_IDS:
+        raise RuntimeError(
+            f"Unexpected Disc ID '{disc_id}'. This project targets Mario Party 7 USA (GP7E01)."
+        )
+
+    idle_pc = detect_idle_pc(main_dol)
+    if idle_pc is not None:
+        print(f"  Idle PC    : 0x{idle_pc:08X} (OSThread::SelectThread)")
+    else:
+        print("  Idle PC    : not auto-detected (using default from config/GameSettings/GP7E01.ini)")
+    return disc_id, dol_sha, idle_pc
+
+
+def build_runtime(game_ini: Path, jobs: int) -> None:
+    step("Building ModernGekko runtime, launcher, and DolRecomp")
+    configure_argv = [
+        "cmake",
+        "-S",
+        str(MODERNGEKKO_SRC),
+        "-B",
+        str(BUILD_MG),
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_TESTING=OFF",
+        "-DMODERNGEKKO_ENABLE_DOLPHIN_RUNTIME=ON",
+        "-DMODERNGEKKO_FRONTEND_NAME=Mario Party 7 Recompiled",
+        "-DMODERNGEKKO_LAUNCHER_OUTPUT_NAME=MP7Recomp",
+        "-DMODERNGEKKO_RUNNER_OUTPUT_NAME=MP7RecompRunner",
+        "-DMODERNGEKKO_USER_DIRECTORY_NAME=MP7Recomp",
+        "-DMODERNGEKKO_DEFAULT_WINDOW_TITLE=Mario Party 7",
+        "-DMODERNGEKKO_REQUIRED_DISC_ID=GP7E01",
+        "-DMODERNGEKKO_PORTABLE_DEFAULT_GAME=ON",
+        "-DMODERNGEKKO_GAMECUBE_CONTROLLERS=ON",
+        f"-DMODERNGEKKO_GAME_SETTINGS_OVERRIDE={game_ini.as_posix()}",
+    ]
+    if platform.system() == "Windows":
+        configure_argv.extend(["-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl"])
+
+    build_argv = [
+        "cmake",
+        "--build",
+        str(BUILD_MG),
+        "--target",
+        "dolrecomp",
+        "moderngekko-port",
+        "moderngekko-run",
+        "moderngekko-launcher",
+        "-j",
+        str(jobs),
+    ]
+    run_in_build_env([configure_argv, build_argv])
+
+
+def recompile_game(game_dir: Path, toolchain: str, opt_level: int) -> Path:
+    step(f"Recompiling Mario Party 7 main.dol -> native module (toolchain={toolchain}, -O{opt_level})")
+    exe = ".exe" if platform.system() == "Windows" else ""
+    port_bin = BUILD_MG / f"moderngekko-port{exe}"
+    BUILD_MOD.mkdir(parents=True, exist_ok=True)
+    argv = [
+        str(port_bin),
+        "build",
+        str(game_dir),
+        "--backend",
+        "c",
+        "--toolchain",
+        toolchain,
+        "--opt-level",
+        str(opt_level),
+        "--output",
+        str(BUILD_MOD),
+    ]
+    run_in_build_env([argv])
+
+    ext = ".dll" if platform.system() == "Windows" else (".dylib" if platform.system() == "Darwin" else ".so")
+    candidates = sorted(
+        BUILD_MOD.glob(f"GP7E01/*/gGP7E01_recomp{ext}"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not candidates:
+        raise RuntimeError(f"Recompiled module gGP7E01_recomp{ext} was not found under {BUILD_MOD}")
+    print(f"  Built module: {candidates[0]}")
+    return candidates[0]
+
+
+def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path) -> None:
+    step(f"Staging portable play directory -> {DIST_DIR}")
+    exe = ".exe" if platform.system() == "Windows" else ""
+    DIST_DIR.mkdir(parents=True, exist_ok=True)
+
+    for name in (f"MP7Recomp{exe}", f"MP7RecompRunner{exe}"):
+        src = BUILD_MG / name
+        if not src.is_file():
+            raise RuntimeError(f"Expected binary missing: {src}")
+        shutil.copy2(src, DIST_DIR / name)
+
+    shutil.copy2(module_path, DIST_DIR / module_path.name)
+
+    sys_src = BUILD_MG / "Sys"
+    sys_dst = DIST_DIR / "Sys"
+    if sys_dst.exists():
+        shutil.rmtree(sys_dst)
+    shutil.copytree(sys_src, sys_dst)
+    shutil.copy2(game_ini, sys_dst / "GameSettings" / "GP7E01.ini")
+
+    # Point default-game.txt to the locally extracted game directory.
+    (DIST_DIR / "default-game.txt").write_text(str(game_dir.resolve()) + "\n", encoding="utf-8")
+
+    # Pre-create shader cache directory so Vulkan pipeline caching works on first boot.
+    (DIST_DIR / "user" / "Cache" / "Shaders").mkdir(parents=True, exist_ok=True)
+    print(f"  Ready: {DIST_DIR / ('MP7Recomp' + exe)}")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Build and set up Mario Party 7 Recompiled from your own disc dump.")
+    ap.add_argument("--disc", type=Path, help="Path to your Mario Party 7 (USA) .iso or .rvz disc image")
+    ap.add_argument("--game-dir", type=Path, default=WORK_GAME, help="Directory for extracted sys/ + files/ (default: work/game)")
+    ap.add_argument("--skip-extract", action="store_true", help="Reuse an already extracted --game-dir")
+    ap.add_argument("--toolchain", choices=("auto", "clang", "gcc", "msvc"), default="auto", help="Compiler for the static C module (default: auto, prefers clang)")
+    ap.add_argument("--opt-level", type=int, choices=(0, 1, 2, 3), default=3, help="Module optimization level (default: 3)")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 8, help="Parallel build jobs")
+    args = ap.parse_args()
+
+    if not args.skip_extract and not args.disc:
+        # Auto-detect a local ISO/RVZ in repo root or iso/ if present.
+        discovered = list(REPO_ROOT.glob("*.iso")) + list((REPO_ROOT / "iso").glob("*.iso"))
+        if not discovered:
+            discovered = list(REPO_ROOT.glob("*.rvz")) + list((REPO_ROOT / "iso").glob("*.rvz"))
+        if discovered:
+            args.disc = discovered[0]
+            print(f"Auto-detected local disc image: {args.disc.name}")
+        elif (args.game_dir / "sys" / "main.dol").is_file():
+            args.skip_extract = True
+            print(f"Reusing existing extracted game at: {args.game_dir}")
+        else:
+            ap.error(
+                "Please pass --disc path/to/MarioParty7.iso (or place your ISO in iso/)."
+            )
+
+    toolchain = check_prereqs(args.toolchain)
+    ensure_submodules()
+
+    # If extracting an RVZ without Python zstandard, build the runtime first so
+    # MP7Recomp --extract can unpack the RVZ natively.
+    needs_runtime_for_rvz = False
+    if not args.skip_extract and args.disc is not None:
+        with args.disc.open("rb") as f:
+            if f.read(4) == b"RVZ\x01":
+                try:
+                    __import__("zstandard")
+                except ImportError:
+                    needs_runtime_for_rvz = True
+
+    if needs_runtime_for_rvz:
+        game_ini = write_game_ini(None)
+        build_runtime(game_ini, args.jobs)
+        extract_disc(args.disc, args.game_dir)
+        _disc_id, _dol_sha, idle_pc = verify_extracted_game(args.game_dir)
+        game_ini = write_game_ini(idle_pc)
+    else:
+        if not args.skip_extract and args.disc is not None:
+            extract_disc(args.disc, args.game_dir)
+        _disc_id, _dol_sha, idle_pc = verify_extracted_game(args.game_dir)
+        game_ini = write_game_ini(idle_pc)
+        build_runtime(game_ini, args.jobs)
+
+    module_path = recompile_game(args.game_dir, toolchain, args.opt_level)
+    stage_portable_dist(module_path, args.game_dir, game_ini)
+
+    print("\n============================================================")
+    print("Mario Party 7 Recompiled is ready!")
+    print(f"  Launcher : {DIST_DIR / ('MP7Recomp.exe' if platform.system() == 'Windows' else 'MP7Recomp')}")
+    print(f"  Runner   : {DIST_DIR / ('MP7RecompRunner.exe' if platform.system() == 'Windows' else 'MP7RecompRunner')}")
+    print("  Quick run: python play.py")
+    print("============================================================")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
