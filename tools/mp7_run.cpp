@@ -1,0 +1,567 @@
+// Mario Party 7 (GP7E01) Native Runner with 4-Port Local Multiplayer (2-4P / 8P)
+// and GameCube Online Netplay support.
+
+#include "cache_affinity.hpp"
+#include "dol_patch.hpp"
+#include "frontend_config.hpp"
+#include "moderngekko/game.hpp"
+#include "moderngekko/runtime.hpp"
+#include "netplay_session.hpp"
+
+#include "Common/StringUtil.h"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace fs = std::filesystem;
+
+namespace {
+#ifndef MODERNGEKKO_RUNNER_NAME
+#define MODERNGEKKO_RUNNER_NAME "MP7RecompRunner"
+#endif
+
+#ifndef MODERNGEKKO_USER_DIRECTORY_NAME
+#define MODERNGEKKO_USER_DIRECTORY_NAME "MP7Recomp"
+#endif
+
+constexpr const char *kKeyboardDevice = "DInput/0/Keyboard Mouse";
+volatile std::sig_atomic_t s_stop_requested = 0;
+
+void HandleStopSignal(int) { s_stop_requested = 1; }
+
+void Usage() {
+  std::cerr << "usage: " MODERNGEKKO_RUNNER_NAME
+               " [--game <extracted-root>] [--module <path>]\n"
+               "       [--user-dir <path>] [--title <text>] [--load-state <path>]\n"
+               "       [--graphics <backend>] [--audio <backend>] [--mute]\n"
+               "       [--mods <directory>] [--no-mods]\n"
+               "       [--wayland] [-X11] [--headless] [--allow-interpreter]\n"
+               "       [--auto-controllers] [--cache-affinity | --no-cache-affinity]\n"
+               "       [--netplay-host | --netplay-join <host>] [--netplay-port <port>]\n"
+               "       [--nickname <name>] [--buffer <auto|1-20>] [--controller <device>]...\n"
+               "       With no --game, boots the path in default-game.txt.\n";
+}
+
+fs::path ReadDefaultGame(const fs::path &user_directory,
+                         const fs::path &executable_directory) {
+#ifdef MODERNGEKKO_PORTABLE_DEFAULT_GAME
+  const fs::path default_file = executable_directory / "default-game.txt";
+#else
+  const fs::path default_file = user_directory / "default-game.txt";
+#endif
+  std::ifstream file(default_file);
+  std::string path;
+  std::getline(file, path);
+  if (!path.empty() && path.back() == '\r')
+    path.pop_back();
+  fs::path result(path);
+  if (result.is_relative())
+    result = executable_directory / result;
+  return result;
+}
+
+fs::path DefaultUserDirectory() {
+#if defined(_WIN32)
+  if (const char *local_app_data = std::getenv("LOCALAPPDATA"))
+    return fs::path(local_app_data) / MODERNGEKKO_USER_DIRECTORY_NAME;
+#endif
+  if (const char *xdg = std::getenv("XDG_DATA_HOME"))
+    return fs::path(xdg) / MODERNGEKKO_USER_DIRECTORY_NAME;
+  if (const char *home = std::getenv("HOME"))
+    return fs::path(home) / ".local" / "share" / MODERNGEKKO_USER_DIRECTORY_NAME;
+  return std::string(MODERNGEKKO_USER_DIRECTORY_NAME) + "-user";
+}
+
+std::string LibrarySuffix() {
+#if defined(_WIN32)
+  return ".dll";
+#elif defined(__APPLE__)
+  return ".dylib";
+#else
+  return ".so";
+#endif
+}
+
+fs::path ExecutableDirectory(const char *argv0) {
+  std::error_code ec;
+#if defined(__linux__)
+  const fs::path proc_exe = fs::read_symlink("/proc/self/exe", ec);
+  if (!ec)
+    return proc_exe.parent_path();
+  ec.clear();
+#endif
+  const fs::path exe = fs::weakly_canonical(argv0, ec);
+  return ec ? fs::current_path() : exe.parent_path();
+}
+
+// Enable all 4 GameCube controller ports (SIDevice0..3 = 6) in Dolphin.ini so
+// Mario Party 7 immediately supports 2-4 local players and 8-Player Mode.
+void EnsureFourGameCubePorts(const fs::path &user_directory) {
+  const fs::path dolphin_ini = user_directory / "Config" / "Dolphin.ini";
+  std::error_code ec;
+  fs::create_directories(dolphin_ini.parent_path(), ec);
+
+  std::vector<std::string> lines;
+  if (std::ifstream in(dolphin_ini); in) {
+    std::string line;
+    while (std::getline(in, line)) {
+      if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+      lines.push_back(std::move(line));
+    }
+  }
+
+  bool in_core = false;
+  bool has_core_section = false;
+  std::size_t core_insert_pos = lines.size();
+  bool found[4] = {false, false, false, false};
+
+  for (std::size_t i = 0; i < lines.size(); ++i) {
+    const std::string &l = lines[i];
+    if (!l.empty() && l.front() == '[') {
+      if (in_core)
+        core_insert_pos = i;
+      in_core = (l == "[Core]");
+      if (in_core)
+        has_core_section = true;
+      continue;
+    }
+    if (!in_core)
+      continue;
+    for (int p = 0; p < 4; ++p) {
+      const std::string prefix = "SIDevice" + std::to_string(p);
+      if (l.starts_with(prefix) &&
+          (l.size() == prefix.size() || l[prefix.size()] == ' ' ||
+           l[prefix.size()] == '=')) {
+        lines[i] = prefix + " = 6";
+        found[p] = true;
+      }
+    }
+  }
+  if (in_core)
+    core_insert_pos = lines.size();
+
+  if (!has_core_section) {
+    lines.push_back("[Core]");
+    core_insert_pos = lines.size();
+  }
+  std::vector<std::string> to_add;
+  for (int p = 0; p < 4; ++p) {
+    if (!found[p])
+      to_add.push_back("SIDevice" + std::to_string(p) + " = 6");
+  }
+  if (!to_add.empty())
+    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(core_insert_pos),
+                 to_add.begin(), to_add.end());
+
+  std::ofstream out(dolphin_ini, std::ios::trunc);
+  for (const std::string &l : lines)
+    out << l << '\n';
+}
+
+std::vector<std::string> DetectConnectedSdlGamepads() {
+  std::vector<std::string> pads;
+  if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK))
+    return pads;
+  std::unordered_map<std::string, int> counts;
+  int count = 0;
+  if (SDL_JoystickID *ids = SDL_GetJoysticks(&count)) {
+    for (int i = 0; i < count && pads.size() < 4; ++i) {
+      const bool is_pad = SDL_IsGamepad(ids[i]);
+      const char *raw = is_pad ? SDL_GetGamepadNameForID(ids[i])
+                               : SDL_GetJoystickNameForID(ids[i]);
+      const std::string name = (raw && *raw) ? raw : "Unknown Controller";
+      const int dev_id = counts[name]++;
+      if (is_pad)
+        pads.push_back("SDL/" + std::to_string(dev_id) + "/" + name);
+    }
+    SDL_free(ids);
+  }
+  SDL_Quit();
+  return pads;
+}
+
+void EnsureLocalMultiplayerPads(const fs::path &user_directory,
+                                bool force_refresh) {
+  const fs::path pad_ini = user_directory / "Config" / "GCPadNew.ini";
+  std::error_code ec;
+  const std::vector<std::string> connected = DetectConnectedSdlGamepads();
+
+  // If GCPadNew.ini already exists and we aren't forcing a refresh, check if
+  // additional controllers were plugged in (e.g. player plugged in P2-P4 after
+  // initial single-controller setup) and only upgrade when more pads are live.
+  if (!force_refresh && fs::is_regular_file(pad_ini, ec)) {
+    const auto existing =
+        moderngekko::frontend::ReadConfiguredControllers(user_directory);
+    if (!existing.empty() && existing.size() >= connected.size())
+      return;
+  }
+
+  if (!connected.empty()) {
+    std::string msg;
+    if (moderngekko::frontend::GenerateControllerConfig(user_directory,
+                                                        connected, &msg)) {
+      std::cout << "multiplayer: bound " << connected.size()
+                << " GameCube controller(s): ";
+      for (std::size_t i = 0; i < connected.size(); ++i)
+        std::cout << (i ? ", " : "") << "P" << (i + 1) << "=" << connected[i];
+      std::cout << '\n';
+    }
+    return;
+  }
+
+  if (fs::is_regular_file(pad_ini, ec))
+    return;
+
+#if defined(_WIN32)
+  fs::create_directories(pad_ini.parent_path(), ec);
+  std::ofstream out(pad_ini, std::ios::trunc);
+  if (out) {
+    out << "[GCPad1]\n"
+           "Device = DInput/0/Keyboard Mouse\n"
+           "Buttons/A = Z\n"
+           "Buttons/B = X\n"
+           "Buttons/X = C\n"
+           "Buttons/Y = V\n"
+           "Buttons/Z = LSHIFT\n"
+           "Buttons/Start = RETURN\n"
+           "Main Stick/Up = W | UP\n"
+           "Main Stick/Down = S | DOWN\n"
+           "Main Stick/Left = A | LEFT\n"
+           "Main Stick/Right = D | RIGHT\n"
+           "Main Stick/Calibration = 100.00\n"
+           "C-Stick/Up = I\n"
+           "C-Stick/Down = K\n"
+           "C-Stick/Left = J\n"
+           "C-Stick/Right = L\n"
+           "C-Stick/Calibration = 100.00\n"
+           "Triggers/L = Q\n"
+           "Triggers/R = E\n"
+           "Triggers/L-Analog = Q\n"
+           "Triggers/R-Analog = E\n"
+           "D-Pad/Up = T\n"
+           "D-Pad/Down = G\n"
+           "D-Pad/Left = F\n"
+           "D-Pad/Right = H\n"
+           "[GCPad2]\n[GCPad3]\n[GCPad4]\n";
+  }
+#endif
+}
+
+int RunMain(int argc, char **argv) {
+#if defined(_WIN32)
+  if (!std::getenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD"))
+    _putenv_s("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1");
+#else
+  setenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1", 0);
+#endif
+  moderngekko::RuntimeConfig config;
+  config.user_directory = DefaultUserDirectory();
+  const fs::path executable_directory = ExecutableDirectory(argv[0]);
+#ifdef MODERNGEKKO_DEFAULT_WINDOW_TITLE
+  config.window_title = MODERNGEKKO_DEFAULT_WINDOW_TITLE;
+#endif
+  fs::path module_path;
+  bool use_default_mods = true;
+  bool auto_controllers = false;
+  std::optional<moderngekko::frontend::NetplayRole> netplay_role;
+  std::string netplay_address;
+  std::optional<std::uint16_t> netplay_port;
+  std::string netplay_nickname;
+  std::string netplay_buffer;
+  std::vector<std::string> netplay_controllers;
+
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    const auto value = [&](const char *option) -> const char * {
+      if (i + 1 >= argc) {
+        std::cerr << option << " requires a value\n";
+        std::exit(2);
+      }
+      return argv[++i];
+    };
+    if (arg == "--game")
+      config.game_root = value("--game");
+    else if (arg == "--module")
+      module_path = value("--module");
+    else if (arg == "--user-dir")
+      config.user_directory = value("--user-dir");
+    else if (arg == "--title")
+      config.window_title = value("--title");
+    else if (arg == "--load-state") {
+      fs::path state = StringToPath(value("--load-state"));
+      if (!fs::is_regular_file(state)) {
+        std::cerr << "savestate not found: " << PathToString(state) << '\n';
+        return 2;
+      }
+      config.load_state_path = std::move(state);
+    } else if (arg == "--graphics")
+      config.graphics.backend = value("--graphics");
+    else if (arg == "--audio")
+      config.audio.backend = value("--audio");
+    else if (arg == "--mods")
+      config.mod_directories.emplace_back(value("--mods"));
+    else if (arg == "--no-mods")
+      use_default_mods = false;
+    else if (arg == "-X11" || arg == "--x11")
+      config.window_system = moderngekko::WindowSystem::X11;
+    else if (arg == "--wayland")
+      config.window_system = moderngekko::WindowSystem::Wayland;
+    else if (arg == "--mute")
+      config.audio.mute = true;
+    else if (arg == "--automation-dir")
+      config.automation.directory = value("--automation-dir");
+    else if (arg == "--headless")
+      config.headless = true;
+    else if (arg == "--allow-interpreter")
+      config.allow_interpreter = true;
+    else if (arg == "--auto-controllers")
+      auto_controllers = true;
+    else if (arg == "--cache-affinity" || arg == "--no-cache-affinity")
+      ;
+    else if (arg == "--netplay-host")
+      netplay_role = moderngekko::frontend::NetplayRole::Host;
+    else if (arg == "--netplay-join") {
+      netplay_role = moderngekko::frontend::NetplayRole::Join;
+      netplay_address = value("--netplay-join");
+    } else if (arg == "--netplay-port") {
+      const std::string port_value = value("--netplay-port");
+      unsigned int port = 0;
+      const auto parsed = std::from_chars(
+          port_value.data(), port_value.data() + port_value.size(), port);
+      if (parsed.ec != std::errc{} ||
+          parsed.ptr != port_value.data() + port_value.size() || port == 0 ||
+          port > 65535) {
+        std::cerr << "--netplay-port must be between 1 and 65535\n";
+        return 2;
+      }
+      netplay_port = static_cast<std::uint16_t>(port);
+    } else if (arg == "--nickname")
+      netplay_nickname = value("--nickname");
+    else if (arg == "--buffer")
+      netplay_buffer = value("--buffer");
+    else if (arg == "--controller")
+      netplay_controllers.emplace_back(value("--controller"));
+    else if (arg == "--help" || arg == "-h") {
+      Usage();
+      return 0;
+    } else {
+      std::cerr << "unknown option: " << arg << '\n';
+      Usage();
+      return 2;
+    }
+  }
+
+  if (config.game_root.empty())
+    config.game_root =
+        ReadDefaultGame(config.user_directory, executable_directory);
+  if (config.game_root.empty()) {
+    std::cerr << "no game configured; use --game once or create "
+              << (config.user_directory / "default-game.txt") << '\n';
+    Usage();
+    return 2;
+  }
+
+  std::error_code ec;
+  fs::create_directories(config.user_directory / "Cache" / "Shaders", ec);
+
+  auto frontend_config =
+      moderngekko::frontend::LoadConfig(config.user_directory, true);
+  if (!frontend_config) {
+    std::cerr << "invalid config.ini: " << frontend_config.error << '\n';
+    return 2;
+  }
+  config.graphics.internal_resolution_scale = frontend_config.dolphin_scale;
+  if (config.graphics.backend.empty())
+    config.graphics.backend = frontend_config.graphics_backend;
+  config.fullscreen = frontend_config.fullscreen;
+  config.show_fps_in_title = frontend_config.show_fps_in_title;
+  if (use_default_mods) {
+    config.mod_directories.push_back(executable_directory / "Mods");
+    config.mod_directories.push_back(config.user_directory / "Mods");
+  }
+
+  const auto inspected = moderngekko::InspectGame(config.game_root);
+  if (!inspected) {
+    std::cerr << "invalid game: " << inspected.error << '\n';
+    return 2;
+  }
+#ifdef MODERNGEKKO_REQUIRED_DISC_ID
+  if (inspected.metadata->disc_id != MODERNGEKKO_REQUIRED_DISC_ID) {
+    std::cerr << "unsupported disc ID: expected " MODERNGEKKO_REQUIRED_DISC_ID
+                 ", got "
+              << inspected.metadata->disc_id << '\n';
+    return 2;
+  }
+#endif
+
+  if (module_path.empty()) {
+    if (const char *env = std::getenv("STATICRECOMP_MODULE"))
+      module_path = env;
+    else {
+      const std::string module_name =
+          "g" + inspected.metadata->disc_id + "_recomp" + LibrarySuffix();
+      const auto bundled = executable_directory / module_name;
+      const auto user_module =
+          config.user_directory / "StaticRecompModules" / module_name;
+      if (fs::is_regular_file(bundled))
+        module_path = bundled;
+      else if (fs::is_regular_file(user_module))
+        module_path = user_module;
+    }
+  }
+  if (!module_path.empty())
+    config.module =
+        moderngekko::ModuleSource::DynamicPath(std::move(module_path));
+
+#if defined(__linux__) || defined(_WIN32)
+  if (!config.headless && config.graphics.backend.empty())
+    config.graphics.backend = "Vulkan";
+#endif
+
+  // Enable all 4 GameCube SI controller ports for local & online multiplayer.
+  EnsureFourGameCubePorts(config.user_directory);
+
+  if (netplay_role) {
+    moderngekko::frontend::NetplayOptions options;
+    options.role = *netplay_role;
+    options.address = netplay_address.empty() ? frontend_config.netplay_address
+                                              : netplay_address;
+    options.port = netplay_port.value_or(frontend_config.netplay_port);
+    options.nickname = netplay_nickname.empty()
+                           ? frontend_config.netplay_nickname
+                           : netplay_nickname;
+    options.buffer = netplay_buffer.empty() ? frontend_config.netplay_buffer
+                                            : netplay_buffer;
+    if (!netplay_controllers.empty()) {
+      options.controllers = netplay_controllers;
+    } else {
+      const auto connected = DetectConnectedSdlGamepads();
+      if (!connected.empty()) {
+        options.controllers = {connected.front()};
+      } else {
+        const auto existing =
+            moderngekko::frontend::ReadConfiguredControllers(
+                config.user_directory);
+        if (!existing.empty())
+          options.controllers = {existing.front()};
+        else
+          options.controllers = {kKeyboardDevice};
+      }
+    }
+    frontend_config.netplay_address = options.address;
+    frontend_config.netplay_port = options.port;
+    frontend_config.netplay_nickname = options.nickname;
+    frontend_config.netplay_buffer = options.buffer;
+    frontend_config.controllers = options.controllers;
+    frontend_config.controller = options.controllers.front();
+    std::string save_error;
+    moderngekko::frontend::SaveConfig(config.user_directory, frontend_config,
+                                      &save_error);
+    return moderngekko::frontend::RunNetplayLobby(
+        std::move(config), std::move(frontend_config), std::move(options));
+  }
+
+  EnsureLocalMultiplayerPads(config.user_directory, auto_controllers);
+
+  auto created = moderngekko::Runtime::Create(std::move(config));
+  if (!created) {
+    std::cerr << "initialization failed: " << created.error->message << '\n';
+    return 1;
+  }
+  std::cout << "audio backend: " << created.runtime->GetConfig().audio.backend
+            << '\n';
+
+  std::signal(SIGINT, HandleStopSignal);
+  std::signal(SIGTERM, HandleStopSignal);
+  std::jthread signal_watcher([&](std::stop_token stop_token) {
+    while (!stop_token.stop_requested()) {
+      if (s_stop_requested) {
+        s_stop_requested = 0;
+        created.runtime->RequestStop();
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  });
+  const moderngekko::RuntimeRunResult result = created.runtime->Run();
+  signal_watcher.request_stop();
+  if (result.error) {
+    std::cerr << "runtime failed: " << result.error->message << '\n';
+    return 1;
+  }
+  return 0;
+}
+
+void PinProcessToLargestCache(int argc, char **argv) {
+  bool enabled = moderngekko::frontend::AffinityEnabled(
+      std::getenv("MODERNGEKKO_CACHE_AFFINITY"));
+  for (int i = 1; i < argc; i++) {
+    const std::string_view arg(argv[i]);
+    if (arg == "--cache-affinity")
+      enabled = true;
+    else if (arg == "--no-cache-affinity")
+      enabled = false;
+  }
+  if (!enabled)
+    return;
+#if defined(_WIN32)
+  DWORD length = 0;
+  GetLogicalProcessorInformationEx(RelationCache, nullptr, &length);
+  if (length == 0)
+    return;
+  std::vector<char> buffer(length);
+  if (!GetLogicalProcessorInformationEx(
+          RelationCache,
+          reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(
+              buffer.data()),
+          &length))
+    return;
+  const moderngekko::frontend::CacheDomain domain =
+      moderngekko::frontend::LargestSharedCache(buffer.data(), length);
+  if (domain)
+    moderngekko::frontend::ApplyCacheDomain(GetCurrentProcess(), domain);
+#elif defined(__linux__)
+  const moderngekko::frontend::CacheDomain domain =
+      moderngekko::frontend::LargestSharedCache();
+  if (domain)
+    moderngekko::frontend::ApplyCacheDomain(0, domain);
+#endif
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  try {
+    PinProcessToLargestCache(argc, argv);
+    return RunMain(argc, argv);
+  } catch (const std::exception &error) {
+    std::cerr << "fatal error: " << error.what() << '\n';
+  } catch (...) {
+    std::cerr << "fatal error: unknown exception\n";
+  }
+  return 1;
+}
