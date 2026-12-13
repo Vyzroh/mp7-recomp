@@ -81,17 +81,6 @@ python tools/package_release.py --version 0.1.0
 
 This creates `dist/MP7Recomp-v0.1.0-Windows-x64.zip`, validates `recomplauncher.json` against the official RecompLauncher JSON schema, verifies that zero copyrighted game files or compiled game modules are included, and prints the archive SHA-256.
 
-## Publishing to GitHub (Zero Game Files Check)
-
-Before committing or pushing your repo to GitHub, run the clean-repo verifier to confirm that no disc images, extracted assets, DOL/REL binaries, or build outputs are tracked:
-
-```bash
-python tools/verify_clean_repo.py
-git status
-```
-
-`.gitignore` automatically excludes `*.iso`, `*.rvz`, `*.dol`, `*.rel`, `work/`, `build/`, `dist/`, `iso/`, `extracted/`, and `user/`.
-
 ## Supported Discs
 
 | Region | Disc ID | Revision | Retail Size | Redump CRC-32 | `main.dol` SHA-256 | `StaticRecompIdlePC` |
