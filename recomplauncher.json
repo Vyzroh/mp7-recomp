@@ -77,7 +77,8 @@
   ],
   "groups": [
     { "id": "Display" },
-    { "id": "Audio" }
+    { "id": "Audio" },
+    { "id": "Multiplayer" }
   ],
   "settings": [
     {
