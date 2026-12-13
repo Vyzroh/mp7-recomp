@@ -49,9 +49,29 @@ A static recompilation project that builds a native PC port of **Mario Party 7 (
 
 3. Play:
    ```bash
-   python play.py           # Opens the MP7Recomp GUI launcher (settings, controllers, Play)
-   python play.py --direct  # Boots directly into Mario Party 7 (Vulkan + Cubeb)
+   python play.py           # Opens the MP7Recomp GUI launcher (settings, controllers, Netplay, Play)
+   python play.py --direct  # Boots directly into local play (1–4 controllers / 8-Player Mode)
    ```
+
+## Multiplayer (Local 1–4P / 8P & Online Netplay)
+
+### Local Multiplayer (2–4 Players & 8-Player Mode)
+All 4 GameCube controller ports (`SIDevice0..3`) are enabled automatically, and up to 4 connected SDL3 gamepads (Xbox, PlayStation, Switch Pro, generic USB/Bluetooth) are auto-bound to Ports 1–4 on launch (with a Windows keyboard fallback on Port 1 if no gamepad is connected). Mario Party 7's **8-Player Mode** (2 players sharing each controller across 4 ports) works out of the box.
+
+### Online Multiplayer (Direct-IP Netplay)
+Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 players sharing controllers) over UDP lockstep Netplay with automatic save sync and adaptive input buffering:
+
+- **Via GUI Launcher:** Run `python play.py` (or `MP7Recomp.exe`) → click **Host Netplay** or **Join Netplay**.
+- **Via CLI:**
+  ```bash
+  # Host a party on UDP port 2626 (forward UDP 2626 or use LAN / Tailscale / ZeroTier)
+  python play.py --host --port 2626 --name Mario
+
+  # Join a friend's party
+  python play.py --join <host-ip> --port 2626 --name Luigi
+  ```
+- Inside the **Mario Party 7 — Online Netplay Lobby**, each player can select 1–4 local controllers (gamepads or keyboard), chat, ready up, and see live **GameCube Port 1–4** assignments before the host clicks **Start Party**.
+- All players must use the same Mario Party 7 disc revision (`GP7E01` USA Rev 1).
 
 ## Controllers & Settings
 

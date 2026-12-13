@@ -130,6 +130,23 @@ void EnsureDataDirectories(const fs::path& data_dir)
   fs::create_directories(data_dir / "GameSettings", ec);
 }
 
+void EnsureFourGameCubePorts(const fs::path& data_dir)
+{
+  const fs::path dolphin_ini = data_dir / "Config" / "Dolphin.ini";
+  std::error_code ec;
+  fs::create_directories(dolphin_ini.parent_path(), ec);
+  if (fs::is_regular_file(dolphin_ini, ec))
+    return;
+  std::ofstream out(dolphin_ini, std::ios::trunc);
+  if (!out)
+    return;
+  out << "[Core]\n"
+         "SIDevice0 = 6\n"
+         "SIDevice1 = 6\n"
+         "SIDevice2 = 6\n"
+         "SIDevice3 = 6\n";
+}
+
 void EnsureDefaultControllerConfig(const fs::path& data_dir)
 {
   const fs::path pad_ini = data_dir / "Config" / "GCPadNew.ini";
@@ -360,6 +377,7 @@ int main(int argc, char** argv)
   if (!force && IsValidExtractedMp7(game_dir) && source_path.empty())
   {
     WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
+    EnsureFourGameCubePorts(data_dir);
     EnsureDefaultControllerConfig(data_dir);
     EmitProgress(1.0, "Already set up");
     return 0;
@@ -381,6 +399,7 @@ int main(int argc, char** argv)
   if (!force && IsValidExtractedMp7(game_dir))
   {
     WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
+    EnsureFourGameCubePorts(data_dir);
     EnsureDefaultControllerConfig(data_dir);
     EmitProgress(1.0, "Already set up");
     return 0;
@@ -479,6 +498,7 @@ int main(int argc, char** argv)
   }
 
   WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
+  EnsureFourGameCubePorts(data_dir);
   EnsureDefaultControllerConfig(data_dir);
   EmitProgress(1.0, "Setup complete");
   return 0;

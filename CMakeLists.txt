@@ -23,6 +23,78 @@ endif()
 
 add_subdirectory(lib/ModernGekko)
 
+# Move upstream moderngekko-run out of the root build dir so our MP7-specific
+# runner (with 4-port local multiplayer + GameCube Netplay) owns MP7RecompRunner.
+set_target_properties(moderngekko-run PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/upstream")
+
+if(TARGET SDL3::SDL3)
+  set(_mp7_sdl_target SDL3::SDL3)
+elseif(TARGET SDL3::SDL3-static)
+  set(_mp7_sdl_target SDL3::SDL3-static)
+else()
+  set(_mp7_sdl_target "")
+endif()
+
+# Mario Party 7 native runner (4-port local multiplayer + GameCube Netplay).
+add_executable(mp7-runner
+  tools/mp7_run.cpp
+  tools/mp7_netplay.cpp
+  lib/ModernGekko/tools/netplay_compatibility.cpp
+  lib/ModernGekko/tools/frontend_config.cpp
+  lib/ModernGekko/tools/dol_patch.cpp
+  lib/ModernGekko/vendor/dolphin/Externals/imgui/imgui/backends/imgui_impl_sdl3.cpp
+  lib/ModernGekko/vendor/dolphin/Externals/imgui/imgui/backends/imgui_impl_sdlrenderer3.cpp)
+set_target_properties(mp7-runner PROPERTIES
+  OUTPUT_NAME "${MODERNGEKKO_RUNNER_OUTPUT_NAME}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(mp7-runner PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/tools"
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Source/Core"
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/GXRuntime/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Externals/imgui/imgui/backends")
+target_compile_definitions(mp7-runner PRIVATE
+  MODERNGEKKO_RUNNER_NAME="${MODERNGEKKO_RUNNER_OUTPUT_NAME}"
+  MODERNGEKKO_USER_DIRECTORY_NAME="${MODERNGEKKO_USER_DIRECTORY_NAME}"
+  MODERNGEKKO_DEFAULT_WINDOW_TITLE="${MODERNGEKKO_DEFAULT_WINDOW_TITLE}"
+  MODERNGEKKO_REQUIRED_DISC_ID="${MODERNGEKKO_REQUIRED_DISC_ID}"
+  MODERNGEKKO_PORTABLE_DEFAULT_GAME=1
+  MODERNGEKKO_GAMECUBE_CONTROLLERS=1)
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+  target_compile_definitions(mp7-runner PRIVATE _ARCH_64=1)
+else()
+  target_compile_definitions(mp7-runner PRIVATE _ARCH_32=1)
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|amd64|AMD64")
+  target_compile_definitions(mp7-runner PRIVATE _M_X86_64=1)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+  target_compile_definitions(mp7-runner PRIVATE _M_ARM_64=1)
+else()
+  target_compile_definitions(mp7-runner PRIVATE _M_GENERIC=1)
+endif()
+target_link_libraries(mp7-runner PRIVATE
+  ModernGekko::Runtime core uicommon imgui ${_mp7_sdl_target})
+if(WIN32)
+  target_compile_definitions(mp7-runner PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  if(MSVC)
+    target_compile_options(mp7-runner PRIVATE /Zc:preprocessor)
+  endif()
+endif()
+if(UNIX AND NOT APPLE)
+  set_target_properties(mp7-runner PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
+endif()
+add_custom_command(TARGET mp7-runner POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Data/Sys"
+          "$<TARGET_FILE_DIR:mp7-runner>/Sys"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${MODERNGEKKO_GAME_SETTINGS_OVERRIDE}"
+          "$<TARGET_FILE_DIR:mp7-runner>/Sys/GameSettings/GP7E01.ini")
+
 # Headless setup/extraction helper for RecompLauncher (supports ISO/RVZ/GCZ/WIA
 # and extracted folders, writes strictly under {data}, emits progress lines).
 add_executable(mp7-prepare tools/mp7_prepare.cpp)
@@ -34,13 +106,6 @@ set_target_properties(mp7-prepare PROPERTIES
 target_include_directories(mp7-prepare PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Source/Core")
-if(TARGET SDL3::SDL3)
-  set(_mp7_sdl_target SDL3::SDL3)
-elseif(TARGET SDL3::SDL3-static)
-  set(_mp7_sdl_target SDL3::SDL3-static)
-else()
-  set(_mp7_sdl_target "")
-endif()
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
   target_link_libraries(mp7-prepare PRIVATE
     "$<LINK_LIBRARY:WHOLE_ARCHIVE,moderngekko>"
