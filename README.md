@@ -1,0 +1,107 @@
+# Mario Party 7 Recompiled (`GP7E01`)
+
+A static recompilation project that builds a native PC port of **Mario Party 7 (USA / `GP7E01`)** using [DolRecomp](https://github.com/ExpansionPak/DolRecomp) and [ModernGekko](https://github.com/ExpansionPak/ModernGekko).
+
+> **Legal / No Game Files Notice**
+> This repository contains **zero Nintendo game files, disc images, executables, assets, or generated game code**. You must supply your own legally dumped copy of *Mario Party 7* (USA, `GP7E01`, `.iso` or `.rvz`). All extraction and static recompilation happen locally on your machine.
+
+## How It Works
+
+1. `tools/gcdisc.py` extracts your local *Mario Party 7* disc into `work/game/` (`sys/` + `files/`, gitignored).
+2. `tools/find_idle_loops.py` locates your disc revision's `OSThread::SelectThread` idle spin loop (`0x800A5248` on USA Rev 1) and configures `StaticRecompIdlePC` in `GP7E01.ini` so waits idle cleanly at 59.94 Hz.
+3. **DolRecomp** translates all ~586,000 Gekko PowerPC instructions in `main.dol` into split C chunks (`144` chunks, `0` unknown instructions).
+4. **Clang (`-O3` + ThinLTO)** compiles the generated C into a native shared library (`gGP7E01_recomp.dll` / `.so` / `.dylib`).
+5. **ModernGekko** (RecompCore / Dolphin-derived runtime) loads `gGP7E01_recomp`, runs `main.dol` natively, seamlessly executes Mario Party 7's 129 dynamically loaded `.rel` modules (boards, menus, minigames) via its fallback core, and provides Vulkan/OpenGL/D3D11 graphics, Cubeb audio, SDL3 GameCube controllers, save states, and netplay.
+
+## Prerequisites
+
+### Windows (Primary / Tested)
+- **Git**
+- **Python 3.10+**
+- **Visual Studio 2022** (or Build Tools) with the **Desktop development with C++** workload (MSVC x64 + Windows SDK)
+- **CMake**, **Ninja**, and **LLVM/Clang** (recommended for full 60 FPS module compilation)
+  - Quick install via [Scoop](https://scoop.sh):
+    ```powershell
+    scoop install cmake ninja llvm
+    ```
+- Your own dumped **Mario Party 7 (USA)** `.iso` or `.rvz`
+  - Optional for `.rvz` direct extraction via `tools/gcdisc.py`: `pip install zstandard` (otherwise `setup.py` automatically falls back to ModernGekko's built-in extractor).
+
+### Linux / macOS
+- **CMake**, **Ninja**, **Clang**, **Python 3.10+**, and the platform dependencies documented in [ModernGekko-Template](https://github.com/ExpansionPak/ModernGekko-Template#dependencies).
+
+## Quick Start
+
+1. Clone this repository with submodules:
+   ```bash
+   git clone --recurse-submodules https://github.com/Vyzroh/mp7-recomp.git
+   cd mp7-recomp
+   ```
+   *(If you already cloned without `--recurse-submodules`, `setup.py` will initialize them automatically.)*
+
+2. Run the one-command setup with your own Mario Party 7 disc image:
+   ```bash
+   python setup.py --disc "path/to/Mario Party 7 (USA).iso"
+   ```
+   This builds the runtime and recompiler, extracts your disc locally into `work/game/`, recompiles `main.dol` into `gGP7E01_recomp.dll`, and stages a self-contained portable folder in `dist/MP7Recomp/`.
+
+3. Play:
+   ```bash
+   python play.py           # Opens the MP7Recomp GUI launcher (settings, controllers, Play)
+   python play.py --direct  # Boots directly into Mario Party 7 (Vulkan + Cubeb)
+   ```
+
+## Controllers & Settings
+
+- Launch **`python play.py`** (or `dist/MP7Recomp/MP7Recomp.exe`) to open the built-in GUI launcher, where you can:
+  - Select your graphics backend (**Vulkan**, **OpenGL**, or **D3D11**) and internal resolution (default `1920x1080`)
+  - Toggle fullscreen and FPS counter
+  - Configure GameCube controller bindings (supports Xbox, PlayStation, Switch, and generic SDL3 controllers via `Config/GCPadNew.ini`)
+  - Manage save states and netplay
+- Game saves are stored in Dolphin folder-memory-card format under `dist/MP7Recomp/user/GC/`.
+
+## Troubleshooting
+
+- **`Visual Studio 2022 ... was not found`**: Install Visual Studio 2022 (or Visual Studio Build Tools) with the **Desktop development with C++** workload and Windows 10/11 SDK.
+- **Slow frame rate on MSVC**: Install LLVM/Clang (`scoop install llvm`) and re-run `python setup.py --skip-extract --toolchain clang`. Clang `-O3` + ThinLTO is significantly faster than MSVC for the generated C chunks.
+- **Extracting `.rvz` files**: `setup.py` supports `.rvz` directly (either via `pip install zstandard`, or automatically via `MP7Recomp.exe --extract`).
+- **First-run shader hitching**: Vulkan shaders are compiled once and cached in `dist/MP7Recomp/user/Cache/Shaders`. Subsequent launches load from cache.
+
+## Publishing to GitHub (Zero Game Files Check)
+
+Before committing or pushing your repo to GitHub, run the clean-repo verifier to confirm that no disc images, extracted assets, DOL/REL binaries, or build outputs are tracked:
+
+```bash
+python tools/verify_clean_repo.py
+git status
+```
+
+`.gitignore` automatically excludes `*.iso`, `*.rvz`, `*.dol`, `*.rel`, `work/`, `build/`, `dist/`, `iso/`, `extracted/`, and `user/`.
+
+## Supported Discs
+
+| Region | Disc ID | Revision | Retail Size | Redump CRC-32 | `main.dol` SHA-256 | `StaticRecompIdlePC` |
+| --- | --- | --- | --- | --- | --- | --- |
+| USA | `GP7E01` | Rev 1 | `1,459,978,240` | `8582361b` | `57946fbbc2f24907dca8d77690c05150a0eb014e87f0335e51e4d978a2361a74` | `0x800A5248` |
+
+*USA Rev 0 (`GP7E01`) is also supported automatically: `setup.py` detects `StaticRecompIdlePC` directly from your `main.dol`.*
+
+## Repository Layout
+
+```text
+config/GameSettings/GP7E01.ini   Mario Party 7 runtime & GX/EFB settings
+lib/ModernGekko/                 Submodule: ModernGekko runtime + RecompCore + DolRecomp
+tools/gcdisc.py                  GameCube ISO/RVZ inspector and extractor
+tools/find_idle_loops.py         Detects OSThread::SelectThread idle PC from main.dol
+tools/verify_clean_repo.py       Verifies zero copyrighted game data is tracked in Git
+setup.py                         End-to-end build, extract, recompile, and stage script
+play.py                          Launcher helper for dist/MP7Recomp/
+```
+
+## Credits & License
+
+- **[DolRecomp](https://github.com/ExpansionPak/DolRecomp)** — PowerPC Gekko static recompiler (GPL-3.0)
+- **[ModernGekko](https://github.com/ExpansionPak/ModernGekko)** & **[RecompCore](https://github.com/ExpansionPak/RecompCore)** — Native GameCube runtime (GPL-3.0 / Dolphin GPL-2.0+)
+- **[GameCube Static Recomp Guide](https://github.com/Spaced1127/GameCube-Static-Recomp-Guide)** — Reference methodology for `StaticRecompIdlePC`, Clang module compilation, and clean distribution
+
+This repository is licensed under the **GNU General Public License v3.0** (`LICENSE`), matching ModernGekko and DolRecomp.
