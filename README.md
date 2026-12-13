@@ -1,6 +1,12 @@
-# Mario Party 7 Recompiled (`GP7E01`)
+<p align="center">
+  <img src="assets/logo.png" alt="Mario Party 7 Recompiled" width="540">
+</p>
 
-<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+<p align="center">
+  <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+</p>
+
+# Mario Party 7 Recompiled (`GP7E01`)
 
 A static recompilation project that builds a native PC port of **Mario Party 7 (USA / `GP7E01`)** using [DolRecomp](https://github.com/ExpansionPak/DolRecomp) and [ModernGekko](https://github.com/ExpansionPak/ModernGekko).
 
