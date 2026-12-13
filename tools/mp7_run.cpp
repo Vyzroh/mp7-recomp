@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <csignal>
@@ -188,11 +189,7 @@ void EnsureDolphinCoreDevices(const fs::path &user_directory, bool enable_mic) {
   bool found_si[4] = {false, false, false, false};
   bool found_slot_a = false;
   bool found_slot_b = false;
-  bool found_speed = false;
-  bool found_fast_disc = false;
-  bool found_precision = false;
-  bool found_audio_fill = false;
-  bool found_audio_pitch = false;
+  bool found_cpu_thread = false;
 
   const auto key_matches = [](const std::string &line,
                               std::string_view key) -> bool {
@@ -225,21 +222,8 @@ void EnsureDolphinCoreDevices(const fs::path &user_directory, bool enable_mic) {
     } else if (key_matches(l, "SlotB")) {
       lines[i] = slot_b_line;
       found_slot_b = true;
-    } else if (key_matches(l, "EmulationSpeed")) {
-      lines[i] = "EmulationSpeed = 1.0";
-      found_speed = true;
-    } else if (key_matches(l, "FastDiscSpeed")) {
-      lines[i] = "FastDiscSpeed = False";
-      found_fast_disc = true;
-    } else if (key_matches(l, "PrecisionFrameTiming")) {
-      lines[i] = "PrecisionFrameTiming = True";
-      found_precision = true;
-    } else if (key_matches(l, "AudioFillGaps")) {
-      lines[i] = "AudioFillGaps = True";
-      found_audio_fill = true;
-    } else if (key_matches(l, "AudioPreservePitch")) {
-      lines[i] = "AudioPreservePitch = True";
-      found_audio_pitch = true;
+    } else if (key_matches(l, "CPUThread")) {
+      found_cpu_thread = true;
     }
   }
   if (in_core)
@@ -258,16 +242,8 @@ void EnsureDolphinCoreDevices(const fs::path &user_directory, bool enable_mic) {
     to_add.push_back("SlotA = 8");
   if (!found_slot_b)
     to_add.push_back(slot_b_line);
-  if (!found_speed)
-    to_add.push_back("EmulationSpeed = 1.0");
-  if (!found_fast_disc)
-    to_add.push_back("FastDiscSpeed = False");
-  if (!found_precision)
-    to_add.push_back("PrecisionFrameTiming = True");
-  if (!found_audio_fill)
-    to_add.push_back("AudioFillGaps = True");
-  if (!found_audio_pitch)
-    to_add.push_back("AudioPreservePitch = True");
+  if (!found_cpu_thread)
+    to_add.push_back("CPUThread = True");
 
   if (!to_add.empty())
     lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(core_insert_pos),
@@ -276,6 +252,32 @@ void EnsureDolphinCoreDevices(const fs::path &user_directory, bool enable_mic) {
   std::ofstream out(dolphin_ini, std::ios::trunc);
   for (const std::string &l : lines)
     out << l << '\n';
+
+  // Migrate legacy {data}/GameSettings/GP7E01.ini that shadowed Sys/GameSettings/GP7E01.ini
+  // with EFBAccessEnable = True so bundled Video_Hacks / Video_Settings take effect.
+  const fs::path local_game_ini = user_directory / "GameSettings" / "GP7E01.ini";
+  if (std::ifstream gin(local_game_ini); gin) {
+    const std::string contents((std::istreambuf_iterator<char>(gin)),
+                               std::istreambuf_iterator<char>());
+    if (contents.find("EFBAccessEnable = True") != std::string::npos) {
+      std::string idle_pc_line = "StaticRecompIdlePC = 0x800A5248";
+      std::istringstream iss(contents);
+      std::string line;
+      while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r')
+          line.pop_back();
+        if (line.starts_with("StaticRecompIdlePC")) {
+          idle_pc_line = line;
+          break;
+        }
+      }
+      gin.close();
+      std::ofstream gout(local_game_ini, std::ios::trunc);
+      if (gout)
+        gout << "# GP7E01 - Mario Party 7 (USA)\n[Core]\n"
+             << idle_pc_line << '\n';
+    }
+  }
 }
 
 std::vector<std::string> DetectConnectedSdlGamepads() {
@@ -333,7 +335,7 @@ void WriteFullPadBindings(std::ofstream &out, const std::string &device) {
            "D-Pad/Down = G\n"
            "D-Pad/Left = F\n"
            "D-Pad/Right = H\n"
-           "Microphone/Button = M | SPACE\n";
+           "Microphone/Button = M\n";
   } else {
     out << "Buttons/A = `Button A`\n"
            "Buttons/B = `Button B`\n"
@@ -387,7 +389,7 @@ void EnsureLocalMultiplayerPads(const fs::path &user_directory,
           if (line.starts_with("Device = ")) {
             cur_dev = line.substr(9);
             append_out << (cur_dev == kKeyboardDevice
-                               ? "Microphone/Button = M | SPACE\n"
+                               ? "Microphone/Button = M\n"
                                : "Microphone/Button = Back | `Shoulder L`\n");
           }
         }
@@ -411,7 +413,7 @@ void EnsureLocalMultiplayerPads(const fs::path &user_directory,
   WriteFullPadBindings(out, kKeyboardDevice);
   out << "[GCPad2]\n"
       << "Device = " << kKeyboardDevice << '\n'
-      << "Microphone/Button = M | SPACE\n"
+      << "Microphone/Button = M\n"
       << "[GCPad3]\n[GCPad4]\n";
 #else
   out << "[GCPad1]\n[GCPad2]\n[GCPad3]\n[GCPad4]\n";
@@ -630,11 +632,28 @@ int RunMain(int argc, char **argv) {
       moderngekko::frontend::LoadConfig(config.user_directory, true);
   if (!frontend_config) {
     std::cerr << "invalid config.ini: " << frontend_config.error << '\n';
-    return 2;
+    return 1;
   }
   config.graphics.internal_resolution_scale = frontend_config.dolphin_scale;
   if (config.graphics.backend.empty())
     config.graphics.backend = frontend_config.graphics_backend;
+#if !defined(_WIN32)
+  if (config.graphics.backend == "D3D12" || config.graphics.backend == "D3D" ||
+      config.graphics.backend == "D3D11") {
+#if defined(__APPLE__)
+    config.graphics.backend = "Metal";
+#else
+    config.graphics.backend = "Vulkan";
+#endif
+  }
+#endif
+#if !defined(__APPLE__)
+  if (config.graphics.backend == "Metal")
+    config.graphics.backend = "Vulkan";
+#endif
+  config.graphics.vsync = frontend_config.vsync;
+  config.graphics.shader_mode = frontend_config.shader_mode;
+  config.graphics.show_fps = frontend_config.show_fps_in_title;
   config.fullscreen = frontend_config.fullscreen;
   config.show_fps_in_title = frontend_config.show_fps_in_title;
   if (use_default_mods) {
@@ -674,10 +693,20 @@ int RunMain(int argc, char **argv) {
   if (!module_path.empty()) {
     config.module =
         moderngekko::ModuleSource::DynamicPath(std::move(module_path));
-  } else if (!config.allow_interpreter) {
+  } else {
     config.allow_interpreter = true;
+    // Without a native gGP7E01_recomp module, use Dolphin's full-speed
+    // JIT64/JITARM64 core (block linking enabled) instead of StaticRecomp's
+    // fallback JIT (which disables block linking and calls
+    // StaticRecompShouldYieldAt on every block transition).
+#if defined(_WIN32)
+    if (!std::getenv("MODERNGEKKO_STATICRECOMP"))
+      _putenv_s("MODERNGEKKO_STATICRECOMP", "0");
+#else
+    setenv("MODERNGEKKO_STATICRECOMP", "0", 0);
+#endif
     std::cout << "runtime: no local g" << inspected.metadata->disc_id
-              << "_recomp module found; using built-in JIT64 core\n";
+              << "_recomp module found; using full-speed JIT core\n";
   }
 
 #if defined(__linux__) || defined(_WIN32)
@@ -758,7 +787,6 @@ int RunMain(int argc, char **argv) {
   Common::EventHook devices_changed_hook;
   if (!is_headless) {
     AutoBindConnectedSdlPads(user_dir, auto_controllers);
-    devices_dirty.store(true, std::memory_order_relaxed);
     devices_changed_hook =
         g_controller_interface.RegisterDevicesChangedCallback([&devices_dirty] {
           devices_dirty.store(true, std::memory_order_relaxed);
@@ -807,16 +835,21 @@ int RunMain(int argc, char **argv) {
 }
 
 void PinProcessToLargestCache(int argc, char **argv) {
-  bool enabled = moderngekko::frontend::AffinityEnabled(
-      std::getenv("MODERNGEKKO_CACHE_AFFINITY"));
+  std::optional<bool> explicit_flag;
+  if (const char *env = std::getenv("MODERNGEKKO_CACHE_AFFINITY")) {
+    if (moderngekko::frontend::AffinityEnabled(env))
+      explicit_flag = true;
+    else if (env[0] == '0' && env[1] == '\0')
+      explicit_flag = false;
+  }
   for (int i = 1; i < argc; i++) {
     const std::string_view arg(argv[i]);
     if (arg == "--cache-affinity")
-      enabled = true;
+      explicit_flag = true;
     else if (arg == "--no-cache-affinity")
-      enabled = false;
+      explicit_flag = false;
   }
-  if (!enabled)
+  if (explicit_flag && !*explicit_flag)
     return;
 #if defined(_WIN32)
   DWORD length = 0;
@@ -830,15 +863,46 @@ void PinProcessToLargestCache(int argc, char **argv) {
               buffer.data()),
           &length))
     return;
+  bool should_pin = explicit_flag.value_or(false);
+  if (!explicit_flag) {
+    DWORD min_l3 = UINT32_MAX;
+    DWORD max_l3 = 0;
+    int domains = 0;
+    KAFFINITY max_mask = 0;
+    const char *base = buffer.data();
+    for (std::size_t off = 0;
+         off + sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) <= length;) {
+      const auto *entry =
+          reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(
+              base + off);
+      if (entry->Size == 0)
+        break;
+      if (entry->Relationship == RelationCache && entry->Cache.Level == 3) {
+        ++domains;
+        min_l3 = std::min(min_l3, entry->Cache.CacheSize);
+        if (entry->Cache.CacheSize > max_l3) {
+          max_l3 = entry->Cache.CacheSize;
+          max_mask = entry->Cache.GroupMask.Mask;
+        }
+      }
+      off += entry->Size;
+    }
+    should_pin = (domains > 1 && max_l3 > min_l3 &&
+                  std::popcount(static_cast<unsigned long long>(max_mask)) >= 12);
+  }
+  if (!should_pin)
+    return;
   const moderngekko::frontend::CacheDomain domain =
       moderngekko::frontend::LargestSharedCache(buffer.data(), length);
-  if (domain)
-    moderngekko::frontend::ApplyCacheDomain(GetCurrentProcess(), domain);
+  if (domain && moderngekko::frontend::ApplyCacheDomain(GetCurrentProcess(), domain).affinity_set)
+    std::cout << "perf: pinned process to largest L3 cache domain\n";
 #elif defined(__linux__)
+  if (!explicit_flag.value_or(false))
+    return;
   const moderngekko::frontend::CacheDomain domain =
       moderngekko::frontend::LargestSharedCache();
-  if (domain)
-    moderngekko::frontend::ApplyCacheDomain(0, domain);
+  if (domain && moderngekko::frontend::ApplyCacheDomain(0, domain).affinity_set)
+    std::cout << "perf: pinned process to largest L3 cache domain\n";
 #endif
 }
 } // namespace

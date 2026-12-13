@@ -33,7 +33,7 @@
   "prepare": {
     "program": ["MP7RecompPrepare.exe", "MP7RecompPrepare"],
     "args": ["--data", "{data}", "--game={input:game}"],
-    "label": "Extracting Mario Party 7 game files",
+    "label": "Extracting & compiling Mario Party 7 natively",
     "done": [
       "{data}/Game/sys/main.dol",
       "{data}/Game/sys/boot.bin"
@@ -60,14 +60,24 @@
         }
       ],
       "ensure": {
-        "Video/resolution": "1920x1080",
-        "Video/backend": "Vulkan"
-      },
-      "new": {
-        "Video/resolution": "1920x1080",
+        "Video/resolution": "1280x720",
         "Video/backend": "Vulkan",
         "Video/fullscreen": "true",
         "Video/show_fps_in_title": "false",
+        "Video/vsync": "false",
+        "Video/shader_mode": "hybrid",
+        "Netplay/nickname": "Player",
+        "Netplay/address": "127.0.0.1",
+        "Netplay/port": "2626",
+        "Netplay/buffer": "auto"
+      },
+      "new": {
+        "Video/resolution": "1280x720",
+        "Video/backend": "Vulkan",
+        "Video/fullscreen": "true",
+        "Video/show_fps_in_title": "false",
+        "Video/vsync": "false",
+        "Video/shader_mode": "hybrid",
         "Netplay/nickname": "Player",
         "Netplay/address": "127.0.0.1",
         "Netplay/port": "2626",
@@ -94,20 +104,49 @@
         { "label": "6x (3840x2160)", "set": { "Video/resolution": "3840x2160" } }
       ],
       "defaults": {
-        "Video/resolution": "1920x1080"
+        "Video/resolution": "1280x720"
       }
     },
     {
       "id": "backend",
       "group": "Display",
       "label": "Graphics Backend",
-      "help": "Vulkan is recommended for best performance and stability.",
+      "help": "Vulkan is recommended for NVIDIA/Linux; Direct3D 12 is recommended for AMD Radeon on Windows 11 (hardware primitive restart and FreeSync/VRR).",
       "choices": [
-        { "label": "Vulkan", "set": { "Video/backend": "Vulkan" } },
-        { "label": "OpenGL", "set": { "Video/backend": "OpenGL" } }
+        { "label": "Vulkan (Recommended for NVIDIA / Linux)", "set": { "Video/backend": "Vulkan" } },
+        { "label": "Direct3D 12 (Recommended for AMD Radeon / Windows 11)", "set": { "Video/backend": "D3D12" } },
+        { "label": "Direct3D 11 (Windows Fallback)", "set": { "Video/backend": "D3D" } },
+        { "label": "OpenGL", "set": { "Video/backend": "OpenGL" } },
+        { "label": "Metal (macOS)", "set": { "Video/backend": "Metal" } }
       ],
       "defaults": {
         "Video/backend": "Vulkan"
+      }
+    },
+    {
+      "id": "shader_mode",
+      "group": "Display",
+      "label": "Shader Compilation",
+      "help": "Hybrid UberShaders avoids object pop-in on desktop GPUs. Async Skip Drawing eliminates boot stalls and shader stutter on handhelds and iGPUs (like Ryzen Z1 Extreme).",
+      "choices": [
+        { "label": "Hybrid UberShaders (Desktop Default)", "set": { "Video/shader_mode": "hybrid" } },
+        { "label": "Async Skip Drawing (Fastest on Handhelds / iGPUs)", "set": { "Video/shader_mode": "async_skip" } }
+      ],
+      "defaults": {
+        "Video/shader_mode": "hybrid"
+      }
+    },
+    {
+      "id": "vsync",
+      "group": "Display",
+      "label": "VSync",
+      "help": "Keep Off for VRR/FreeSync/G-Sync handhelds and lowest input lag, or turn On for tear-free 60 Hz desktop monitors.",
+      "choices": [
+        { "label": "Off (Recommended for VRR / FreeSync / G-Sync)", "set": { "Video/vsync": "false" } },
+        { "label": "On (Fixed 60 Hz Monitors)", "set": { "Video/vsync": "true" } }
+      ],
+      "defaults": {
+        "Video/vsync": "false"
       }
     },
     {
@@ -152,7 +191,7 @@
       "id": "microphone",
       "group": "Audio",
       "label": "GameCube Microphone (Slot B)",
-      "help": "Uses your system's default microphone via Cubeb for Mario Party 7 Mic Minigames. Hold Back/Select or L1 (gamepad) or M/Space (keyboard) to talk.",
+      "help": "Uses your system's default microphone via Cubeb for Mario Party 7 Mic Minigames. Hold Back/Select or L1 (gamepad) or M (keyboard) to talk.",
       "in": "args",
       "choices": [
         { "label": "Enabled (System Default Mic)", "args": [] },
@@ -209,7 +248,7 @@
       { "path": "{data}/Mods" }
     ],
     "cache": [
-      { "path": "{data}/Cache" }
+      { "path": "{data}/Cache/Shaders" }
     ]
   },
   "actions": [

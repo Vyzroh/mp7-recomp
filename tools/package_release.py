@@ -121,7 +121,7 @@ def collect_release_files() -> list[tuple[Path, str]]:
         if not src_root.is_dir():
             raise FileNotFoundError(f"Missing recomp-sdk source directory: {src_root}")
         for item in sorted(src_root.rglob("*")):
-            if item.is_file() and item.suffix.lower() in (".c", ".h", ".hpp", ".py", ".txt", ".cmake", ".in"):
+            if item.is_file() and item.suffix.lower() in (".c", ".h", ".hpp", ".py", ".txt", ".cmake", ".in", ".exports"):
                 rel = f"{arc_prefix}/{item.relative_to(src_root).as_posix()}"
                 files.append((item, rel))
 
