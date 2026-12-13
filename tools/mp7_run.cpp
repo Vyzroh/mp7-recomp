@@ -32,6 +32,7 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -362,38 +363,38 @@ void EnsureLocalMultiplayerPads(const fs::path &user_directory,
     std::ifstream check_in(pad_ini);
     std::string contents((std::istreambuf_iterator<char>(check_in)),
                          std::istreambuf_iterator<char>());
-    if (contents.find("Device =") != std::string::npos &&
-        contents.find("Microphone/Button") != std::string::npos)
+    if (contents.find("Device =") != std::string::npos) {
+      if (contents.find("Microphone/Button") == std::string::npos) {
+        // Preserve user/launcher controller bindings while adding Mic button.
+        std::ofstream append_out(pad_ini, std::ios::trunc);
+        std::istringstream iss(contents);
+        std::string line;
+        std::string cur_dev;
+        while (std::getline(iss, line)) {
+          if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+          append_out << line << '\n';
+          if (line.starts_with("Device = ")) {
+            cur_dev = line.substr(9);
+            append_out << (cur_dev == kKeyboardDevice
+                               ? "Microphone/Button = M | SPACE\n"
+                               : "Microphone/Button = Back | `Shoulder L`\n");
+          }
+        }
+      }
       return;
+    }
   }
 
-  const std::vector<std::string> connected = DetectConnectedSdlGamepads();
-
+  // Note: Never call SDL_Init()/SDL_Quit() in-process right before
+  // Runtime::Create(), because tearing down SDL3 before Dolphin initializes its
+  // Win32 window/HID layer can wedge startup. MP7RecompPrepare (separate
+  // process) handles full SDL3 multi-gamepad auto-detection during setup; here
+  // we write a safe zero-SDL fallback profile so first-boot always works.
   fs::create_directories(pad_ini.parent_path(), ec);
   std::ofstream out(pad_ini, std::ios::trunc);
   if (!out)
     return;
-
-  if (!connected.empty()) {
-    for (std::size_t i = 0; i < 4; ++i) {
-      out << "[GCPad" << (i + 1) << "]\n";
-      if (i < connected.size()) {
-        WriteFullPadBindings(out, connected[i]);
-      } else if (i == 1 && connected.size() == 1) {
-        // Dolphin reads Slot B's GameCube Microphone button from Pad::GetMicButton(1)
-        // ([GCPad2]). In solo 1-controller play, pass through ONLY Microphone/Button
-        // from P1's device without binding gameplay buttons on Port 2.
-        out << "Device = " << connected[0] << '\n'
-            << "Microphone/Button = Back | `Shoulder L`\n";
-      }
-    }
-    std::cout << "multiplayer: bound " << connected.size()
-              << " GameCube controller(s): ";
-    for (std::size_t i = 0; i < connected.size(); ++i)
-      std::cout << (i ? ", " : "") << "P" << (i + 1) << "=" << connected[i];
-    std::cout << '\n';
-    return;
-  }
 
 #if defined(_WIN32)
   out << "[GCPad1]\n";
@@ -577,9 +578,14 @@ int RunMain(int argc, char **argv) {
         module_path = user_module;
     }
   }
-  if (!module_path.empty())
+  if (!module_path.empty()) {
     config.module =
         moderngekko::ModuleSource::DynamicPath(std::move(module_path));
+  } else if (!config.allow_interpreter) {
+    config.allow_interpreter = true;
+    std::cout << "runtime: no local g" << inspected.metadata->disc_id
+              << "_recomp module found; using built-in JIT64 core\n";
+  }
 
 #if defined(__linux__) || defined(_WIN32)
   if (!config.headless && config.graphics.backend.empty())
