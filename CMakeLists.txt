@@ -1,0 +1,64 @@
+cmake_minimum_required(VERSION 3.20)
+project(MP7Recomp LANGUAGES C CXX)
+
+# Keep all binaries (MP7Recomp, MP7RecompRunner, MP7RecompPrepare,
+# moderngekko-port, dolrecomp) and Sys/ together in the top of the build dir.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME ON CACHE BOOL "" FORCE)
+set(MODERNGEKKO_FRONTEND_NAME "Mario Party 7 Recompiled" CACHE STRING "")
+set(MODERNGEKKO_LAUNCHER_OUTPUT_NAME "MP7Recomp" CACHE STRING "")
+set(MODERNGEKKO_RUNNER_OUTPUT_NAME "MP7RecompRunner" CACHE STRING "")
+set(MODERNGEKKO_USER_DIRECTORY_NAME "MP7Recomp" CACHE STRING "")
+set(MODERNGEKKO_DEFAULT_WINDOW_TITLE "Mario Party 7" CACHE STRING "")
+set(MODERNGEKKO_REQUIRED_DISC_ID "GP7E01" CACHE STRING "")
+set(MODERNGEKKO_PORTABLE_DEFAULT_GAME ON CACHE BOOL "")
+set(MODERNGEKKO_GAMECUBE_CONTROLLERS ON CACHE BOOL "")
+if(NOT MODERNGEKKO_GAME_SETTINGS_OVERRIDE)
+  set(MODERNGEKKO_GAME_SETTINGS_OVERRIDE
+      "${CMAKE_CURRENT_SOURCE_DIR}/config/GameSettings/GP7E01.ini"
+      CACHE FILEPATH "")
+endif()
+
+add_subdirectory(lib/ModernGekko)
+
+# Headless setup/extraction helper for RecompLauncher (supports ISO/RVZ/GCZ/WIA
+# and extracted folders, writes strictly under {data}, emits progress lines).
+add_executable(mp7-prepare tools/mp7_prepare.cpp)
+set_target_properties(mp7-prepare PROPERTIES
+  OUTPUT_NAME "MP7RecompPrepare"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(mp7-prepare PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Source/Core")
+if(TARGET SDL3::SDL3)
+  set(_mp7_sdl_target SDL3::SDL3)
+elseif(TARGET SDL3::SDL3-static)
+  set(_mp7_sdl_target SDL3::SDL3-static)
+else()
+  set(_mp7_sdl_target "")
+endif()
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+  target_link_libraries(mp7-prepare PRIVATE
+    "$<LINK_LIBRARY:WHOLE_ARCHIVE,moderngekko>"
+    discio core uicommon ${_mp7_sdl_target})
+elseif((UNIX AND NOT APPLE) OR MINGW)
+  target_link_libraries(mp7-prepare PRIVATE
+    "-Wl,--whole-archive" moderngekko "-Wl,--no-whole-archive"
+    discio core uicommon ${_mp7_sdl_target})
+else()
+  target_link_libraries(mp7-prepare PRIVATE
+    ModernGekko::Runtime discio core uicommon ${_mp7_sdl_target})
+endif()
+if(WIN32)
+  target_compile_definitions(mp7-prepare PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  if(MSVC)
+    target_compile_options(mp7-prepare PRIVATE /Zc:preprocessor)
+  endif()
+endif()
+if(UNIX AND NOT APPLE)
+  set_target_properties(mp7-prepare PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
+endif()
