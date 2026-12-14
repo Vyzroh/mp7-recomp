@@ -35,7 +35,7 @@ This section walks a Windows 10/11 player from nothing to a working portable ins
 | Source folder (e.g. `C:\Users\you\mp7-recomp\`) | The cloned Git repository, only used when building from source (Option C). | No | Yes, once your install folder works |
 | Build folders inside the source folder (`build\`, `work\`, `dist\`) | CMake output, your extracted game used by the build, and the staged portable build. | No (after you copy `dist\MP7Recomp\` out) | Yes, together with the source folder |
 
-> **Where data goes if you just double-click `MP7Recomp.exe`:** the built-in GUI launcher stores settings, saves, and its extracted copy of the game in `%LOCALAPPDATA%\MP7Recomp\` (type that into the Explorer address bar to open it). To keep **everything** inside your install folder, start the game with the `Play.bat` file described below, which passes `--user-dir` so all writable data stays in `user\`.
+> **Where data goes if you just double-click `MP7Recomp.exe`:** the built-in GUI launcher stores settings, saves, and its extracted copy of the game in `%LOCALAPPDATA%\MP7Recomp\` (type that into the Explorer address bar to open it). To keep **everything** inside your install folder, set up and start the game with `MP7RecompPortable.exe` (or the `Play.bat` it writes) as described below, which passes `--user-dir` so all writable data stays in `user\`.
 
 ### Option A: RecompLauncher (Recommended)
 
@@ -46,33 +46,48 @@ This section walks a Windows 10/11 player from nothing to a working portable ins
 ### Option B: Portable Release Zip (No Launcher, No Dev Tools)
 
 1. Install the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) if you don't have it.
-2. Download `MP7Recomp-v<version>-Windows-x64.zip` from [Releases](https://github.com/Vyzroh/mp7-recomp/releases) and extract it into your chosen folder, for example `D:\Games\Roms\PC\Mario Party 7\`. You should see `MP7Recomp.exe`, `MP7RecompRunner.exe`, `MP7RecompPrepare.exe`, `dolrecomp.exe`, `Sys\`, and `recomp-sdk\` directly inside that folder (not inside an extra sub-folder).
-3. Open **Command Prompt**, then prepare the game into the portable `user\` folder. Replace the disc path with wherever your own image lives:
-   ```bat
-   cd /d "D:\Games\Roms\PC\Mario Party 7"
-   MP7RecompPrepare.exe --data "%CD%\user" --game="E:\Mario Party 7 (USA).iso"
-   ```
-   **Expected result:** a series of `progress ...` lines ending with exit code 0, and the folders `user\Game\sys\` and `user\Game\files\` now exist. The first run downloads a portable Zig compiler into `user\Cache\zig\` and compiles `user\StaticRecompModules\gGP7E01_recomp.dll`; this can take several minutes. If you are offline it still finishes, and the game runs on Dolphin's JIT instead. Compiler output is logged to `user\Logs\static_recomp_build.log`.
-4. Create `Play.bat` in the same folder with this content:
-   ```bat
-   @echo off
-   "%~dp0MP7RecompRunner.exe" --game "%~dp0user\Game" --user-dir "%~dp0user" --allow-interpreter %*
-   ```
-5. Double-click `Play.bat` to play. Every setting, save, and cache now lives in `user\`, so you can move or back up the whole folder at once.
+2. Download `MP7Recomp-v<version>-Windows-x64.zip` from [Releases](https://github.com/Vyzroh/mp7-recomp/releases) and extract it into your chosen folder, for example `D:\Games\Roms\PC\Mario Party 7\`. You should see `MP7RecompPortable.exe`, `MP7Recomp.exe`, `MP7RecompRunner.exe`, `MP7RecompPrepare.exe`, `dolrecomp.exe`, `Sys\`, and `recomp-sdk\` directly inside that folder (not inside an extra sub-folder).
+3. Double-click **`MP7RecompPortable.exe`**. In its window:
+   - Next to **disc image**, click **Browse...** and pick your own Mario Party 7 (USA) `.iso` / `.rvz` (you can also drag the file onto the window).
+   - **Install folder** is already set to the folder you extracted to. Leave it, or click **Browse...** to pick another folder and the program files are copied there for you.
+   - Optionally tick **Create a desktop shortcut**, then click **Set up**.
 
-**Updating:** extract the new release zip over the install folder. Only the program files are replaced; keep `user\` and `Play.bat`. After updating, run `MP7RecompPrepare.exe --data "%CD%\user"` once from the install folder (no `--game` needed). It keeps your extracted game and saves, refreshes the compiled module if needed, and ends with `Already set up`.
+   The progress bar follows the setup. The first run downloads a portable Zig compiler into `user\Cache\zig\` and compiles `user\StaticRecompModules\gGP7E01_recomp.dll`; this can take several minutes. If you are offline it still finishes, and the game runs on Dolphin's JIT instead. Compiler output is logged to `user\Logs\static_recomp_build.log`.
+4. When it says **Mario Party 7 is ready**, click **Play**. Setup also writes `Play.bat` into the install folder, so next time just double-click `Play.bat` (or the desktop shortcut, or open `MP7RecompPortable.exe` and click **Play**). Every setting, save, and cache lives in `user\`, so you can move or back up the whole folder at once.
+
+`MP7RecompPortable.exe` is not an installer: it writes nothing to the registry, Program Files, or anywhere outside the install folder (apart from the desktop shortcut if you ask for one), and your disc image is only read.
+
+<details>
+<summary>Prefer Command Prompt? The same setup by hand</summary>
+
+```bat
+cd /d "D:\Games\Roms\PC\Mario Party 7"
+MP7RecompPrepare.exe --data "%CD%\user" --game="E:\Mario Party 7 (USA).iso"
+```
+
+**Expected result:** a series of `progress ...` lines ending with exit code 0, and the folders `user\Game\sys\` and `user\Game\files\` now exist. Then create `Play.bat` in the same folder with this content:
+
+```bat
+@echo off
+start "" "%~dp0MP7RecompRunner.exe" --game "%~dp0user\Game" --user-dir "%~dp0user" --allow-interpreter %*
+```
+
+</details>
+
+**Updating:** extract the new release zip over the install folder. Only the program files are replaced; keep `user\` and `Play.bat`. Then open `MP7RecompPortable.exe` and click **Set up again** with the disc box left empty (or run `MP7RecompPrepare.exe --data "%CD%\user"` from the install folder). It keeps your extracted game and saves, refreshes the compiled module if needed, and ends with `Already set up`.
 
 The finished folder looks like this:
 
 ```text
 D:\Games\Roms\PC\Mario Party 7\
+  MP7RecompPortable.exe      Point-and-click setup and Play button for this folder
   MP7Recomp.exe              Optional GUI launcher (keeps its own data in %LOCALAPPDATA%\MP7Recomp)
   MP7RecompRunner.exe        The game itself (Play.bat starts this)
-  MP7RecompPrepare.exe       One-time setup: extracts + compiles your disc into user\
+  MP7RecompPrepare.exe       Setup step (MP7RecompPortable runs it): extracts + compiles your disc into user\
   dolrecomp.exe, recomp-sdk\ Open-source recompiler used by MP7RecompPrepare (no game data)
   Sys\                       Runtime data and Mario Party 7 settings (GameSettings\GP7E01.ini)
   recomplauncher.json, LICENSE
-  Play.bat                   Your portable shortcut
+  Play.bat                   Your portable shortcut (written by MP7RecompPortable)
   user\                      ALL writable data: Game\, GC\ saves, Config\, Cache\, Logs\, StaticRecompModules\
 ```
 
@@ -91,16 +106,8 @@ D:\Games\Roms\PC\Mario Party 7\
    robocopy "C:\Users\you\mp7-recomp\dist\MP7Recomp" "D:\Games\Roms\PC\Mario Party 7" /E /NFL /NDL /NP /NJH
    ```
    `robocopy` uses unusual exit codes: **0 to 7 mean success** (for example `1` means "files were copied"), and **8 or higher means something failed**. In the summary table, `FAILED` should be `0`. Run `echo %ERRORLEVEL%` right after the copy to check.
-3. Copy your extracted game next to it so the install no longer depends on the source folder:
-   ```bat
-   robocopy "C:\Users\you\mp7-recomp\work\game" "D:\Games\Roms\PC\Mario Party 7\user\Game" /E /NFL /NDL /NP /NJH
-   ```
-   `setup.py` writes the **absolute** path of `work\game` into `default-game.txt`, so without this step the copied build opens with no game configured once the source folder is deleted. Point it at the new copy using a path relative to the install folder:
-   ```bat
-   cd /d "D:\Games\Roms\PC\Mario Party 7"
-   echo user\Game> default-game.txt
-   ```
-4. Create the same `Play.bat` as in [Option B](#option-b-portable-release-zip-no-launcher-no-dev-tools), step 4, and double-click it. The compiled `gGP7E01_recomp.dll` from your build is already in the install folder and is picked up automatically.
+3. Nothing else needs copying: `setup.py` places your extracted game in `dist\MP7Recomp\user\Game\` (hard-linked from `work\game\`, so it takes no extra disk space) and writes the **relative** path `user/Game` into `default-game.txt`, so the copied build keeps working after the source folder is deleted.
+4. Double-click `MP7RecompPortable.exe` in the new folder and click **Play**, or create the same `Play.bat` as in Option B and double-click it. The compiled `gGP7E01_recomp.dll` from your build is already in the install folder and is picked up automatically.
 
 ### First Launch and Selecting Your Game
 

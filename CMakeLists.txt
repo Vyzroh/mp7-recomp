@@ -138,3 +138,20 @@ endif()
 if(UNIX AND NOT APPLE)
   set_target_properties(mp7-prepare PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
 endif()
+
+# Point-and-click portable setup for the Windows release zip: picks the disc
+# image and install folder, runs MP7RecompPrepare, writes Play.bat. Installs
+# nothing outside the chosen folder.
+if(WIN32)
+  add_executable(mp7-setup-gui WIN32 tools/mp7_setup_gui.cpp)
+  set_target_properties(mp7-setup-gui PROPERTIES
+    OUTPUT_NAME "MP7RecompPortable"
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF)
+  target_compile_definitions(mp7-setup-gui PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  target_link_libraries(mp7-setup-gui PRIVATE comctl32 ole32 shell32 uuid)
+  if(MINGW)
+    target_link_options(mp7-setup-gui PRIVATE -municode)
+  endif()
+endif()
