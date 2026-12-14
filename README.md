@@ -23,20 +23,39 @@ A static recompilation project that builds a native PC port of **Mario Party 7 (
 
 ## Prerequisites
 
-### Windows (Primary / Tested)
-- **Git**
-- **Python 3.10+**
-- **Visual Studio 2022** (or Build Tools) with the **Desktop development with C++** workload (MSVC x64 + Windows SDK)
+### Playing via RecompLauncher (Recommended)
+- **Windows:** Only the [Microsoft Visual C++ 2015–2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) is required (usually already installed). No Clang, CMake, Ninja, Python, or Visual Studio is needed — Easy Setup handles everything automatically.
+- **Linux:** Needs `curl`, `tar`, and standard runtime libraries (`libcurl`, `libusb-1.0`, `libpulse`, `libasound2`, `libudev`, `libevdev`, `libxrandr`, `libxi`, `libxkbcommon`, `libvulkan1`).
+
+### Building from Source — Windows
+- **[Git for Windows](https://git-scm.com/download/win)**
+- **[Python 3.10+](https://www.python.org/downloads/windows/)**
+- **[Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022)** (or Visual Studio 2022) with the **Desktop development with C++** workload (MSVC x64 + Windows SDK)
 - **CMake**, **Ninja**, and **LLVM/Clang** (recommended for full 60 FPS module compilation)
   - Quick install via [Scoop](https://scoop.sh):
     ```powershell
     scoop install cmake ninja llvm
     ```
+  - Or download directly: [CMake](https://cmake.org/download/) · [Ninja](https://github.com/ninja-build/ninja/releases) · [LLVM/Clang](https://releases.llvm.org/)
 - Your own dumped **Mario Party 7 (USA)** `.iso` or `.rvz`
   - Optional for `.rvz` direct extraction via `tools/gcdisc.py`: `pip install zstandard` (otherwise `setup.py` automatically falls back to ModernGekko's built-in extractor).
 
-### Linux / macOS
-- **CMake**, **Ninja**, **Clang**, **Python 3.10+**, and the platform dependencies documented in [ModernGekko-Template](https://github.com/ExpansionPak/ModernGekko-Template#dependencies).
+### Building from Source — Linux (Ubuntu / Debian)
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  git python3 curl tar build-essential cmake ninja-build pkg-config \
+  libasound2-dev libpulse-dev libudev-dev libevdev-dev \
+  libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev \
+  libxcursor-dev libxinerama-dev libxkbcommon-dev \
+  libwayland-dev wayland-protocols libgl1-mesa-dev \
+  libvulkan-dev libcurl4-openssl-dev libusb-1.0-0-dev
+```
+
+### Building from Source — macOS
+```bash
+xcode-select --install
+brew install cmake ninja pkg-config python
+```
 
 ## Quick Start
 
@@ -58,6 +77,18 @@ A static recompilation project that builds a native PC port of **Mario Party 7 (
    python play.py           # Opens the MP7Recomp GUI launcher (settings, controllers, Netplay, Play)
    python play.py --direct  # Boots directly into local play (1–4 controllers / 8-Player Mode)
    ```
+
+### Building manually with CMake
+
+`setup.py` applies two required source patches to the submodules before building. If you run CMake yourself, apply them first or the build fails with errors about missing `vsync` / `shader_mode` members:
+
+```bash
+git submodule update --init --recursive
+git -C lib/ModernGekko apply --ignore-whitespace ../../patches/moderngekko-perf.patch
+git -C lib/ModernGekko/vendor/dolphin apply --ignore-whitespace ../../../../patches/dolphin-perf.patch
+```
+
+On macOS, also pass `-DCMAKE_CXX_FLAGS=-fexperimental-library` when configuring.
 
 ## Multiplayer (Local 1–4P / 8P & Online Netplay)
 
@@ -99,6 +130,8 @@ Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 playe
 - **`Visual Studio 2022 ... was not found`**: Install Visual Studio 2022 (or Visual Studio Build Tools) with the **Desktop development with C++** workload and Windows 10/11 SDK.
 - **Slow frame rate on MSVC**: Install LLVM/Clang (`scoop install llvm`) and re-run `python setup.py --skip-extract --toolchain clang`. Clang `-O3` + ThinLTO is significantly faster than MSVC for the generated C chunks.
 - **Extracting `.rvz` files**: `setup.py` supports `.rvz` directly (either via `pip install zstandard`, or automatically via `MP7Recomp.exe --extract`).
+- **Build fails with errors about missing `vsync` or `shader_mode` members**: The ModernGekko/Dolphin patches in `patches/` were not applied. Re-run `python setup.py`, which applies them automatically, or apply them by hand as shown in [Building manually with CMake](#building-manually-with-cmake).
+- **`Failed to apply patch ...`**: The submodules are at a different commit or have local edits. Run `git submodule foreach --recursive git checkout -- .` and `git submodule update --init --recursive`, then re-run `setup.py`.
 - **First-run shader hitching**: Vulkan shaders are compiled once and cached in `dist/MP7Recomp/user/Cache/Shaders`. Subsequent launches load from cache.
 
 ## RecompLauncher Integration & Releases
@@ -129,6 +162,7 @@ lib/ModernGekko/                 Submodule: ModernGekko runtime + RecompCore + D
 tools/gcdisc.py                  GameCube ISO/RVZ inspector and extractor
 tools/find_idle_loops.py         Detects OSThread::SelectThread idle PC from main.dol
 tools/verify_clean_repo.py       Verifies zero copyrighted game data is tracked in Git
+patches/                         Required ModernGekko & Dolphin source patches (applied by setup.py)
 setup.py                         End-to-end build, extract, recompile, and stage script
 play.py                          Launcher helper for dist/MP7Recomp/
 ```

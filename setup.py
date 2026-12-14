@@ -181,10 +181,12 @@ def check_prereqs(requested_toolchain: str) -> str:
 
 
 def ensure_submodules() -> None:
-    step("Ensuring ModernGekko / RecompCore / DolRecomp submodules")
-    if (MODERNGEKKO_SRC / "CMakeLists.txt").is_file() and (
-        MODERNGEKKO_SRC / "vendor" / "dolphin" / "CMakeLists.txt"
-    ).is_file():
+    step("Ensuring ModernGekko / RecompCore / DolRecomp / RecompAchievements submodules")
+    if (
+        (MODERNGEKKO_SRC / "CMakeLists.txt").is_file()
+        and (MODERNGEKKO_SRC / "vendor" / "dolphin" / "CMakeLists.txt").is_file()
+        and (REPO_ROOT / "lib" / "RecompAchievements" / "sdk" / "CMakeLists.txt").is_file()
+    ):
         print("  Submodules already initialized.")
         return
     res = subprocess.run(
@@ -197,6 +199,44 @@ def ensure_submodules() -> None:
         )
         if res.returncode != 0:
             raise RuntimeError("Failed to initialize git submodules.")
+
+
+def apply_patches() -> None:
+    step("Ensuring ModernGekko & Dolphin performance patches are applied")
+    patches = [
+        (MODERNGEKKO_SRC, REPO_ROOT / "patches" / "moderngekko-perf.patch"),
+        (MODERNGEKKO_SRC / "vendor" / "dolphin", REPO_ROOT / "patches" / "dolphin-perf.patch"),
+    ]
+    # --ignore-whitespace tolerates CRLF checkouts (Git for Windows' default
+    # core.autocrlf=true) of the submodule sources.
+    apply_flags = ["--ignore-whitespace"]
+    for target_dir, patch_file in patches:
+        if not patch_file.is_file():
+            raise RuntimeError(
+                f"Missing required patch {patch_file}.\n"
+                "Re-download or re-clone the repository; this file is part of the source tree."
+            )
+        rev = subprocess.run(
+            ["git", "-C", str(target_dir), "apply", "--check", "--reverse", *apply_flags, str(patch_file)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if rev.returncode == 0:
+            print(f"  {patch_file.name}: already applied")
+            continue
+        res = subprocess.run(
+            ["git", "-C", str(target_dir), "apply", *apply_flags, str(patch_file)],
+            cwd=REPO_ROOT,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"Failed to apply patch {patch_file.name} to {target_dir}.\n"
+                "The submodule is probably at a different commit or has local edits. Reset it with:\n"
+                "  git submodule foreach --recursive git checkout -- .\n"
+                "  git submodule update --init --recursive\n"
+                "then re-run setup.py."
+            )
+        print(f"  {patch_file.name}: applied")
 
 
 def detect_idle_pc(main_dol: Path) -> int | None:
@@ -318,6 +358,10 @@ def build_runtime(game_ini: Path, jobs: int) -> None:
     ]
     if platform.system() == "Windows":
         configure_argv.extend(["-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl"])
+    elif platform.system() == "Darwin":
+        # Apple Clang gates some C++20/23 library features (used by Dolphin) behind
+        # -fexperimental-library; the release workflow passes the same flag.
+        configure_argv.append("-DCMAKE_CXX_FLAGS=-fexperimental-library")
 
     build_argv = [
         "cmake",
@@ -433,6 +477,7 @@ def main() -> int:
 
     toolchain = check_prereqs(args.toolchain)
     ensure_submodules()
+    apply_patches()
 
     # If extracting an RVZ without Python zstandard, build the runtime first so
     # MP7Recomp --extract can unpack the RVZ natively.
