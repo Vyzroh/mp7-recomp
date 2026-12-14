@@ -961,6 +961,7 @@ void TryBuildStaticModule(const fs::path& exe_dir, const fs::path& data_dir,
     return;
 
   constexpr std::string_view kModuleBuildStamp = "mp7-zig-0.14.0-O2-native-v1";
+  constexpr unsigned kChunkInstructions = 1024;
   std::error_code ec;
   const std::string mod_name = ModuleLibraryName();
   const fs::path dest_dir = data_dir / "StaticRecompModules";
@@ -1006,7 +1007,19 @@ void TryBuildStaticModule(const fs::path& exe_dir, const fs::path& data_dir,
 
   const std::size_t num_workers = ComputeSafeWorkerCount();
 
-  EmitProgress(0.72, "Lifting Mario Party 7 DOL to C (DolRecomp)...");
+  // DolRecomp's C backend emits each chunk as one function whose switch can enter
+  // at every instruction. LLVM's -O2 time grows much faster than linearly with
+  // function size, so the default 4096-instruction chunks dominate setup time.
+  // 1024-instruction chunks give identical game logic and cut the compile from
+  // ~411 s to ~150 s on a 16-thread Ryzen (with -g0 below). An explicit
+  // DOLRECOMP_C_CHUNK_INSTRUCTIONS in the environment still wins.
+  if (const char* chunk_env = std::getenv("DOLRECOMP_C_CHUNK_INSTRUCTIONS");
+      !chunk_env || !*chunk_env)
+  {
+    SetEnvVar("DOLRECOMP_C_CHUNK_INSTRUCTIONS", std::to_string(kChunkInstructions));
+  }
+
+  EmitProgress(0.72,"Lifting Mario Party 7 DOL to C (DolRecomp)...");
   const std::string lift_cmd = "\"" + dolrecomp_exe.string() +
                                "\" --backend=c --cpu gekko --gamecube -j" +
                                std::to_string(num_workers) + " \"" +
@@ -1083,7 +1096,10 @@ void TryBuildStaticModule(const fs::path& exe_dir, const fs::path& data_dir,
     return;
   }
 
-  std::string common_flags = "-std=c11 -O2 -ffp-contract=off -fno-fast-math -fvisibility=hidden";
+  // -g0: zig cc emits debug info by default, which quadrupled object size and
+  // added ~15% to compile time without changing the generated game code.
+  std::string common_flags =
+      "-std=c11 -O2 -g0 -ffp-contract=off -fno-fast-math -fvisibility=hidden";
 #if defined(__x86_64__) || defined(_M_X64)
   common_flags += " -march=native";
 #elif defined(__aarch64__) || defined(_M_ARM64)
