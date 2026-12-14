@@ -120,10 +120,32 @@ Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 playe
 
 - Launch **`python play.py`** (or `dist/MP7Recomp/MP7Recomp.exe`) to open the built-in GUI launcher (or configure in **RecompLauncher**), where you can:
   - Select your graphics backend (**Vulkan** for NVIDIA/Linux, **Direct3D 12** recommended for AMD Radeon on Windows 11, **Direct3D 11**, **OpenGL**, or **Metal** on macOS), internal resolution (default `1280x720` 2x for smooth handheld/iGPU performance; 1x–6x selectable), **Shader Compilation** (**Hybrid UberShaders** or **Async Skip Drawing** for handhelds/iGPUs), and **VSync**
+  - In RecompLauncher (or `config.ini`), also pick the **Aspect Ratio** (original 4:3 or true 16:9 widescreen), **Anti-Aliasing**, **Anisotropic Filtering** and output scaling filter (see [Graphics Settings](#graphics-settings))
   - Toggle fullscreen and FPS counter
   - Configure GameCube controller bindings (supports Xbox, PlayStation, Switch, and generic SDL3 controllers via `Config/GCPadNew.ini`)
   - Manage save states and netplay
 - Game saves are stored in Dolphin folder-memory-card format under `dist/MP7Recomp/user/GC/`.
+
+## Graphics Settings
+
+All graphics options live in the **Display** group of the game's page in RecompLauncher (Show Advanced Options reveals the scaling filter). Without the launcher, edit the `[Video]` section of `config.ini` in your user folder (`{data}` under RecompLauncher, `dist/MP7Recomp/user/` for source builds). Settings are read on every launch and saved between launches.
+
+| Key | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `resolution` | `640x528` (1x), `1280x720` (2x), `1920x1080` (3x), `2560x1440` (4x), `3840x2160` (6x), `5120x2880` (8x), `7680x4320` (12x), `auto` | `1280x720` | Internal rendering resolution. `auto` picks the largest multiple of the native resolution that fits the window. The window or fullscreen size is separate. |
+| `aspect_ratio` | `auto`, `4:3`, `16:9`, `stretch` | `auto` | `auto`/`4:3` keep the original 4:3 picture. `16:9` turns on a game patch that widens the 3D view and moves the HUD to the new screen edges, so nothing is stretched. `stretch` fills the window and distorts the image. |
+| `antialiasing` | `none`, `msaa2`, `msaa4`, `msaa8`, `ssaa2`, `ssaa4`, `ssaa8` | `none` | MSAA smooths polygon edges. SSAA also smooths textures and alpha-tested edges and costs more. If your GPU doesn't support the chosen sample count, anti-aliasing turns off. |
+| `anisotropic_filtering` | `default`, `1x`, `2x`, `4x`, `8x`, `16x` | `default` | Sharper textures at steep viewing angles. |
+| `scaling_filter` | `default`, `bilinear`, `bicubic`, `sharp_bilinear`, `area` | `default` | How the image is scaled to your screen. |
+| `vsync` | `true`, `false` | `false` | `true` removes tearing on fixed-refresh monitors. Leave it `false` on VRR (FreeSync / G-Sync) displays for the lowest input lag. |
+| `shader_mode` | `hybrid`, `async_skip` | `hybrid` | Shader compilation mode (see above). |
+| `fullscreen`, `show_fps_in_title` | `true`, `false` | `true`, `false` | Window mode and FPS counter. |
+
+To restore the default graphics settings, use **Reset to Default** in RecompLauncher, or start the runner once with `--reset-graphics`. That resets resolution, aspect ratio, anti-aliasing, filtering, V-Sync, shader mode and the FPS counter, and keeps your backend, window mode, controllers and netplay settings.
+
+**Frame rate.** Mario Party 7 runs at 60 FPS, and its game logic, animations, cutscenes and input are timed to the 60 Hz video signal. The recomp always runs at that native 60 FPS. Running it faster speeds up the whole game rather than adding frames, and the community 30 Hz code is known to break some minigames, so neither is offered as an option. V-Sync and VRR only change how those 60 frames reach your screen.
+
+**Widescreen notes.** The 16:9 patch is the community code from Dolphin's game settings database. The game code it changes runs on the recomp's JIT fallback instead of the native module, which costs a little CPU time. During Online Netplay it is turned off (4:3 is used) so that both players' game memory stays identical.
 
 ## Troubleshooting
 

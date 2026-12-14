@@ -1,22 +1,41 @@
 diff --git a/include/moderngekko/runtime.hpp b/include/moderngekko/runtime.hpp
-index 0adc855..309a4f6 100644
+index 0adc855..4b46a38 100644
 --- a/include/moderngekko/runtime.hpp
 +++ b/include/moderngekko/runtime.hpp
-@@ -32,6 +32,9 @@ struct GraphicsSettings
+@@ -32,6 +32,20 @@ struct GraphicsSettings
  {
    std::string backend;
    std::optional<int> internal_resolution_scale;
 +  std::string shader_mode = "hybrid";
 +  bool vsync = false;
 +  bool show_fps = false;
++  // "auto", "4:3", "16:9" or "stretch".
++  std::string aspect_ratio = "auto";
++  // 1 = off; 2/4/8 samples. With ssaa, the samples are supersampled.
++  unsigned int antialiasing_samples = 1;
++  bool ssaa = false;
++  // log2 of the forced anisotropy (0 = 1x ... 4 = 16x); empty = game default.
++  std::optional<int> anisotropy_log2;
++  // "default", "bilinear", "bicubic", "sharp_bilinear" or "area".
++  std::string output_resampling = "default";
++  // Lets enabled Gecko/AR codes in the game ini run (used for 16:9).
++  bool enable_cheats = false;
  };
  
  struct AudioSettings
 diff --git a/src/runtime/dolphin_runtime.cpp b/src/runtime/dolphin_runtime.cpp
-index f9b5405..a8dd9a4 100644
+index f9b5405..669f238 100644
 --- a/src/runtime/dolphin_runtime.cpp
 +++ b/src/runtime/dolphin_runtime.cpp
-@@ -658,6 +658,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -6,6 +6,7 @@
+ #include "Common/StringUtil.h"
+ #include "Core/Boot/Boot.h"
+ #include "Core/Boot/BootManager.h"
++#include "Core/Config/CheatSettings.h"
+ #include "Core/Config/GraphicsSettings.h"
+ #include "Core/Config/MainSettings.h"
+ #include "Core/Core.h"
+@@ -658,6 +659,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
    impl->platform->SetTitle(impl->title);
  
    Config::SetBase(Config::MAIN_CPU_CORE, SelectCPUCore());
@@ -24,7 +43,7 @@ index f9b5405..a8dd9a4 100644
    if (!impl->config.graphics.backend.empty())
      Config::SetBase(Config::MAIN_GFX_BACKEND, impl->config.graphics.backend);
    else if (impl->config.headless)
-@@ -666,9 +667,19 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -666,9 +668,52 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
      Config::SetBase(Config::GFX_EFB_SCALE,
                      *impl->config.graphics.internal_resolution_scale);
    Config::SetBase(Config::GFX_SHADER_CACHE, true);
@@ -44,10 +63,43 @@ index f9b5405..a8dd9a4 100644
 +  Config::SetBase(Config::GFX_SHADER_PRECOMPILER_THREADS, -1);
 +  Config::SetBase(Config::GFX_VSYNC, impl->config.graphics.vsync);
 +  Config::SetBase(Config::GFX_SHOW_FPS, impl->config.graphics.show_fps);
++  {
++    const GraphicsSettings &gfx = impl->config.graphics;
++    AspectMode aspect = AspectMode::Auto;
++    if (gfx.aspect_ratio == "4:3")
++      aspect = AspectMode::ForceStandard;
++    else if (gfx.aspect_ratio == "16:9")
++      aspect = AspectMode::ForceWide;
++    else if (gfx.aspect_ratio == "stretch")
++      aspect = AspectMode::Stretch;
++    Config::SetBase(Config::GFX_ASPECT_RATIO, aspect);
++    // The widescreen hack stretches 2D UI; real 16:9 comes from game patches.
++    Config::SetBase(Config::GFX_WIDESCREEN_HACK, false);
++    Config::SetBase(Config::GFX_MSAA,
++                    std::clamp(gfx.antialiasing_samples, 1u, 8u));
++    Config::SetBase(Config::GFX_SSAA,
++                    gfx.ssaa && gfx.antialiasing_samples > 1);
++    Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY,
++                    gfx.anisotropy_log2
++                        ? static_cast<AnisotropicFilteringMode>(
++                              std::clamp(*gfx.anisotropy_log2, 0, 4))
++                        : AnisotropicFilteringMode::Default);
++    OutputResamplingMode resampling = OutputResamplingMode::Default;
++    if (gfx.output_resampling == "bilinear")
++      resampling = OutputResamplingMode::Bilinear;
++    else if (gfx.output_resampling == "bicubic")
++      resampling = OutputResamplingMode::CatmullRom;
++    else if (gfx.output_resampling == "sharp_bilinear")
++      resampling = OutputResamplingMode::SharpBilinear;
++    else if (gfx.output_resampling == "area")
++      resampling = OutputResamplingMode::AreaSampling;
++    Config::SetBase(Config::GFX_ENHANCE_OUTPUT_RESAMPLING, resampling);
++    Config::SetBase(Config::MAIN_ENABLE_CHEATS, gfx.enable_cheats);
++  }
    const std::vector<std::string> audio_backends =
        AudioCommon::GetSoundBackends();
    if (impl->config.headless) {
-@@ -700,11 +711,13 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -700,11 +745,13 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
      recomp_source = StaticRecompModuleSource::Attached(
          reinterpret_cast<const StaticRecompModuleDesc *>(
              impl->config.module.descriptor));
@@ -67,10 +119,18 @@ index f9b5405..a8dd9a4 100644
  
    s_runtime_active = true;
 diff --git a/tools/frontend_config.cpp b/tools/frontend_config.cpp
-index 03740d4..aa807de 100644
+index 03740d4..f9fdd57 100644
 --- a/tools/frontend_config.cpp
 +++ b/tools/frontend_config.cpp
-@@ -38,8 +38,14 @@ std::string NormalizeGraphicsBackend(std::string value) {
+@@ -4,6 +4,7 @@
+ #include <cctype>
+ #include <charconv>
+ #include <fstream>
++#include <initializer_list>
+ #include <string_view>
+ 
+ namespace fs = std::filesystem;
+@@ -38,11 +39,22 @@ std::string NormalizeGraphicsBackend(std::string value) {
    const std::string lower = Lower(Trim(std::move(value)));
    if (lower == "vulkan")
      return "Vulkan";
@@ -85,7 +145,15 @@ index 03740d4..aa807de 100644
    return {};
  }
  
-@@ -86,6 +92,13 @@ const std::vector<ResolutionOption> &SupportedResolutions() {
++bool IsOneOf(std::string_view value,
++             std::initializer_list<std::string_view> choices) {
++  return std::ranges::find(choices, value) != choices.end();
++}
++
+ bool ParseBoolean(const std::string &value, bool *result) {
+   if (value == "true" || value == "1" || value == "yes" || value == "on") {
+     *result = true;
+@@ -86,6 +98,13 @@ const std::vector<ResolutionOption> &SupportedResolutions() {
  const std::vector<GraphicsBackendOption> &SupportedGraphicsBackends() {
    static const std::vector<GraphicsBackendOption> backends = {
        {"Vulkan", "Vulkan"},
@@ -99,7 +167,7 @@ index 03740d4..aa807de 100644
        {"OpenGL", "OGL"},
    };
    return backends;
-@@ -96,7 +109,7 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+@@ -96,7 +115,7 @@ ConfigResult LoadConfig(const fs::path &user_directory,
    const fs::path path = user_directory / "config.ini";
    if (!fs::exists(path) && create_if_missing) {
      std::string error;
@@ -108,7 +176,7 @@ index 03740d4..aa807de 100644
        return {.error = std::move(error)};
    }
  
-@@ -124,7 +137,7 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+@@ -124,7 +143,7 @@ ConfigResult LoadConfig(const fs::path &user_directory,
      else if (key == "backend" || key == "graphics_backend") {
        config.graphics_backend = NormalizeGraphicsBackend(raw_value);
        if (config.graphics_backend.empty())
@@ -117,7 +185,7 @@ index 03740d4..aa807de 100644
      }
      else if (key == "controller")
        config.controller = raw_value;
-@@ -140,6 +153,14 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+@@ -140,6 +159,40 @@ ConfigResult LoadConfig(const fs::path &user_directory,
      } else if (key == "fullscreen") {
        if (!ParseBoolean(value, &config.fullscreen))
          return {.error = "fullscreen must be true or false"};
@@ -129,24 +197,81 @@ index 03740d4..aa807de 100644
 +        config.shader_mode = value;
 +      else
 +        return {.error = "shader_mode must be hybrid or async_skip"};
++    } else if (key == "aspect_ratio") {
++      if (value == "auto" || value == "4:3" || value == "16:9" ||
++          value == "stretch")
++        config.aspect_ratio = value;
++      else
++        return {.error = "aspect_ratio must be auto, 4:3, 16:9 or stretch"};
++    } else if (key == "antialiasing") {
++      if (IsOneOf(value, {"none", "msaa2", "msaa4", "msaa8", "ssaa2", "ssaa4",
++                          "ssaa8"}))
++        config.antialiasing = value;
++      else
++        return {.error = "antialiasing must be none, msaa2, msaa4, msaa8, "
++                         "ssaa2, ssaa4 or ssaa8"};
++    } else if (key == "anisotropic_filtering") {
++      if (IsOneOf(value, {"default", "1x", "2x", "4x", "8x", "16x"}))
++        config.anisotropic_filtering = value;
++      else
++        return {.error = "anisotropic_filtering must be default, 1x, 2x, 4x, "
++                         "8x or 16x"};
++    } else if (key == "scaling_filter") {
++      if (IsOneOf(value, {"default", "bilinear", "bicubic", "sharp_bilinear",
++                          "area"}))
++        config.scaling_filter = value;
++      else
++        return {.error = "scaling_filter must be default, bilinear, bicubic, "
++                         "sharp_bilinear or area"};
      } else if (key == "nickname")
        config.netplay_nickname = raw_value;
      else if (key == "address")
-@@ -257,6 +278,9 @@ bool SaveConfig(const fs::path &user_directory, const ConfigResult &config,
+@@ -182,6 +235,12 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+   if (!ValidNetplayAddress(config.netplay_address))
+     return {.error = "netplay address must be an IPv4 address or hostname"};
+ 
++  // "auto" lets Dolphin pick the largest native multiple that fits the window.
++  if (config.resolution == "auto") {
++    config.dolphin_scale = 0;
++    return config;
++  }
++
+   for (const ResolutionOption &option : SupportedResolutions()) {
+     if (config.resolution == option.text) {
+       config.dolphin_scale = option.dolphin_scale;
+@@ -203,7 +262,7 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+   return {.error = "unsupported Dolphin internal resolution '" +
+                    config.resolution +
+                    "'; use a listed display resolution or an exact 640x528 "
+-                   "multiple up to 12x"};
++                   "multiple up to 12x, or auto"};
+ }
+ 
+ bool SaveConfig(const fs::path &user_directory, const ConfigResult &config,
+@@ -257,6 +316,18 @@ bool SaveConfig(const fs::path &user_directory, const ConfigResult &config,
         << "fullscreen=" << (config.fullscreen ? "true" : "false") << '\n'
         << "show_fps_in_title=" << (config.show_fps_in_title ? "true" : "false")
         << '\n'
 +       << "vsync=" << (config.vsync ? "true" : "false") << '\n'
 +       << "shader_mode=" << (config.shader_mode.empty() ? "hybrid" : config.shader_mode)
 +       << '\n'
++       << "aspect_ratio=" << (config.aspect_ratio.empty() ? "auto" : config.aspect_ratio)
++       << '\n'
++       << "antialiasing=" << (config.antialiasing.empty() ? "none" : config.antialiasing)
++       << '\n'
++       << "anisotropic_filtering="
++       << (config.anisotropic_filtering.empty() ? "default" : config.anisotropic_filtering)
++       << '\n'
++       << "scaling_filter="
++       << (config.scaling_filter.empty() ? "default" : config.scaling_filter) << '\n'
         << "[Input]\n";
    for (std::size_t i = 0; i < config.controllers.size() && i < 4; ++i) {
      if (config.controllers[i].find_first_of("\r\n") != std::string::npos) {
 diff --git a/tools/frontend_config.hpp b/tools/frontend_config.hpp
-index 3b18d05..33f87a0 100644
+index 3b18d05..8257892 100644
 --- a/tools/frontend_config.hpp
 +++ b/tools/frontend_config.hpp
-@@ -24,8 +24,10 @@ struct ConfigResult {
+@@ -24,8 +24,18 @@ struct ConfigResult {
    std::string graphics_backend = "Vulkan";
    std::string controller;
    std::vector<std::string> controllers;
@@ -156,6 +281,14 @@ index 3b18d05..33f87a0 100644
 +  bool fullscreen = true;
 +  bool vsync = false;
 +  std::string shader_mode = "hybrid";
++  // auto | 4:3 | 16:9 | stretch
++  std::string aspect_ratio = "auto";
++  // none | msaa2 | msaa4 | msaa8 | ssaa2 | ssaa4 | ssaa8
++  std::string antialiasing = "none";
++  // default | 1x | 2x | 4x | 8x | 16x
++  std::string anisotropic_filtering = "default";
++  // default | bilinear | bicubic | sharp_bilinear | area
++  std::string scaling_filter = "default";
    std::string netplay_nickname = "Player";
    std::string netplay_address = "127.0.0.1";
    std::uint16_t netplay_port = 2626;

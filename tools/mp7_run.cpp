@@ -105,6 +105,7 @@ void Usage() {
                "       [--auto-controllers] [--cache-affinity | --no-cache-affinity]\n"
                "       [--netplay-menu | --netplay-host | --netplay-join <host>] [--netplay-port <port>]\n"
                "       [--nickname <name>] [--buffer <auto|1-20>] [--controller <device>]...\n"
+               "       [--reset-graphics]  restore default graphics settings in config.ini\n"
                "       With no --game, boots the path in default-game.txt.\n";
 }
 
@@ -278,6 +279,115 @@ void EnsureDolphinCoreDevices(const fs::path &user_directory, bool enable_mic) {
              << idle_pc_line << '\n';
     }
   }
+}
+
+// Name of the 16:9 Gecko code shipped in Sys/GameSettings/GP7E01.ini.
+constexpr std::string_view kWidescreenCodeName = "$16:9 Widescreen";
+
+std::string TrimAscii(std::string_view text) {
+  const auto first = text.find_first_not_of(" \t\r");
+  if (first == std::string_view::npos)
+    return {};
+  const auto last = text.find_last_not_of(" \t\r");
+  return std::string(text.substr(first, last - first + 1));
+}
+
+// Adds or removes the 16:9 code from [Gecko_Enabled] in the user's
+// GameSettings/GP7E01.ini, leaving every other line (idle PC, user codes)
+// untouched. The file is only rewritten when something changes.
+void ConfigureWidescreenCode(const fs::path &user_directory, bool enable) {
+  const fs::path ini_path = user_directory / "GameSettings" / "GP7E01.ini";
+  std::vector<std::string> lines;
+  if (std::ifstream in(ini_path); in) {
+    std::string line;
+    while (std::getline(in, line)) {
+      if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+      lines.push_back(std::move(line));
+    }
+  }
+
+  bool changed = false;
+  bool in_enabled = false;
+  std::optional<std::size_t> enabled_header;
+  bool present = false;
+  for (std::size_t i = 0; i < lines.size();) {
+    const std::string trimmed = TrimAscii(lines[i]);
+    if (trimmed.starts_with('[')) {
+      in_enabled = trimmed == "[Gecko_Enabled]";
+      if (in_enabled && !enabled_header)
+        enabled_header = i;
+    } else if (in_enabled && trimmed == kWidescreenCodeName) {
+      if (enable && !present) {
+        present = true;
+      } else {
+        lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(i));
+        changed = true;
+        continue;
+      }
+    }
+    ++i;
+  }
+
+  if (enable && !present) {
+    if (enabled_header) {
+      lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(*enabled_header + 1),
+                   std::string(kWidescreenCodeName));
+    } else {
+      lines.emplace_back("[Gecko_Enabled]");
+      lines.emplace_back(kWidescreenCodeName);
+    }
+    changed = true;
+  }
+  if (!changed)
+    return;
+
+  std::error_code ec;
+  fs::create_directories(ini_path.parent_path(), ec);
+  std::ofstream out(ini_path, std::ios::trunc);
+  if (!out) {
+    std::cerr << "warning: can't update " << PathToString(ini_path) << '\n';
+    return;
+  }
+  for (const std::string &line : lines)
+    out << line << '\n';
+}
+
+// Restores the graphics options to their defaults (backend, window mode and
+// controller/netplay settings are kept).
+void ResetGraphicsSettings(moderngekko::frontend::ConfigResult &frontend_config) {
+  const moderngekko::frontend::ConfigResult defaults;
+  frontend_config.resolution = "1280x720";
+  frontend_config.dolphin_scale = 2;
+  frontend_config.vsync = defaults.vsync;
+  frontend_config.shader_mode = defaults.shader_mode;
+  frontend_config.aspect_ratio = defaults.aspect_ratio;
+  frontend_config.antialiasing = defaults.antialiasing;
+  frontend_config.anisotropic_filtering = defaults.anisotropic_filtering;
+  frontend_config.scaling_filter = defaults.scaling_filter;
+  frontend_config.show_fps_in_title = defaults.show_fps_in_title;
+}
+
+void ApplyGraphicsOptions(const moderngekko::frontend::ConfigResult &frontend_config,
+                          moderngekko::GraphicsSettings &graphics) {
+  graphics.aspect_ratio = frontend_config.aspect_ratio;
+  const std::string &aa = frontend_config.antialiasing;
+  graphics.ssaa = aa.starts_with("ssaa");
+  graphics.antialiasing_samples = 1;
+  if (aa.size() == 5 && (aa.starts_with("msaa") || aa.starts_with("ssaa")))
+    graphics.antialiasing_samples = static_cast<unsigned int>(aa[4] - '0');
+  const std::string &af = frontend_config.anisotropic_filtering;
+  if (af == "1x")
+    graphics.anisotropy_log2 = 0;
+  else if (af == "2x")
+    graphics.anisotropy_log2 = 1;
+  else if (af == "4x")
+    graphics.anisotropy_log2 = 2;
+  else if (af == "8x")
+    graphics.anisotropy_log2 = 3;
+  else if (af == "16x")
+    graphics.anisotropy_log2 = 4;
+  graphics.output_resampling = frontend_config.scaling_filter;
 }
 
 std::vector<std::string> DetectConnectedSdlGamepads() {
@@ -521,6 +631,7 @@ int RunMain(int argc, char **argv) {
   bool auto_controllers = false;
   bool enable_mic = true;
   bool netplay_menu = false;
+  bool reset_graphics = false;
   std::optional<moderngekko::frontend::NetplayRole> netplay_role;
   std::string netplay_address;
   std::optional<std::uint16_t> netplay_port;
@@ -605,6 +716,8 @@ int RunMain(int argc, char **argv) {
       netplay_buffer = value("--buffer");
     else if (arg == "--controller")
       netplay_controllers.emplace_back(value("--controller"));
+    else if (arg == "--reset-graphics")
+      reset_graphics = true;
     else if (arg == "--help" || arg == "-h") {
       Usage();
       return 0;
@@ -634,6 +747,15 @@ int RunMain(int argc, char **argv) {
     std::cerr << "invalid config.ini: " << frontend_config.error << '\n';
     return 1;
   }
+  if (reset_graphics) {
+    ResetGraphicsSettings(frontend_config);
+    std::string reset_error;
+    if (moderngekko::frontend::SaveConfig(config.user_directory, frontend_config,
+                                          &reset_error))
+      std::cout << "graphics: settings restored to defaults\n";
+    else
+      std::cerr << "graphics: couldn't save defaults: " << reset_error << '\n';
+  }
   config.graphics.internal_resolution_scale = frontend_config.dolphin_scale;
   if (config.graphics.backend.empty())
     config.graphics.backend = frontend_config.graphics_backend;
@@ -654,6 +776,7 @@ int RunMain(int argc, char **argv) {
   config.graphics.vsync = frontend_config.vsync;
   config.graphics.shader_mode = frontend_config.shader_mode;
   config.graphics.show_fps = frontend_config.show_fps_in_title;
+  ApplyGraphicsOptions(frontend_config, config.graphics);
   config.fullscreen = frontend_config.fullscreen;
   config.show_fps_in_title = frontend_config.show_fps_in_title;
   if (use_default_mods) {
@@ -718,6 +841,19 @@ int RunMain(int argc, char **argv) {
   // During headless tests without audio, avoid opening a host microphone stream.
   const bool active_mic = enable_mic && !config.headless && config.audio.backend != "Null";
   EnsureDolphinCoreDevices(config.user_directory, active_mic);
+
+  // True 16:9 uses the game patch from Sys/GameSettings/GP7E01.ini, which
+  // re-frames the 3D camera and moves the HUD out to the new edges. Netplay
+  // keeps both players on unpatched 4:3 so their game memory stays identical.
+  const bool netplay = netplay_menu || netplay_role.has_value();
+  bool widescreen = config.graphics.aspect_ratio == "16:9";
+  if (widescreen && netplay) {
+    std::cout << "graphics: 16:9 is off during netplay; using 4:3\n";
+    config.graphics.aspect_ratio = "4:3";
+    widescreen = false;
+  }
+  ConfigureWidescreenCode(config.user_directory, widescreen);
+  config.graphics.enable_cheats = widescreen;
 
   if (netplay_menu && !netplay_role) {
     return moderngekko::frontend::RunNetplayMenu(std::move(config),

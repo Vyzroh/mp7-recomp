@@ -66,6 +66,10 @@
         "Video/show_fps_in_title": "false",
         "Video/vsync": "false",
         "Video/shader_mode": "hybrid",
+        "Video/aspect_ratio": "auto",
+        "Video/antialiasing": "none",
+        "Video/anisotropic_filtering": "default",
+        "Video/scaling_filter": "default",
         "Netplay/nickname": "Player",
         "Netplay/address": "127.0.0.1",
         "Netplay/port": "2626",
@@ -78,6 +82,10 @@
         "Video/show_fps_in_title": "false",
         "Video/vsync": "false",
         "Video/shader_mode": "hybrid",
+        "Video/aspect_ratio": "auto",
+        "Video/antialiasing": "none",
+        "Video/anisotropic_filtering": "default",
+        "Video/scaling_filter": "default",
         "Netplay/nickname": "Player",
         "Netplay/address": "127.0.0.1",
         "Netplay/port": "2626",
@@ -101,10 +109,77 @@
         { "label": "2x (1280x720)", "set": { "Video/resolution": "1280x720" } },
         { "label": "3x (1920x1080)", "set": { "Video/resolution": "1920x1080" } },
         { "label": "4x (2560x1440)", "set": { "Video/resolution": "2560x1440" } },
-        { "label": "6x (3840x2160)", "set": { "Video/resolution": "3840x2160" } }
+        { "label": "6x (3840x2160)", "set": { "Video/resolution": "3840x2160" } },
+        { "label": "8x (5120x2880)", "set": { "Video/resolution": "5120x2880" } },
+        { "label": "Auto (Match Window Size)", "set": { "Video/resolution": "auto" } }
       ],
       "defaults": {
         "Video/resolution": "1280x720"
+      }
+    },
+    {
+      "id": "aspect_ratio",
+      "group": "Display",
+      "label": "Aspect Ratio",
+      "help": "16:9 Widescreen patches the game to show more of the scene and moves the HUD to the screen edges, with no stretching. Netplay always uses 4:3 so both players stay in sync.",
+      "choices": [
+        { "label": "Original 4:3", "set": { "Video/aspect_ratio": "auto" } },
+        { "label": "16:9 Widescreen", "set": { "Video/aspect_ratio": "16:9" } },
+        { "label": "Stretch to Window", "set": { "Video/aspect_ratio": "stretch" } }
+      ],
+      "defaults": {
+        "Video/aspect_ratio": "auto"
+      }
+    },
+    {
+      "id": "antialiasing",
+      "group": "Display",
+      "label": "Anti-Aliasing",
+      "help": "Smooths jagged edges. MSAA is cheaper; SSAA also smooths textures and transparent edges but costs more GPU time.",
+      "choices": [
+        { "label": "Off", "set": { "Video/antialiasing": "none" } },
+        { "label": "2x MSAA", "set": { "Video/antialiasing": "msaa2" } },
+        { "label": "4x MSAA", "set": { "Video/antialiasing": "msaa4" } },
+        { "label": "8x MSAA", "set": { "Video/antialiasing": "msaa8" } },
+        { "label": "2x SSAA", "set": { "Video/antialiasing": "ssaa2" } },
+        { "label": "4x SSAA", "set": { "Video/antialiasing": "ssaa4" } },
+        { "label": "8x SSAA", "set": { "Video/antialiasing": "ssaa8" } }
+      ],
+      "defaults": {
+        "Video/antialiasing": "none"
+      }
+    },
+    {
+      "id": "anisotropic_filtering",
+      "group": "Display",
+      "label": "Anisotropic Filtering",
+      "help": "Keeps floor and board textures sharp at steep angles. Very cheap on modern GPUs.",
+      "choices": [
+        { "label": "Game Default", "set": { "Video/anisotropic_filtering": "default" } },
+        { "label": "2x", "set": { "Video/anisotropic_filtering": "2x" } },
+        { "label": "4x", "set": { "Video/anisotropic_filtering": "4x" } },
+        { "label": "8x", "set": { "Video/anisotropic_filtering": "8x" } },
+        { "label": "16x", "set": { "Video/anisotropic_filtering": "16x" } }
+      ],
+      "defaults": {
+        "Video/anisotropic_filtering": "default"
+      }
+    },
+    {
+      "id": "scaling_filter",
+      "group": "Display",
+      "advanced": true,
+      "label": "Output Scaling Filter",
+      "help": "How the rendered image is scaled to your screen. Sharp Bilinear suits 1x/2x internal resolution; Area is best when the internal resolution is higher than your screen.",
+      "choices": [
+        { "label": "Default", "set": { "Video/scaling_filter": "default" } },
+        { "label": "Bilinear", "set": { "Video/scaling_filter": "bilinear" } },
+        { "label": "Bicubic", "set": { "Video/scaling_filter": "bicubic" } },
+        { "label": "Sharp Bilinear", "set": { "Video/scaling_filter": "sharp_bilinear" } },
+        { "label": "Area Sampling", "set": { "Video/scaling_filter": "area" } }
+      ],
+      "defaults": {
+        "Video/scaling_filter": "default"
       }
     },
     {
@@ -140,7 +215,7 @@
       "id": "vsync",
       "group": "Display",
       "label": "VSync",
-      "help": "Keep Off for VRR/FreeSync/G-Sync handhelds and lowest input lag, or turn On for tear-free 60 Hz desktop monitors.",
+      "help": "The game runs at its native 60 FPS either way; this only changes how frames reach the screen. Off gives the lowest input lag and works with VRR (FreeSync / G-Sync) displays. On removes tearing on fixed-refresh monitors.",
       "choices": [
         { "label": "Off (Recommended for VRR / FreeSync / G-Sync)", "set": { "Video/vsync": "false" } },
         { "label": "On (Fixed 60 Hz Monitors)", "set": { "Video/vsync": "true" } }
