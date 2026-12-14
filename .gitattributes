@@ -1,0 +1,2 @@
+# Keep patch files byte-exact (LF) so `git apply` works on Windows checkouts.
+*.patch text eol=lf
