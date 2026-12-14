@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 project(MP7Recomp LANGUAGES C CXX)
 
+# Version reported to Recomp Achievements; the release workflow passes the tag.
+set(MP7_RECOMP_VERSION "dev" CACHE STRING "")
+
 # Keep all binaries (MP7Recomp, MP7RecompRunner, MP7RecompPrepare,
 # moderngekko-port, dolrecomp) and Sys/ together in the top of the build dir.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -65,6 +68,7 @@ target_include_directories(mp7-runner PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/GXRuntime/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Externals/imgui/imgui/backends")
 target_compile_definitions(mp7-runner PRIVATE
+  MP7_RECOMP_VERSION="${MP7_RECOMP_VERSION}"
   MODERNGEKKO_RUNNER_NAME="${MODERNGEKKO_RUNNER_OUTPUT_NAME}"
   MODERNGEKKO_USER_DIRECTORY_NAME="${MODERNGEKKO_USER_DIRECTORY_NAME}"
   MODERNGEKKO_DEFAULT_WINDOW_TITLE="${MODERNGEKKO_DEFAULT_WINDOW_TITLE}"

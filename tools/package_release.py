@@ -36,7 +36,7 @@ SCHEMA_URLS = (
 
 FORBIDDEN_EXTS = {
     ".iso", ".rvz", ".gcm", ".gcz", ".wia", ".wbfs", ".ciso", ".tgc",
-    ".dol", ".rel", ".bnr", ".thp", ".gci", ".sav", ".profraw", ".profdata",
+    ".dol", ".rel", ".rom", ".bnr", ".thp", ".gci", ".sav", ".profraw", ".profdata",
 }
 FORBIDDEN_NAMES = {
     "default-game.txt",
@@ -45,6 +45,11 @@ FORBIDDEN_NAMES = {
     "ggp7e01_recomp.so",
     "ggp7e01_recomp.dylib",
 }
+
+
+# DLLs a MinGW build needs but the archive does not ship: without them the
+# programs fail to start on players' PCs.
+MINGW_DLLS = (b"libstdc++-6.dll", b"libgcc_s_seh-1.dll", b"libwinpthread-1.dll")
 
 
 def validate_manifest(skip_remote_schema: bool = False) -> None:
@@ -86,6 +91,15 @@ def audit_archive_entries(entries: list[str]) -> None:
         if p.suffix.lower() in FORBIDDEN_EXTS:
             raise RuntimeError(f"Forbidden game-data extension in release archive: {entry}")
     print(f"  Audit check : PASS ({len(entries)} files, zero game data)")
+
+
+def audit_windows_binaries(files: list[tuple[Path, str]]) -> None:
+    for src, arc in files:
+        if arc.lower().endswith(".exe"):
+            data = src.read_bytes()
+            found = [dll.decode() for dll in MINGW_DLLS if dll in data]
+            if found:
+                raise RuntimeError(f"{arc} was built with MinGW and needs {', '.join(found)}; build with MSVC")
 
 
 def collect_release_files() -> list[tuple[Path, str]]:
@@ -159,6 +173,7 @@ def main() -> int:
 
     files = collect_release_files()
     audit_archive_entries([arc for _, arc in files])
+    audit_windows_binaries(files)
 
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     ver = args.version.lstrip("v")
