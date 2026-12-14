@@ -6,7 +6,8 @@ Produces:
     dist/MP7Recomp-v<version>-Linux-x64.tar.xz (on Linux)
 
 Every archive places `recomplauncher.json` at the top level alongside the
-portable binaries (`MP7Recomp`, `MP7RecompRunner`, `MP7RecompPrepare`, `Sys/`).
+portable binaries (`MP7Recomp`, `MP7RecompRunner`, `MP7RecompPrepare`, `Sys/`,
+and on Windows the `MP7RecompPortable` point-and-click setup).
 Strictly excludes any disc image, DOL/REL, extracted `Game/`, compiled game
 module (`gGP7E01_recomp.*`), or `recompdata/`.
 
@@ -120,6 +121,13 @@ def collect_release_files() -> list[tuple[Path, str]]:
                 f"Missing built binary: {p}. Run `python setup.py` first."
             )
         files.append((p, name))
+
+    # Point-and-click portable setup (Windows only).
+    if exe:
+        gui = BUILD_DIR / "MP7RecompPortable.exe"
+        if not gui.is_file():
+            raise FileNotFoundError(f"Missing built binary: {gui}. Build the mp7-setup-gui target.")
+        files.append((gui, gui.name))
 
     # Bundle portable open-source static-recomp module SDK (zero game data) so
     # MP7RecompPrepare can optionally compile gGP7E01_recomp locally if the

@@ -373,6 +373,7 @@ def build_runtime(game_ini: Path, jobs: int) -> None:
         "moderngekko-launcher",
         "mp7-runner",
         "mp7-prepare",
+        *(["mp7-setup-gui"] if platform.system() == "Windows" else []),
         "-j",
         str(jobs),
     ]
@@ -411,6 +412,27 @@ def recompile_game(game_dir: Path, toolchain: str, opt_level: int) -> Path:
     return candidates[0]
 
 
+def link_or_copy_tree(src: Path, dst: Path) -> None:
+    """Mirror src into dst, hard-linking files (falling back to copies)."""
+    if dst.exists():
+        shutil.rmtree(dst)
+    linked = True
+    for path in sorted(src.rglob("*")):
+        target = dst / path.relative_to(src)
+        if path.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if linked:
+            try:
+                os.link(path, target)
+                continue
+            except OSError:
+                linked = False  # e.g. different drive; copy the rest
+        shutil.copy2(path, target)
+    print(f"  Game files  : {dst} ({'hard-linked' if linked else 'copied'})")
+
+
 def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path) -> None:
     step(f"Staging portable play directory -> {DIST_DIR}")
     exe = ".exe" if platform.system() == "Windows" else ""
@@ -428,6 +450,11 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path) -> No
             raise RuntimeError(f"Expected binary missing: {src}")
         shutil.copy2(src, DIST_DIR / name)
 
+    # Point-and-click portable setup (Windows only).
+    gui = BUILD_MG / "MP7RecompPortable.exe"
+    if gui.is_file():
+        shutil.copy2(gui, DIST_DIR / gui.name)
+
     manifest = REPO_ROOT / "recomplauncher.json"
     if manifest.is_file():
         shutil.copy2(manifest, DIST_DIR / "recomplauncher.json")
@@ -441,8 +468,14 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path) -> No
     shutil.copytree(sys_src, sys_dst)
     shutil.copy2(game_ini, sys_dst / "GameSettings" / "GP7E01.ini")
 
-    # Point default-game.txt to the locally extracted game directory.
-    (DIST_DIR / "default-game.txt").write_text(str(game_dir.resolve()) + "\n", encoding="utf-8")
+    # Keep the extracted game inside the build (user/Game) and point
+    # default-game.txt at it with a relative path, so dist/MP7Recomp still works
+    # after it is copied elsewhere and the source folder is deleted. Files are
+    # hard-linked when possible, so this costs no extra disk space.
+    dist_game = DIST_DIR / "user" / "Game"
+    if game_dir.resolve() != dist_game.resolve():
+        link_or_copy_tree(game_dir, dist_game)
+    (DIST_DIR / "default-game.txt").write_text("user/Game\n", encoding="utf-8")
 
     # Pre-create shader cache directory so Vulkan pipeline caching works on first boot.
     (DIST_DIR / "user" / "Cache" / "Shaders").mkdir(parents=True, exist_ok=True)

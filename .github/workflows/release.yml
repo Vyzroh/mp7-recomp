@@ -113,7 +113,7 @@ jobs:
             echo ::error::The Windows release must be built with MSVC.
             exit /b 1
           )
-          cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare
+          cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare mp7-setup-gui
 
       - name: Configure & build (Linux / macOS)
         if: runner.os != 'Windows'
@@ -140,6 +140,9 @@ jobs:
             if ($p.ExitCode -ne 0) { throw ('{0} did not start (exit code 0x{1:X8})' -f $exe, $p.ExitCode) }
             Write-Host "$exe starts"
           }
+          $p = Start-Process (Join-Path $dir 'MP7RecompPortable.exe') '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw ('MP7RecompPortable.exe did not start (exit code 0x{0:X8})' -f $p.ExitCode) }
+          Write-Host "MP7RecompPortable.exe starts"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
