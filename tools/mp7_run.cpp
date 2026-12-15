@@ -1375,7 +1375,7 @@ int RunMain(int argc, char **argv) {
   EnsureLocalMultiplayerPads(config.user_directory, auto_controllers);
 
   // Initialize Recomp Achievements (safe no-op outside RecompLauncher).
-  rl_ach_set_info("mp7-recomp", "0.3.0");
+  rl_ach_set_info("mp7-recomp", MP7_RECOMP_VERSION);
   const int ach_connected = rl_ach_init("gc", ReadGameCubeRam, nullptr);
   if (config.load_state_path)
     rl_ach_casual("savestate");

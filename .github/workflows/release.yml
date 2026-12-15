@@ -90,20 +90,6 @@ jobs:
           variant: sccache
           max-size: 2G
 
-      - name: Configure & build (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare
-
-      - name: Configure & build (Linux / macOS)
-        if: runner.os != 'Windows'
-        run: |
-          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare
-
       - name: Determine version
         id: ver
         shell: bash
@@ -128,9 +114,56 @@ jobs:
           esac
           rm "${{ matrix.zig }}"
           mv zig-* unpacked
+      - name: Configure & build (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          rem Locate Visual Studio with vswhere: the runner image's VS version and path change over time.
+          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+          set "VSDIR="
+          for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+          if not defined VSDIR (
+            echo ::error::Visual Studio with the MSVC x64 tools was not found.
+            exit /b 1
+          )
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          rem Name cl explicitly so CMake can never fall back to the runner's MinGW GCC.
+          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DMP7_RECOMP_VERSION=${{ steps.ver.outputs.version }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache || exit /b 1
+          findstr /s /c:"set(CMAKE_CXX_COMPILER_ID \"MSVC\")" build\mg\CMakeFiles\CMakeCXXCompiler.cmake >nul
+          if errorlevel 1 (
+            echo ::error::The Windows release must be built with MSVC.
+            exit /b 1
+          )
+          cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare mp7-setup-gui
+
+      - name: Configure & build (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DMP7_RECOMP_VERSION=${{ steps.ver.outputs.version }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare
 
       - name: Package & audit clean RecompLauncher release archive
         run: python tools/package_release.py --version "${{ steps.ver.outputs.version }}" --zig build/zig/unpacked
+
+      - name: Check the packaged Windows programs start
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'release-check'
+          $zips = @(Get-ChildItem dist/MP7Recomp-v*.zip)
+          if ($zips.Count -ne 1) { throw "Expected one release zip, found $($zips.Count)" }
+          Expand-Archive $zips[0].FullName $dir
+          # Only Windows' own folders on PATH, so DLLs from the runner's tools can't hide a missing one.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($exe in 'MP7RecompPrepare.exe', 'MP7RecompRunner.exe') {
+            $p = Start-Process (Join-Path $dir $exe) '--help' -Wait -PassThru -NoNewWindow
+            if ($p.ExitCode -ne 0) { throw ('{0} did not start (exit code 0x{1:X8})' -f $exe, $p.ExitCode) }
+            Write-Host "$exe starts"
+          }
+          $p = Start-Process (Join-Path $dir 'MP7RecompPortable.exe') '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw ('MP7RecompPortable.exe did not start (exit code 0x{0:X8})' -f $p.ExitCode) }
+          Write-Host "MP7RecompPortable.exe starts"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

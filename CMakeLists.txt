@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 project(MP7Recomp LANGUAGES C CXX)
 
+# Version reported to Recomp Achievements; the release workflow passes the tag.
+set(MP7_RECOMP_VERSION "dev" CACHE STRING "")
+
 # Keep all binaries (MP7Recomp, MP7RecompRunner, MP7RecompPrepare,
 # moderngekko-port, dolrecomp) and Sys/ together in the top of the build dir.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -82,6 +85,7 @@ target_include_directories(mp7-runner PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/GXRuntime/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Externals/imgui/imgui/backends")
 target_compile_definitions(mp7-runner PRIVATE
+  MP7_RECOMP_VERSION="${MP7_RECOMP_VERSION}"
   MODERNGEKKO_RUNNER_NAME="${MODERNGEKKO_RUNNER_OUTPUT_NAME}"
   MODERNGEKKO_USER_DIRECTORY_NAME="${MODERNGEKKO_USER_DIRECTORY_NAME}"
   MODERNGEKKO_DEFAULT_WINDOW_TITLE="${MODERNGEKKO_DEFAULT_WINDOW_TITLE}"
@@ -163,4 +167,21 @@ if(WIN32)
 endif()
 if(UNIX AND NOT APPLE)
   set_target_properties(mp7-prepare PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
+endif()
+
+# Point-and-click portable setup for the Windows release zip: picks the disc
+# image and install folder, runs MP7RecompPrepare, writes Play.bat. Installs
+# nothing outside the chosen folder.
+if(WIN32)
+  add_executable(mp7-setup-gui WIN32 tools/mp7_setup_gui.cpp)
+  set_target_properties(mp7-setup-gui PROPERTIES
+    OUTPUT_NAME "MP7RecompPortable"
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF)
+  target_compile_definitions(mp7-setup-gui PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  target_link_libraries(mp7-setup-gui PRIVATE comctl32 ole32 shell32 uuid)
+  if(MINGW)
+    target_link_options(mp7-setup-gui PRIVATE -municode)
+  endif()
 endif()
