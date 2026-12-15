@@ -29,12 +29,18 @@ jobs:
           - name: Windows-x64
             os: windows-latest
             cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded'
+            zig: zig-windows-x86_64-0.14.0.zip
+            zig_sha256: f53e5f9011ba20bbc3e0e6d0a9441b31eb227a97bac0e7d24172f1b8b27b4371
           - name: Linux-x64
             os: ubuntu-24.04
             cmake_args: '-DCMAKE_BUILD_TYPE=Release'
+            zig: zig-linux-x86_64-0.14.0.tar.xz
+            zig_sha256: 473ec26806133cf4d1918caf1a410f8403a13d979726a9045b421b685031a982
           - name: macOS-arm64
             os: macos-15
             cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-fexperimental-library'
+            zig: zig-macos-aarch64-0.14.0.tar.xz
+            zig_sha256: b71e4b7c4b4be9953657877f7f9e6f7ee89114c716da7c070f4a238220e95d7e
 
     steps:
       - name: Checkout repository with submodules
@@ -48,6 +54,7 @@ jobs:
         run: |
           git -C lib/ModernGekko apply ../../patches/moderngekko-perf.patch
           git -C lib/ModernGekko/vendor/dolphin apply ../../../../patches/dolphin-perf.patch
+          git -C lib/ModernGekko/vendor/dolphin/DolRecomp apply ../../../../../patches/dolrecomp-rel.patch
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -107,8 +114,23 @@ jobs:
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
 
+      # The compiler for players' setup. The hashes are from ziglang.org/download/index.json.
+      - name: Download & verify Zig 0.14.0
+        shell: bash
+        run: |
+          mkdir -p build/zig
+          cd build/zig
+          curl -fsSL --retry 3 -o "${{ matrix.zig }}" "https://ziglang.org/download/0.14.0/${{ matrix.zig }}"
+          python -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "${{ matrix.zig }}" "${{ matrix.zig_sha256 }}" || { echo "Zig's SHA-256 doesn't match"; exit 1; }
+          case "${{ matrix.zig }}" in
+            *.zip) unzip -q "${{ matrix.zig }}" ;;
+            *) tar -xf "${{ matrix.zig }}" ;;
+          esac
+          rm "${{ matrix.zig }}"
+          mv zig-* unpacked
+
       - name: Package & audit clean RecompLauncher release archive
-        run: python tools/package_release.py --version "${{ steps.ver.outputs.version }}"
+        run: python tools/package_release.py --version "${{ steps.ver.outputs.version }}" --zig build/zig/unpacked
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

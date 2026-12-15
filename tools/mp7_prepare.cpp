@@ -4,17 +4,25 @@
 
 #include "moderngekko/game.hpp"
 
+#include "mp7_generator_hash.h"  // written by tools/generator_hash.cmake
+#include "mp7_overlays.hpp"
+
 #include "DiscIO/DiscExtractor.h"
 #include "DiscIO/Filesystem.h"
 #include "DiscIO/Volume.h"
 
 #include <SDL3/SDL.h>
 
+#include <mbedtls/md.h>
+
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -24,6 +32,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -50,18 +59,72 @@ namespace
 constexpr std::string_view kRequiredDiscId = "GP7E01";
 constexpr std::uint32_t kDefaultIdlePc = 0x800A5248u;
 
+// The part of the whole progress bar that the current stage fills, by how long the
+// stages take. Only the main thread changes it.
+double g_stage_start = 0.0;
+double g_stage_end = 0.15;
+double g_last_progress = 0.0;
+std::mutex g_progress_mutex;
+
+void SetProgressStage(double start, double end)
+{
+  g_stage_start = start;
+  g_stage_end = end;
+}
+
+// fraction is within the stage. The bar never goes back.
 void EmitProgress(double fraction, std::string_view message)
 {
-  const double clamped = std::clamp(fraction, 0.0, 1.0);
-  std::cout << "progress " << std::fixed << std::setprecision(3) << clamped << ' ' << message
+  const std::lock_guard lock(g_progress_mutex);
+  const double total = g_stage_start + (g_stage_end - g_stage_start) * std::clamp(fraction, 0.0, 1.0);
+  g_last_progress = std::max(g_last_progress, total);
+  std::cout << "progress " << std::fixed << std::setprecision(3) << g_last_progress << ' ' << message
             << '\n'
             << std::flush;
+}
+
+// MP7_STRICT_SETUP=1: setup either leaves a fully native game or fails. setup.ok is
+// written only at the end, a failure has its own exit code, and Logs/setup.log says
+// why. Without it, setup behaves as before and the game falls back to the JIT.
+constexpr int kExitNoCompiler = 6;     // no usable compiler or recompiler next to setup
+constexpr int kExitCompileFailed = 7;  // recompiling, compiling or linking failed
+constexpr int kExitNoSpace = 8;        // the data folder is full or can't be written
+
+bool StrictSetup()
+{
+  static const bool strict = [] {
+    const char* value = std::getenv("MP7_STRICT_SETUP");
+    return value && std::string_view(value) == "1";
+  }();
+  return strict;
+}
+
+fs::path g_setup_log;  // set once the data folder is known, only in strict mode
+// Why the last native build couldn't start: true if the tools were missing.
+bool g_no_compiler = false;
+
+void SetupLog(std::string_view line)
+{
+  if (g_setup_log.empty())
+    return;
+  std::ofstream out(g_setup_log, std::ios::app);
+  const std::time_t now = std::time(nullptr);
+  std::tm parts{};
+#if defined(_WIN32)
+  localtime_s(&parts, &now);
+#else
+  localtime_r(&now, &parts);
+#endif
+  char stamp[32] = {};
+  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &parts);
+  out << stamp << ' ' << line << '\n';
 }
 
 void EmitWrongInput(std::string_view reason)
 {
   std::cout << "wrong-input game " << reason << '\n' << std::flush;
   std::cerr << reason << '\n';
+  SetupLog(std::string("wrong input: ") + std::string(reason));
 }
 
 std::uint32_t ReadBE32(const std::vector<std::uint8_t>& buf, std::size_t off)
@@ -311,6 +374,29 @@ bool IsValidExtractedMp7(const fs::path& game_dir)
     return false;
   const auto inspected = moderngekko::InspectGame(game_dir);
   return inspected && inspected.metadata->disc_id == kRequiredDiscId;
+}
+
+// Only USA Rev 1 is supported for now (owner decision, 2026-12-15): Rev 0 has no
+// recompiled boards, minigames and menus. The revision is byte 7 of boot.bin.
+constexpr int kSupportedRevision = 1;
+
+std::optional<int> GameRevision(const fs::path& game_dir)
+{
+  std::ifstream in(game_dir / "sys" / "boot.bin", std::ios::binary);
+  char header[8] = {};
+  if (!in.read(header, sizeof(header)))
+    return std::nullopt;
+  return static_cast<unsigned char>(header[7]);
+}
+
+// Prints the wrong-input line and returns false for any other revision.
+bool CheckRevision(std::optional<int> revision)
+{
+  if (revision == kSupportedRevision)
+    return true;
+  EmitWrongInput("Expected USA Mario Party 7 (GP7E01) Rev " + std::to_string(kSupportedRevision) +
+                 ", found " + (revision ? "Rev " + std::to_string(*revision) : std::string("an unknown revision")));
+  return false;
 }
 
 bool CopyExtractedFolder(const fs::path& src, const fs::path& staging, std::string* error)
@@ -773,7 +859,7 @@ bool RunLoggedCommand(const std::string& cmd_line, const fs::path& work_dir,
                       const fs::path& log_file, bool append_log)
 {
 #if defined(_WIN32)
-  std::wstring wcmd(cmd_line.begin(), cmd_line.end());
+  std::wstring wcmd = fs::path(cmd_line).wstring();  // paths can hold any letter
   std::wstring wlog = log_file.wstring();
   SECURITY_ATTRIBUTES sa{};
   sa.nLength = sizeof(sa);
@@ -811,40 +897,80 @@ bool RunLoggedCommand(const std::string& cmd_line, const fs::path& work_dir,
 #endif
 }
 
-// Portable native static-recompilation during setup using bundled dolrecomp,
-// recomp-sdk/, and an auto-cached Zig 0.14.0 C compiler (no external Clang,
-// CMake, Ninja, Python, or Visual Studio required). Never fails setup if
-// offline or compilation fails; the runner falls back seamlessly to JIT64.
-std::optional<fs::path> EnsurePortableZig(const fs::path& data_dir, const fs::path& log_file)
+std::string Sha256OfFile(const fs::path& path)
 {
+  std::ifstream in(path, std::ios::binary);
+  mbedtls_md_context_t context;
+  mbedtls_md_init(&context);
+  std::string text;
+  if (in && mbedtls_md_setup(&context, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0) == 0 &&
+      mbedtls_md_starts(&context) == 0)
+  {
+    std::vector<char> buffer(1 << 20);
+    while (in.read(buffer.data(), static_cast<std::streamsize>(buffer.size())), in.gcount() > 0)
+    {
+      mbedtls_md_update(&context, reinterpret_cast<const unsigned char*>(buffer.data()),
+                        static_cast<std::size_t>(in.gcount()));
+    }
+    unsigned char digest[32];
+    if (in.eof() && mbedtls_md_finish(&context, digest) == 0)
+    {
+      std::ostringstream out;
+      out << std::hex << std::setfill('0');
+      for (const unsigned char byte : digest)
+        out << std::setw(2) << static_cast<unsigned>(byte);
+      text = out.str();
+    }
+  }
+  mbedtls_md_free(&context);
+  return text;
+}
+
+// The C compiler for setup is Zig 0.14.0 (zig cc). Release archives bring it along
+// in zig/. Without it, setup uses an earlier download, one on PATH, or downloads it.
+// Setup never fails for lack of a compiler: the game then runs on the JIT.
+std::optional<fs::path> EnsurePortableZig(const fs::path& exe_dir, const fs::path& data_dir,
+                                          const fs::path& log_file)
+{
+  // The hashes are from https://ziglang.org/download/index.json.
   constexpr const char* kZigVersion = "0.14.0";
 #if defined(_WIN32)
 #if defined(_M_ARM64) || defined(__aarch64__)
   const std::string archive_name = std::string("zig-windows-aarch64-") + kZigVersion;
+  const std::string sha256 = "03e984383ebb8f85293557cfa9f48ee8698e7c400239570c9ff1aef3bffaf046";
 #else
   const std::string archive_name = std::string("zig-windows-x86_64-") + kZigVersion;
+  const std::string sha256 = "f53e5f9011ba20bbc3e0e6d0a9441b31eb227a97bac0e7d24172f1b8b27b4371";
 #endif
   const std::string ext = ".zip";
   const std::string zig_bin = "zig.exe";
 #elif defined(__APPLE__)
 #if defined(__aarch64__) || defined(__arm64__)
   const std::string archive_name = std::string("zig-macos-aarch64-") + kZigVersion;
+  const std::string sha256 = "b71e4b7c4b4be9953657877f7f9e6f7ee89114c716da7c070f4a238220e95d7e";
 #else
   const std::string archive_name = std::string("zig-macos-x86_64-") + kZigVersion;
+  const std::string sha256 = "685816166f21f0b8d6fc7aa6a36e91396dcd82ca6556dfbe3e329deffc01fec3";
 #endif
   const std::string ext = ".tar.xz";
   const std::string zig_bin = "zig";
 #else
 #if defined(__aarch64__) || defined(_M_ARM64)
   const std::string archive_name = std::string("zig-linux-aarch64-") + kZigVersion;
+  const std::string sha256 = "ab64e3ea277f6fc5f3d723dcd95d9ce1ab282c8ed0f431b4de880d30df891e4f";
 #else
   const std::string archive_name = std::string("zig-linux-x86_64-") + kZigVersion;
+  const std::string sha256 = "473ec26806133cf4d1918caf1a410f8403a13d979726a9045b421b685031a982";
 #endif
   const std::string ext = ".tar.xz";
   const std::string zig_bin = "zig";
 #endif
 
   std::error_code ec;
+  const fs::path bundled_zig = exe_dir / "zig" / zig_bin;
+  if (fs::is_regular_file(bundled_zig, ec))
+    return bundled_zig;
+
   const fs::path zig_cache_dir = data_dir / "Cache" / "zig";
   const fs::path cached_zig = zig_cache_dir / archive_name / zig_bin;
   if (fs::is_regular_file(cached_zig, ec))
@@ -856,10 +982,11 @@ std::optional<fs::path> EnsurePortableZig(const fs::path& data_dir, const fs::pa
   auto curl_exe = FindToolExecutable("curl");
   auto tar_exe = FindToolExecutable("tar");
 #if defined(_WIN32)
+  // Windows' own tar: one from Git can't unpack a .zip.
+  if (fs::is_regular_file("C:/Windows/System32/tar.exe", ec))
+    tar_exe = fs::path("C:/Windows/System32/tar.exe");
   if (!curl_exe && fs::is_regular_file("C:/Windows/System32/curl.exe", ec))
     curl_exe = fs::path("C:/Windows/System32/curl.exe");
-  if (!tar_exe && fs::is_regular_file("C:/Windows/System32/tar.exe", ec))
-    tar_exe = fs::path("C:/Windows/System32/tar.exe");
 #endif
   if (!curl_exe || !tar_exe)
   {
@@ -876,7 +1003,7 @@ std::optional<fs::path> EnsurePortableZig(const fs::path& data_dir, const fs::pa
   const std::string url =
       std::string("https://ziglang.org/download/") + kZigVersion + "/" + archive_name + ext;
 
-  EmitProgress(0.76, "Downloading portable C compiler (Zig 0.14.0)...");
+  EmitProgress(0.0, "Downloading portable C compiler (Zig 0.14.0)...");
   const std::string dl_cmd = "\"" + curl_exe->string() +
                              "\" -fsSL --retry 2 --connect-timeout 15 -o \"" +
                              part_file.string() + "\" \"" + url + "\"";
@@ -884,6 +1011,14 @@ std::optional<fs::path> EnsurePortableZig(const fs::path& data_dir, const fs::pa
       !fs::is_regular_file(part_file, ec))
   {
     AppendLogLine(log_file, "portable-zig: failed to download " + url);
+    fs::remove(part_file, ec);
+    return std::nullopt;
+  }
+
+  if (const std::string actual = Sha256OfFile(part_file); actual != sha256)
+  {
+    AppendLogLine(log_file, "portable-zig: the download is damaged or not the official file: its "
+                            "SHA-256 is " + actual + ", expected " + sha256);
     fs::remove(part_file, ec);
     return std::nullopt;
   }
@@ -896,7 +1031,7 @@ std::optional<fs::path> EnsurePortableZig(const fs::path& data_dir, const fs::pa
     return std::nullopt;
   }
 
-  EmitProgress(0.79, "Extracting portable C compiler...");
+  EmitProgress(0.0, "Extracting portable C compiler...");
   const std::string extract_cmd = "\"" + tar_exe->string() + "\" -xf \"" +
                                   archive_file.string() + "\" -C \"" +
                                   zig_cache_dir.string() + "\"";
@@ -905,6 +1040,7 @@ std::optional<fs::path> EnsurePortableZig(const fs::path& data_dir, const fs::pa
   if (!extracted || !fs::is_regular_file(cached_zig, ec))
   {
     AppendLogLine(log_file, "portable-zig: extraction failed.");
+    fs::remove_all(zig_cache_dir / archive_name, ec);
     return std::nullopt;
   }
 
@@ -954,102 +1090,162 @@ std::size_t ComputeSafeWorkerCount()
   return workers;
 }
 
-void TryBuildStaticModule(const fs::path& exe_dir, const fs::path& data_dir,
-                          const fs::path& game_dir, bool skip_recomp)
+// Files next to this program that the build needs.
+struct Toolkit
 {
-  if (skip_recomp)
-    return;
-
-  constexpr std::string_view kModuleBuildStamp = "mp7-zig-0.14.0-O2-native-v1";
-  std::error_code ec;
-  const std::string mod_name = ModuleLibraryName();
-  const fs::path dest_dir = data_dir / "StaticRecompModules";
-  const fs::path dest_mod = dest_dir / mod_name;
-  const fs::path stamp_file = dest_dir / "gGP7E01_recomp.version";
-  if (fs::is_regular_file(dest_mod, ec))
+  explicit Toolkit(const fs::path& exe_dir)
   {
-    std::ifstream sin(stamp_file);
-    std::string stamp;
-    if (sin && std::getline(sin, stamp))
-    {
-      if (!stamp.empty() && stamp.back() == '\r')
-        stamp.pop_back();
-      if (stamp == kModuleBuildStamp)
-        return;
-    }
+#if defined(_WIN32)
+    dolrecomp = exe_dir / "dolrecomp.exe";
+#else
+    dolrecomp = exe_dir / "dolrecomp";
+#endif
+    const fs::path sdk_dir = exe_dir / "recomp-sdk";
+    template_dir = sdk_dir / "module-template";
+    gx_dir = sdk_dir / "GXRuntime";
+    abi_dir = sdk_dir / "StaticRecomp";
+    patch_table = sdk_dir / "overlay_patches.txt";
+    hook_list = sdk_dir / "hle_functions.txt";
   }
 
+  bool Complete() const
+  {
+    std::error_code ec;
+    return fs::is_regular_file(dolrecomp, ec) && fs::is_directory(template_dir, ec) &&
+           fs::is_directory(gx_dir, ec) && fs::is_directory(abi_dir, ec);
+  }
+
+  // DolRecomp's argument for the functions that the runner can replace.
+  std::string HookArgument() const
+  {
+    std::error_code ec;
+    return fs::is_regular_file(hook_list, ec) ? " --hook-list \"" + hook_list.string() + "\"" : "";
+  }
+
+  fs::path dolrecomp, template_dir, gx_dir, abi_dir, patch_table, hook_list;
+};
+
+struct BuildOptions
+{
+  bool skip_recomp;
+  bool skip_overlays;
+  std::size_t jobs;  // 0: choose by the number of cores and the free memory
+};
+
+constexpr unsigned kChunkInstructions = 1024;
+
+fs::path BuildingDir(const fs::path& data_dir)
+{
+  return data_dir / "Cache" / "recomp.building";
+}
+
+// Written when the game can be played. The launcher runs setup again without it.
+fs::path SetupStamp(const fs::path& data_dir)
+{
+  return data_dir / "setup.ok";
+}
+
+bool RemoveFolder(const fs::path& folder)
+{
+  std::error_code ec;
+  for (int attempt = 0; attempt < 10; ++attempt)
+  {
+    // Programs of a cancelled run can hold files open for a moment.
+    if (attempt > 0)
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    fs::remove_all(folder, ec);
+    if (!fs::exists(folder, ec))
+      return true;
+  }
+  return false;
+}
+
+// Ends the compilers too when a cancelled setup only ends this program.
+void KillChildrenWithThisProcess()
+{
 #if defined(_WIN32)
-  const fs::path dolrecomp_exe = exe_dir / "dolrecomp.exe";
-#else
-  const fs::path dolrecomp_exe = exe_dir / "dolrecomp";
+  // Never closed: Windows closes it together with this process.
+  const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (!job)
+    return;
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+    AssignProcessToJobObject(job, GetCurrentProcess());
 #endif
-  const fs::path sdk_dir = exe_dir / "recomp-sdk";
-  const fs::path tpl_dir = sdk_dir / "module-template";
-  const fs::path gx_dir = sdk_dir / "GXRuntime";
-  const fs::path abi_dir = sdk_dir / "StaticRecomp";
-  if (!fs::is_regular_file(dolrecomp_exe, ec) || !fs::is_directory(tpl_dir, ec) ||
-      !fs::is_directory(gx_dir, ec) || !fs::is_directory(abi_dir, ec))
-    return;
+}
 
-  const fs::path recomp_tmp = data_dir / "Cache" / "recomp";
-  const fs::path gen_root = recomp_tmp / "gen";
-  const fs::path gen_dir = gen_root / "generated";
-  const fs::path build_dir = recomp_tmp / "build";
-  const fs::path obj_dir = build_dir / "obj";
-  const fs::path log_file = data_dir / "Logs" / "static_recomp_build.log";
-  fs::remove_all(recomp_tmp, ec);
-  fs::create_directories(gen_root, ec);
-  fs::create_directories(obj_dir, ec);
-  fs::create_directories(dest_dir, ec);
-  fs::create_directories(log_file.parent_path(), ec);
+std::string ReadStamp(const fs::path& file)
+{
+  std::ifstream in(file);
+  std::string stamp;
+  std::getline(in, stamp);
+  if (!stamp.empty() && stamp.back() == '\r')
+    stamp.pop_back();
+  return stamp;
+}
 
-  const std::size_t num_workers = ComputeSafeWorkerCount();
-
-  EmitProgress(0.72, "Lifting Mario Party 7 DOL to C (DolRecomp)...");
-  const std::string lift_cmd = "\"" + dolrecomp_exe.string() +
-                               "\" --backend=c --cpu gekko --gamecube -j" +
-                               std::to_string(num_workers) + " \"" +
-                               (game_dir / "sys" / "main.dol").string() + "\" \"" +
-                               gen_root.string() + "\"";
-  if (!RunLoggedCommand(lift_cmd, exe_dir, log_file, false))
-    return;
-
-  const fs::path gen_dol = gen_dir / "main.dol";
-  fs::copy_file(game_dir / "sys" / "main.dol", gen_dol, fs::copy_options::overwrite_existing, ec);
+// Puts a finished library in place in one step, so that a half-written one can never
+// be loaded. The stamp is written last.
+bool InstallLibrary(const fs::path& built, const fs::path& dest, const fs::path& stamp_file,
+                    const std::string& stamp, const fs::path& log_file)
+{
+  std::error_code ec;
+  fs::create_directories(dest.parent_path(), ec);
+  fs::remove(stamp_file, ec);
+  fs::rename(built, dest, ec);
   if (ec)
   {
-    AppendLogLine(log_file, "failed to copy main.dol: " + ec.message());
-    return;
+    AppendLogLine(log_file, "can't replace " + dest.string() + ": " + ec.message());
+    return false;
   }
+  std::ofstream out(stamp_file, std::ios::trunc);
+  out << stamp << '\n';
+  out.close();
+  return static_cast<bool>(out);
+}
 
-  std::string table_err;
-  if (!GenerateModuleTables(gen_dir / "generated.h", gen_dir / "generated_smc.txt", gen_dol,
-                            build_dir / "module_tables.inc", &table_err))
-  {
-    AppendLogLine(log_file, "GenerateModuleTables failed: " + table_err);
-    return;
-  }
+// For developers who try other compiler options: added to the flags and to the stamps,
+// so that another value rebuilds both libraries.
+std::string ExtraCompilerFlags()
+{
+  const char* extra = std::getenv("MP7_EXTRA_CFLAGS");
+  return extra ? extra : "";
+}
 
-  const auto zig_exe = EnsurePortableZig(data_dir, log_file);
-  if (!zig_exe)
-    return;
+std::string CompilerFlags(const std::vector<fs::path>& include_dirs)
+{
+  // -g0: zig cc emits debug info by default, which quadrupled object size and
+  // added ~15% to compile time without changing the generated game code.
+  // GVN's memory-dependence search took about two thirds of the compile time on the
+  // huge switch functions DolRecomp emits. Without it the compile needs 44% less CPU;
+  // both overlay tests pass and the game runs as fast (measured 2026-12-15).
+  std::string flags = "-std=c11 -O2 -g0 -ffp-contract=off -fno-fast-math -fvisibility=hidden"
+                      " -mllvm -enable-gvn-memdep=false";
+#if defined(__x86_64__) || defined(_M_X64)
+  flags += " -march=native";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  flags += " -mcpu=native";
+#endif
+#if !defined(_WIN32)
+  flags += " -fPIC";
+#endif
+#if defined(_WIN32)
+  flags += " -DMODULE_GAME_ID=\\\"GP7E01\\\" -DDOLRECOMP_CPU_HEADER=\\\"core/cpu.h\\\"";
+#else
+  flags += " '-DMODULE_GAME_ID=\"GP7E01\"' '-DDOLRECOMP_CPU_HEADER=\"core/cpu.h\"'";
+#endif
+  for (const fs::path& dir : include_dirs)
+    flags += " -I\"" + dir.generic_string() + "\"";
+  if (const std::string extra = ExtraCompilerFlags(); !extra.empty())
+    flags += " " + extra;
+  return flags;
+}
 
-  const fs::path zig_local_cache = data_dir / "Cache" / "zig-cache";
-  fs::create_directories(zig_local_cache, ec);
-  SetEnvVar("ZIG_GLOBAL_CACHE_DIR", zig_local_cache.string());
-  SetEnvVar("ZIG_LOCAL_CACHE_DIR", zig_local_cache.string());
-
-  bool have_v3 = false;
-  if (std::ifstream hdr_in(gen_dir / "generated.h"); hdr_in)
-  {
-    const std::string hdr((std::istreambuf_iterator<char>(hdr_in)),
-                          std::istreambuf_iterator<char>());
-    have_v3 = hdr.find("dolrecomp_call__x86_64_v3") != std::string::npos;
-  }
-
+// The part of GXRuntime that every library of recompiled code contains.
+std::vector<fs::path> RuntimeSources(const fs::path& gx_dir)
+{
   std::vector<fs::path> sources;
-  sources.push_back(tpl_dir / "module_export.c");
   for (const char* gx_src : {
            "cpu.c",
            "cpu_exception.c",
@@ -1061,168 +1257,523 @@ void TryBuildStaticModule(const fs::path& exe_dir, const fs::path& data_dir,
   {
     sources.push_back(gx_dir / "src" / "core" / gx_src);
   }
-  std::vector<fs::path> chunk_sources;
+  return sources;
+}
+
+struct LibraryBuild
+{
+  fs::path zig;
+  std::string flags;
+  std::vector<fs::path> sources;
+  std::string link_options;
+  std::string label;  // "Compiling Mario Party 7 natively"
+  fs::path build_dir;
+  fs::path output;
+  fs::path log_file;
+  std::size_t workers;
+};
+
+// Compiles all sources in parallel and links them. Fills the progress stage from
+// compile_start to 0.97.
+bool BuildLibrary(LibraryBuild build, double compile_start)
+{
+  std::error_code ec;
+  const fs::path obj_dir = build.build_dir / "obj";
+  fs::create_directories(obj_dir, ec);
+
+  // The biggest files first, so that no worker is left alone with one at the end.
+  std::vector<std::pair<std::uintmax_t, fs::path>> jobs;
+  std::uintmax_t total_size = 0;
+  for (const fs::path& source : build.sources)
+  {
+    const std::uintmax_t size = fs::file_size(source, ec);
+    jobs.emplace_back(ec ? 0 : size, source);
+    total_size += jobs.back().first;
+  }
+  std::sort(jobs.begin(), jobs.end(), [](const auto& a, const auto& b) {
+    return a.first != b.first ? a.first > b.first : a.second < b.second;
+  });
+
+  // Relative names keep the player's folder out of the response file, whose encoding
+  // the linker doesn't know.
+  const auto object = [](std::size_t index) {
+    std::ostringstream name;
+    name << "obj/obj_" << std::setw(4) << std::setfill('0') << index << ".o";
+    return name.str();
+  };
+
+  const std::size_t total = jobs.size();
+  const std::string zig = "\"" + build.zig.string() + "\"";
+  EmitProgress(compile_start, build.label + " (0/" + std::to_string(total) + ")...");
+
+  std::mutex retry_mutex;
+  std::mutex done_mutex;
+  std::size_t done = 0;
+  std::uintmax_t done_size = 0;
+  const bool compiled = mp7::ParallelFor(total, build.workers, [&](std::size_t index) {
+    const fs::path& source = jobs[index].second;
+    const fs::path job_log = obj_dir / ("job_" + std::to_string(index) + ".log");
+    const std::string cmd = zig + " cc " + build.flags + " -c \"" + source.generic_string() +
+                            "\" -o \"" + object(index) + "\"";
+    if (!RunLoggedCommand(cmd, build.build_dir, job_log, false))
+    {
+      // Retry once, one at a time, so transient memory spikes on 12 GB APUs recover.
+      const std::lock_guard lock(retry_mutex);
+      if (!RunLoggedCommand(cmd, build.build_dir, job_log, false))
+      {
+        AppendLogLine(build.log_file, "compile failed: " + source.string());
+        if (std::ifstream jin(job_log); jin)
+        {
+          std::string line;
+          while (std::getline(jin, line))
+            AppendLogLine(build.log_file, "  " + line);
+        }
+        return false;
+      }
+    }
+    std::error_code job_ec;
+    fs::remove(job_log, job_ec);
+
+    const std::lock_guard lock(done_mutex);
+    done_size += jobs[index].first;
+    if (++done % 20 == 0 || done == total)
+    {
+      const double part = static_cast<double>(done_size) / static_cast<double>(std::max<std::uintmax_t>(1, total_size));
+      EmitProgress(compile_start + (0.94 - compile_start) * part,
+                   build.label + " (" + std::to_string(done) + "/" + std::to_string(total) + ")...");
+    }
+    return true;
+  });
+  if (!compiled)
+    return false;
+
+  {
+    std::ofstream rsp(build.build_dir / "objects.rsp", std::ios::trunc);
+    for (std::size_t i = 0; i < total; ++i)
+      rsp << '"' << object(i) << "\"\n";
+    rsp.close();
+    if (!rsp)
+    {
+      AppendLogLine(build.log_file, "cannot write objects.rsp");
+      return false;
+    }
+  }
+
+  EmitProgress(0.95, "Linking " + build.output.filename().string() + "...");
+  const std::string link_cmd = zig + " cc -shared -O2 @objects.rsp -o \"" +
+                               build.output.filename().string() + "\"" + build.link_options;
+  if (!RunLoggedCommand(link_cmd, build.build_dir, build.log_file, true) ||
+      !fs::is_regular_file(build.build_dir / build.output.filename(), ec))
+  {
+    AppendLogLine(build.log_file, "linking failed");
+    return false;
+  }
+  EmitProgress(0.97, "Linked " + build.output.filename().string());
+  return true;
+}
+
+// Compiler caches: one for Zig's own runtime, which stays, and one for this build.
+void SetZigCaches(const fs::path& data_dir)
+{
+  std::error_code ec;
+  const fs::path runtime_cache = data_dir / "Cache" / "zig-cache";
+  const fs::path build_cache = BuildingDir(data_dir) / "zig-cache";
+  fs::create_directories(runtime_cache, ec);
+  fs::create_directories(build_cache, ec);
+  SetEnvVar("ZIG_GLOBAL_CACHE_DIR", runtime_cache.string());
+  SetEnvVar("ZIG_LOCAL_CACHE_DIR", build_cache.string());
+}
+
+// What both libraries depend on, apart from the game.
+std::string ToolStamp(const Toolkit& kit)
+{
+  std::error_code ec;
+  std::string stamp =
+      mp7::OverlayAbiTag() + " generator=" MP7_GENERATOR_HASH " hooks=" +
+      (fs::is_regular_file(kit.hook_list, ec) ? mp7::Sha1OfFile(kit.hook_list) : "none");
+  if (const std::string extra = ExtraCompilerFlags(); !extra.empty())
+    stamp += " extra-cflags=[" + extra + "]";
+  return stamp;
+}
+
+// Recompiles main.dol into the main module. Returns whether an up-to-date module is
+// in place. Without one the runner uses the JIT, so this is never an error.
+bool BuildMainModule(const fs::path& exe_dir, const fs::path& data_dir, const fs::path& game_dir,
+                     const std::string& stamp, std::size_t num_workers)
+{
+  std::error_code ec;
+  const std::string mod_name = ModuleLibraryName();
+  const fs::path dest_dir = data_dir / "StaticRecompModules";
+  const fs::path dest_mod = dest_dir / mod_name;
+  const fs::path stamp_file = dest_dir / "gGP7E01_recomp.version";
+  if (fs::is_regular_file(dest_mod, ec) && ReadStamp(stamp_file) == stamp)
+    return true;
+
+  const fs::path log_file = data_dir / "Logs" / "static_recomp_build.log";
+  std::ofstream(log_file, std::ios::trunc);
+  const Toolkit kit(exe_dir);
+  if (!kit.Complete())
+  {
+    AppendLogLine(log_file, "dolrecomp or recomp-sdk is missing next to this program");
+    g_no_compiler = true;
+    return false;
+  }
+
+  const fs::path recomp_tmp = BuildingDir(data_dir);
+  const fs::path gen_root = recomp_tmp / "gen";
+  const fs::path gen_dir = gen_root / "generated";
+  const fs::path build_dir = recomp_tmp / "build";
+  if (!RemoveFolder(recomp_tmp))
+  {
+    AppendLogLine(log_file, "can't empty " + recomp_tmp.string());
+    return false;
+  }
+  fs::create_directories(gen_root, ec);
+  fs::create_directories(build_dir, ec);
+
+  // DolRecomp's C backend emits each chunk as one function whose switch can enter
+  // at every instruction. LLVM's -O2 time grows much faster than linearly with
+  // function size, so the default 4096-instruction chunks dominate setup time.
+  // 1024-instruction chunks give identical game logic and cut the compile from
+  // ~411 s to ~150 s on a 16-thread Ryzen (with -g0 below). An explicit
+  // DOLRECOMP_C_CHUNK_INSTRUCTIONS in the environment still wins.
+  if (const char* chunk_env = std::getenv("DOLRECOMP_C_CHUNK_INSTRUCTIONS");
+      !chunk_env || !*chunk_env)
+  {
+    SetEnvVar("DOLRECOMP_C_CHUNK_INSTRUCTIONS", std::to_string(kChunkInstructions));
+  }
+
+  EmitProgress(0.0, "Lifting Mario Party 7 DOL to C (DolRecomp)...");
+  const std::string lift_cmd = "\"" + kit.dolrecomp.string() +
+                               "\" --backend=c --cpu gekko --gamecube -j" +
+                               std::to_string(num_workers) + kit.HookArgument() + " \"" +
+                               (game_dir / "sys" / "main.dol").string() + "\" \"" +
+                               gen_root.string() + "\"";
+  if (!RunLoggedCommand(lift_cmd, exe_dir, log_file, true))
+  {
+    AppendLogLine(log_file, "DolRecomp failed on main.dol");
+    return false;
+  }
+
+  const fs::path gen_dol = gen_dir / "main.dol";
+  fs::copy_file(game_dir / "sys" / "main.dol", gen_dol, fs::copy_options::overwrite_existing, ec);
+  if (ec)
+  {
+    AppendLogLine(log_file, "failed to copy main.dol: " + ec.message());
+    return false;
+  }
+
+  std::string table_err;
+  if (!GenerateModuleTables(gen_dir / "generated.h", gen_dir / "generated_smc.txt", gen_dol,
+                            build_dir / "module_tables.inc", &table_err))
+  {
+    AppendLogLine(log_file, "GenerateModuleTables failed: " + table_err);
+    return false;
+  }
+
+  const auto zig_exe = EnsurePortableZig(exe_dir, data_dir, log_file);
+  if (!zig_exe)
+  {
+    AppendLogLine(log_file, "no C compiler; the game will run on the JIT");
+    g_no_compiler = true;
+    return false;
+  }
+  SetZigCaches(data_dir);
+
+  bool have_v3 = false;
+  if (std::ifstream hdr_in(gen_dir / "generated.h"); hdr_in)
+  {
+    const std::string hdr((std::istreambuf_iterator<char>(hdr_in)),
+                          std::istreambuf_iterator<char>());
+    have_v3 = hdr.find("dolrecomp_call__x86_64_v3") != std::string::npos;
+  }
+
+  std::vector<fs::path> sources = RuntimeSources(kit.gx_dir);
+  sources.push_back(kit.template_dir / "module_export.c");
+  bool found_chunks = false;
   for (const auto& entry : fs::directory_iterator(gen_dir / "chunks", ec))
   {
     if (!ec && entry.is_regular_file(ec) && entry.path().extension() == ".c")
-      chunk_sources.push_back(entry.path());
+    {
+      sources.push_back(entry.path());
+      found_chunks = true;
+    }
   }
-  std::sort(chunk_sources.begin(), chunk_sources.end(),
-            [](const fs::path& a, const fs::path& b) {
-              std::error_code sa_ec, sb_ec;
-              const auto sa = fs::file_size(a, sa_ec);
-              const auto sb = fs::file_size(b, sb_ec);
-              if (sa != sb)
-                return sa > sb;
-              return a < b;
-            });
-  sources.insert(sources.end(), chunk_sources.begin(), chunk_sources.end());
-  if (chunk_sources.empty())
+  if (!found_chunks)
   {
     AppendLogLine(log_file, "no generated chunk C files found");
-    return;
+    return false;
   }
 
-  std::string common_flags = "-std=c11 -O2 -ffp-contract=off -fno-fast-math -fvisibility=hidden";
-#if defined(__x86_64__) || defined(_M_X64)
-  common_flags += " -march=native";
-#elif defined(__aarch64__) || defined(_M_ARM64)
-  common_flags += " -mcpu=native";
-#endif
-#if !defined(_WIN32)
-  common_flags += " -fPIC";
-#endif
-#if defined(_WIN32)
-  common_flags += " -DMODULE_GAME_ID=\\\"GP7E01\\\" -DDOLRECOMP_CPU_HEADER=\\\"core/cpu.h\\\"";
-#else
-  common_flags += " '-DMODULE_GAME_ID=\"GP7E01\"' '-DDOLRECOMP_CPU_HEADER=\"core/cpu.h\"'";
-#endif
+  std::string flags = CompilerFlags({gen_dir, kit.gx_dir / "include", kit.abi_dir, build_dir});
   if (have_v3)
-    common_flags += " -DDOLRECOMP_MODULE_HAVE_X86_64_V3=1";
-  common_flags += " -I\"" + gen_dir.generic_string() + "\"";
-  common_flags += " -I\"" + (gx_dir / "include").generic_string() + "\"";
-  common_flags += " -I\"" + abi_dir.generic_string() + "\"";
-  common_flags += " -I\"" + build_dir.generic_string() + "\"";
-
-  const std::size_t total = sources.size();
-  std::vector<fs::path> objects(total);
-  for (std::size_t i = 0; i < total; ++i)
-  {
-    std::ostringstream name;
-    name << "obj_" << std::setw(4) << std::setfill('0') << i << ".o";
-    objects[i] = obj_dir / name.str();
-  }
-
-  EmitProgress(0.80, "Compiling Mario Party 7 natively (0/" + std::to_string(total) + ")...");
-
-  std::atomic<std::size_t> next_index{0};
-  std::atomic<std::size_t> completed{0};
-  std::atomic<bool> failed{false};
-  std::mutex io_mutex;
-
-  auto worker = [&]() {
-    while (!failed.load(std::memory_order_relaxed))
-    {
-      const std::size_t idx = next_index.fetch_add(1, std::memory_order_relaxed);
-      if (idx >= total)
-        return;
-
-      const fs::path job_log = obj_dir / ("job_" + std::to_string(idx) + ".log");
-      const std::string cmd = "\"" + zig_exe->string() + "\" cc " + common_flags + " -c \"" +
-                              sources[idx].generic_string() + "\" -o \"" +
-                              objects[idx].generic_string() + "\"";
-      if (!RunLoggedCommand(cmd, build_dir, job_log, false))
-      {
-        // Retry once serially under io_mutex so transient memory spikes on 12 GB APUs recover.
-        std::lock_guard lock(io_mutex);
-        if (!RunLoggedCommand(cmd, build_dir, job_log, false))
-        {
-          failed.store(true, std::memory_order_relaxed);
-          AppendLogLine(log_file, "compile failed: " + sources[idx].string());
-          if (std::ifstream jin(job_log); jin)
-          {
-            std::string line;
-            while (std::getline(jin, line))
-              AppendLogLine(log_file, "  " + line);
-          }
-          return;
-        }
-      }
-      std::error_code job_ec;
-      fs::remove(job_log, job_ec);
-
-      const std::size_t done = completed.fetch_add(1, std::memory_order_relaxed) + 1;
-      if (done % 10 == 0 || done == total)
-      {
-        const double frac = 0.80 + 0.15 * (static_cast<double>(done) / static_cast<double>(total));
-        std::lock_guard lock(io_mutex);
-        EmitProgress(frac, "Compiling Mario Party 7 natively (" + std::to_string(done) + "/" +
-                               std::to_string(total) + ")...");
-      }
-    }
-  };
-
-  std::vector<std::thread> threads;
-  threads.reserve(num_workers);
-  for (std::size_t t = 0; t < num_workers; ++t)
-    threads.emplace_back(worker);
-  for (std::thread& t : threads)
-    t.join();
-
-  if (failed.load())
-    return;
-
-  const fs::path rsp_file = build_dir / "objects.rsp";
-  {
-    std::ofstream rsp(rsp_file, std::ios::trunc);
-    if (!rsp)
-    {
-      AppendLogLine(log_file, "cannot write objects.rsp");
-      return;
-    }
-    for (const fs::path& obj : objects)
-      rsp << '"' << obj.generic_string() << "\"\n";
-  }
-
-  EmitProgress(0.96, "Linking Mario Party 7 native module...");
-  const fs::path built_mod = build_dir / mod_name;
-  std::string link_cmd = "\"" + zig_exe->string() + "\" cc -shared -O2 @\"" +
-                         rsp_file.generic_string() + "\" -o \"" +
-                         built_mod.generic_string() + "\"";
+    flags += " -DDOLRECOMP_MODULE_HAVE_X86_64_V3=1";
+  std::string link_options;
 #if defined(__linux__)
-  link_cmd += " -Wl,--version-script=\"" + (tpl_dir / "module.exports").generic_string() + "\" -lm";
+  link_options = " -Wl,--version-script=\"" + (kit.template_dir / "module.exports").generic_string() +
+                 "\" -lm";
 #elif defined(__APPLE__)
-  link_cmd += " -lm";
+  link_options = " -lm";
 #endif
-  if (!RunLoggedCommand(link_cmd, build_dir, log_file, true))
-    return;
+  if (!BuildLibrary({*zig_exe, flags, sources, link_options, "Compiling Mario Party 7 natively",
+                     build_dir, mod_name, log_file, num_workers},
+                    0.05))
+    return false;
+  if (!InstallLibrary(build_dir / mod_name, dest_mod, stamp_file, stamp, log_file))
+    return false;
+  EmitProgress(1.0, "Native static-recomp module ready");
+  return true;
+}
 
-  if (fs::is_regular_file(built_mod, ec))
+mp7::RecompileFn OverlayRecompiler(const Toolkit& kit, const fs::path& log_dir,
+                                   const fs::path& log_file)
+{
+  SetEnvVar("DOLRECOMP_C_CHUNK_INSTRUCTIONS", std::to_string(kChunkInstructions));
+  return [=](const fs::path& rel, const fs::path& output, std::uint32_t base) {
+    std::ostringstream cmd;
+    cmd << '"' << kit.dolrecomp.string() << "\" \"" << rel.string() << "\" \"" << output.string()
+        << "\" --gamecube --rel-relocatable --rel-base=0x" << std::uppercase << std::hex
+        << std::setw(8) << std::setfill('0') << base << kit.HookArgument();
+    const fs::path rel_log = log_dir / (output.filename().string() + ".log");
+    if (RunLoggedCommand(cmd.str(), log_dir, rel_log, false))
+      return true;
+    std::ifstream in(rel_log);
+    AppendLogLine(log_file, std::string(std::istreambuf_iterator<char>(in), {}));
+    return false;
+  };
+}
+
+// Recompiles the overlays into the second library. Returns whether an up-to-date one is
+// in place; without it the runner uses the JIT for the overlays. why_not says what is
+// missing, or is empty when the overlays are to be built.
+bool BuildOverlays(const fs::path& exe_dir, const fs::path& data_dir, const fs::path& game_dir,
+                   const std::string& tool_stamp, std::string why_not, std::size_t num_workers)
+{
+  std::error_code ec;
+  const fs::path dest_dir = data_dir / "StaticRecompModules";
+  const std::string name = "gGP7E01_overlays" + fs::path(ModuleLibraryName()).extension().string();
+  const fs::path dest = dest_dir / name;
+  const fs::path stamp_file = dest_dir / "gGP7E01_overlays.version";
+  const fs::path log_file = data_dir / "Logs" / "overlay_build.log";
+  const fs::path work_dir = BuildingDir(data_dir) / "overlays";
+  const Toolkit kit(exe_dir);
+
+  try
   {
-    fs::copy_file(built_mod, dest_mod, fs::copy_options::overwrite_existing, ec);
-    if (!ec)
+    std::string stamp;
+    if (fs::is_regular_file(kit.patch_table, ec))
+      stamp = std::string("mp7-overlays-v2 zig-0.14.0-O2-native-nomemdep ") + tool_stamp +
+              " patches=" + mp7::Sha1OfFile(kit.patch_table) +
+              " game=" + mp7::Sha1OfGameCode(game_dir);
+    else if (why_not.empty())
     {
-      if (std::ofstream sout(stamp_file, std::ios::trunc); sout)
-        sout << kModuleBuildStamp << '\n';
-      fs::remove_all(recomp_tmp, ec);
-      EmitProgress(0.98, "Native static-recomp module ready");
+      why_not = "recomp-sdk/overlay_patches.txt is missing";
+      g_no_compiler = true;
     }
+    if (!stamp.empty() && fs::is_regular_file(dest, ec) && ReadStamp(stamp_file) == stamp)
+      return true;
+
+    // The runner must not find a library that doesn't fit the module or the game.
+    std::ofstream(log_file, std::ios::trunc);
+    fs::remove(stamp_file, ec);
+    fs::remove(dest, ec);
+    if (ec)
+      throw std::runtime_error("can't delete the old library: " + ec.message());
+    if (!why_not.empty())
+      throw std::runtime_error(why_not);
+    if (!RemoveFolder(BuildingDir(data_dir)))
+      throw std::runtime_error("can't empty " + BuildingDir(data_dir).string());
+    const fs::path log_dir = work_dir / "log";
+    fs::create_directories(log_dir);
+
+    EmitProgress(0.0, "Recompiling boards, minigames and menus...");
+    std::vector<fs::path> sources = mp7::GenerateOverlayCode(
+        game_dir, kit.patch_table, work_dir, num_workers,
+        OverlayRecompiler(kit, log_dir, log_file),
+        [](std::size_t done, std::size_t total) {
+          if (done % 20 == 0 || done == total)
+            EmitProgress(0.03 * static_cast<double>(done) / static_cast<double>(total),
+                         "Recompiling boards, minigames and menus (" + std::to_string(done) + "/" +
+                             std::to_string(total) + ")...");
+        });
+
+    const auto zig_exe = EnsurePortableZig(exe_dir, data_dir, log_file);
+    if (!zig_exe)
+    {
+      g_no_compiler = true;
+      throw std::runtime_error("no C compiler");
+    }
+    SetZigCaches(data_dir);
+    for (const fs::path& source : RuntimeSources(kit.gx_dir))
+      sources.push_back(source);
+    const fs::path build_dir = work_dir / "build";
+    fs::create_directories(build_dir);
+    std::string link_options;
+#if !defined(_WIN32)
+    link_options = " -lm";
+#endif
+    if (!BuildLibrary({*zig_exe, CompilerFlags({kit.gx_dir / "include", kit.abi_dir}), sources,
+                       link_options, "Compiling boards, minigames and menus", build_dir, name,
+                       log_file, num_workers},
+                      0.03))
+      throw std::runtime_error("the compiler failed");
+    if (const std::string problem = mp7::CheckOverlayLibrary(build_dir / name, game_dir);
+        !problem.empty())
+      throw std::runtime_error("the new library is unusable: " + problem);
+    if (!InstallLibrary(build_dir / name, dest, stamp_file, stamp, log_file))
+      throw std::runtime_error("can't install the new library");
+    EmitProgress(1.0, "Boards, minigames and menus ready");
+    return true;
+  }
+  catch (const std::exception& error)
+  {
+    const std::string text =
+        std::string(StrictSetup() ? "Couldn't recompile the overlays: "
+                                  : "The overlays will run on the JIT: ") +
+        error.what();
+    AppendLogLine(log_file, text);
+    std::cerr << text << '\n';
+    return false;
+  }
+}
+
+bool WriteSetupStamp(const fs::path& file, bool native_main, bool native_overlays)
+{
+  std::ofstream out(file, std::ios::trunc);
+  out << "main=" << (native_main ? "native" : "jit")
+      << " overlays=" << (native_overlays ? "native" : "jit") << '\n';
+  out.close();
+  return static_cast<bool>(out);
+}
+
+// The last part of every successful setup: settings, both libraries and the stamp.
+int FinishSetup(const fs::path& exe_dir, const fs::path& data_dir, const fs::path& game_dir,
+                const BuildOptions& options, std::string_view message)
+{
+  std::error_code ec;
+  const fs::path setup_stamp = SetupStamp(data_dir);
+  fs::remove(setup_stamp, ec);
+
+  WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
+  EnsureFourGameCubePorts(data_dir);
+  EnsureDefaultControllerConfig(data_dir);
+
+  bool native_main = false, native_overlays = false;
+  try
+  {
+    const std::size_t workers = options.jobs ? options.jobs : ComputeSafeWorkerCount();
+    const std::string tool_stamp = ToolStamp(Toolkit(exe_dir));
+    SetProgressStage(0.10, options.skip_overlays ? 0.99 : 0.25);
+    if (!options.skip_recomp)
+    {
+      native_main = BuildMainModule(exe_dir, data_dir, game_dir,
+                                    "mp7-zig-0.14.0-O2-native-v3-nomemdep " + tool_stamp + " dol=" +
+                                        mp7::Sha1OfFile(game_dir / "sys" / "main.dol"),
+                                    workers);
+    }
+    std::string why_not;
+    if (options.skip_overlays || options.skip_recomp)
+      why_not = "skipped with an option";
+    else if (!native_main)
+      why_not = "the main module wasn't built, see static_recomp_build.log";
+    // From here on the game can be played, also when the long part that follows is
+    // cancelled: the overlays then run on the JIT until setup runs again. Strict
+    // setup writes the stamp only once everything is native.
+    if (!StrictSetup())
+      WriteSetupStamp(setup_stamp, native_main, false);
+    SetProgressStage(0.25, 0.99);
+    native_overlays = BuildOverlays(exe_dir, data_dir, game_dir, tool_stamp, why_not, workers);
+  }
+  catch (const std::exception& error)
+  {
+    std::cerr << (StrictSetup() ? "Setup failed: " : "The game will run on the JIT: ")
+              << error.what() << '\n';
+    SetupLog(std::string("setup failed: ") + error.what());
+  }
+  RemoveFolder(BuildingDir(data_dir));
+
+  if (StrictSetup() && !(native_main && native_overlays))
+  {
+    // A full drive also makes the compiler fail, so check the space first.
+    const fs::space_info space = fs::space(data_dir, ec);
+    const bool full = !ec && space.available < (std::uintmax_t{1} << 30);
+    const int code = g_no_compiler ? kExitNoCompiler : full ? kExitNoSpace : kExitCompileFailed;
+    const std::string part = native_main ? "boards, minigames and menus" : "main program";
+    const std::string log = native_main ? "overlay_build.log" : "static_recomp_build.log";
+    std::string text;
+    if (code == kExitNoCompiler)
+      text = "The compiler or recompiler that comes with the game is missing or can't be "
+             "used, so the " + part + " couldn't be recompiled. Details: Logs/" + log;
+    else if (code == kExitNoSpace)
+      text = "There isn't enough free space in the game's data folder (1 GB or more is "
+             "needed). Details: Logs/" + log;
+    else
+      text = "Recompiling the " + part + " failed. Details: Logs/" + log;
+    std::cerr << text << '\n';
+    SetupLog(text);
+    return code;
+  }
+
+  if (!WriteSetupStamp(setup_stamp, native_main, native_overlays))
+  {
+    std::cerr << "Can't write to the game's data folder. Check that the drive isn't full.\n";
+    SetupLog("can't write setup.ok");
+    return StrictSetup() ? kExitNoSpace : 1;
+  }
+  SetupLog(std::string("setup finished: main=") + (native_main ? "native" : "jit") +
+           " overlays=" + (native_overlays ? "native" : "jit"));
+  SetProgressStage(0.0, 1.0);
+  EmitProgress(1.0, message);
+  return 0;
+}
+
+int WriteOverlayCode(const fs::path& exe_dir, const fs::path& game_dir, const fs::path& code_dir,
+                     std::size_t workers)
+{
+  std::error_code ec;
+  const fs::path output = fs::absolute(code_dir, ec);
+  try
+  {
+    if (fs::exists(output) && !fs::is_empty(output))
+      throw std::runtime_error("the folder isn't empty: " + output.string());
+    const fs::path log_dir = output / "log";
+    fs::create_directories(log_dir);
+    const Toolkit kit(exe_dir);
+    const auto sources =
+        mp7::GenerateOverlayCode(fs::absolute(game_dir), kit.patch_table, output, workers,
+                                 OverlayRecompiler(kit, log_dir, log_dir / "errors.log"), {});
+    std::cout << "wrote " << sources.size() << " C files\n";
+    return 0;
+  }
+  catch (const std::exception& error)
+  {
+    std::cerr << "error: " << error.what() << '\n';
+    return 1;
   }
 }
 
 void PrintUsage()
 {
-  std::cerr << "usage: MP7RecompPrepare --data <recompdata-dir> [--game=<disc-or-folder>] [--force] [--skip-recomp]\n";
+  std::cerr << "usage: MP7RecompPrepare --data <recompdata-dir> [--game=<disc-or-folder>] [--force] [--skip-recomp]\n"
+               "       [--skip-overlays]  don't recompile the overlays; they run on the JIT\n"
+               "       [--jobs <n>]       compile this many files at once\n"
+               "       MP7RecompPrepare --game=<extracted folder> --write-overlay-code <empty folder>\n"
+               "                          only write the overlays' C code, for tests\n"
+               "       MP7_STRICT_SETUP=1: no JIT fallback. setup.ok only when everything is\n"
+               "       native; exit 6 = no compiler, 7 = compile failed, 8 = no space; Logs/setup.log\n";
 }
 }  // namespace
 
-int main(int argc, char** argv)
+int RunSetup(int argc, char** argv)
 {
   const fs::path exe_dir = ExecutableDirectory(argv[0]);
   fs::path data_dir;
   fs::path source_path;
   bool force = false;
   bool skip_recomp = false;
+  bool skip_overlays = false;
+  std::size_t jobs = 0;
+  fs::path code_dir;
 
   if (const char* env_data = std::getenv("RECOMPLAUNCHER_DATA"); env_data && *env_data)
     data_dir = env_data;
@@ -1242,6 +1793,12 @@ int main(int argc, char** argv)
       force = true;
     else if (arg == "--skip-recomp")
       skip_recomp = true;
+    else if (arg == "--skip-overlays")
+      skip_overlays = true;
+    else if (arg == "--jobs" && i + 1 < argc)
+      jobs = static_cast<std::size_t>(std::clamp(std::atoi(argv[++i]), 1, 256));
+    else if (arg == "--write-overlay-code" && i + 1 < argc)
+      code_dir = argv[++i];
     else if (arg == "--help" || arg == "-h")
     {
       PrintUsage();
@@ -1254,6 +1811,9 @@ int main(int argc, char** argv)
       return 2;
     }
   }
+
+  if (!code_dir.empty())
+    return WriteOverlayCode(exe_dir, source_path, code_dir, jobs ? jobs : ComputeSafeWorkerCount());
 
   if (data_dir.empty())
   {
@@ -1272,23 +1832,46 @@ int main(int argc, char** argv)
     ec.clear();
   }
   EnsureDataDirectories(data_dir);
+  if (StrictSetup())
+  {
+    g_setup_log = data_dir / "Logs" / "setup.log";
+    if (!std::ofstream(g_setup_log, std::ios::trunc))
+    {
+      g_setup_log.clear();
+      std::cerr << "Can't write to the game's data folder " << data_dir.string()
+                << ". Check that the drive isn't full and that the folder can be written.\n";
+      return kExitNoSpace;
+    }
+    SetupLog("setup started (MP7_STRICT_SETUP=1), data folder " + data_dir.string());
+    if (skip_recomp || skip_overlays)
+    {
+      std::cerr << "--skip-recomp and --skip-overlays can't be used with MP7_STRICT_SETUP=1\n";
+      SetupLog("refused: --skip-recomp or --skip-overlays");
+      return 2;
+    }
+  }
 
   // Clean up any partial extraction left behind by a previously cancelled run.
   const fs::path game_dir = data_dir / "Game";
   const fs::path staging_dir = data_dir / "Game.extracting";
   fs::remove_all(staging_dir, ec);
   ec.clear();
+  // The same for a build. Older versions used Cache/recomp.
+  RemoveFolder(data_dir / "Cache" / "recomp");
+  RemoveFolder(BuildingDir(data_dir));
+  KillChildrenWithThisProcess();
+
+  const auto finish = [&](std::string_view message) {
+    return FinishSetup(exe_dir, data_dir, game_dir, {skip_recomp, skip_overlays, jobs}, message);
+  };
 
   // Re-runs after an update (keeps_copy=true) may omit --game. If the extracted
   // tree is already valid, refresh settings and finish immediately.
   if (!force && IsValidExtractedMp7(game_dir) && source_path.empty())
   {
-    WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
-    EnsureFourGameCubePorts(data_dir);
-    EnsureDefaultControllerConfig(data_dir);
-    TryBuildStaticModule(exe_dir, data_dir, game_dir, skip_recomp);
-    EmitProgress(1.0, "Already set up");
-    return 0;
+    if (!CheckRevision(GameRevision(game_dir)))
+      return 1;
+    return finish("Already set up");
   }
 
   if (source_path.empty())
@@ -1304,15 +1887,9 @@ int main(int argc, char** argv)
   }
 
   // If the player re-ran setup with the same copy and Game/ is already valid.
-  if (!force && IsValidExtractedMp7(game_dir))
-  {
-    WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
-    EnsureFourGameCubePorts(data_dir);
-    EnsureDefaultControllerConfig(data_dir);
-    TryBuildStaticModule(exe_dir, data_dir, game_dir, skip_recomp);
-    EmitProgress(1.0, "Already set up");
-    return 0;
-  }
+  if (!force && IsValidExtractedMp7(game_dir) &&
+      GameRevision(game_dir) == kSupportedRevision)
+    return finish("Already set up");
 
   EmitProgress(0.01, "Opening " + source_path.filename().string());
 
@@ -1323,6 +1900,8 @@ int main(int argc, char** argv)
       EmitWrongInput("Selected folder is not an extracted Mario Party 7 (USA / GP7E01) copy.");
       return 1;
     }
+    if (!CheckRevision(GameRevision(source_path)))
+      return 1;
     fs::create_directories(staging_dir, ec);
     std::string copy_err;
     if (!CopyExtractedFolder(source_path, staging_dir, &copy_err))
@@ -1348,6 +1927,9 @@ int main(int argc, char** argv)
                      (disc_id.empty() ? std::string("unknown") : disc_id) + ".");
       return 1;
     }
+    const std::optional<std::uint16_t> disc_revision = volume->GetRevision(partition);
+    if (!CheckRevision(disc_revision ? std::optional<int>(*disc_revision) : std::nullopt))
+      return 1;
     const DiscIO::FileSystem* filesystem = volume->GetFileSystem(partition);
     if (!filesystem || !filesystem->IsValid())
     {
@@ -1395,7 +1977,13 @@ int main(int argc, char** argv)
     EmitWrongInput("Extracted files failed Mario Party 7 (GP7E01) validation.");
     return 1;
   }
+  if (!CheckRevision(GameRevision(staging_dir)))
+  {
+    fs::remove_all(staging_dir, ec);
+    return 1;
+  }
 
+  fs::remove(SetupStamp(data_dir), ec);
   fs::remove_all(game_dir, ec);
   ec.clear();
   fs::rename(staging_dir, game_dir, ec);
@@ -1406,10 +1994,13 @@ int main(int argc, char** argv)
     return 1;
   }
 
-  WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
-  EnsureFourGameCubePorts(data_dir);
-  EnsureDefaultControllerConfig(data_dir);
-  TryBuildStaticModule(exe_dir, data_dir, game_dir, skip_recomp);
-  EmitProgress(1.0, "Setup complete");
-  return 0;
+  return finish("Setup complete");
+}
+
+int main(int argc, char** argv)
+{
+  const int code = RunSetup(argc, argv);
+  if (code != 0)
+    SetupLog("setup ended with exit code " + std::to_string(code));
+  return code;
 }
