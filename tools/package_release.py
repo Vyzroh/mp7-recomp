@@ -6,7 +6,8 @@ Produces:
     dist/MP7Recomp-v<version>-Linux-x64.tar.xz (on Linux)
 
 Every archive places `recomplauncher.json` at the top level alongside the
-portable binaries (`MP7Recomp`, `MP7RecompRunner`, `MP7RecompPrepare`, `Sys/`).
+portable binaries (`MP7Recomp`, `MP7RecompRunner`, `MP7RecompPrepare`, `Sys/`,
+and on Windows the `MP7RecompPortable` point-and-click setup).
 The C compiler that players' setup needs (Zig) is bundled in `zig/`, so that setup
 works offline. Strictly excludes any disc image, DOL/REL, extracted `Game/`, compiled
 game code (`gGP7E01_recomp.*`, `gGP7E01_overlays.*`), or `recompdata/`.
@@ -39,7 +40,7 @@ SCHEMA_URLS = (
 
 FORBIDDEN_EXTS = {
     ".iso", ".rvz", ".gcm", ".gcz", ".wia", ".wbfs", ".ciso", ".tgc",
-    ".dol", ".rel", ".bnr", ".thp", ".gci", ".sav", ".profraw", ".profdata",
+    ".dol", ".rel", ".rom", ".bnr", ".thp", ".gci", ".sav", ".profraw", ".profdata",
 }
 FORBIDDEN_NAMES = {
     "default-game.txt",
@@ -55,6 +56,11 @@ ZIG_LICENSES = (
     "lib/libc/glibc/LICENSES", "lib/libc/mingw/COPYING", "lib/libc/musl/COPYRIGHT",
     "lib/libc/wasi/LICENSE",
 )
+
+
+# DLLs a MinGW build needs but the archive does not ship: without them the
+# programs fail to start on players' PCs.
+MINGW_DLLS = (b"libstdc++-6.dll", b"libgcc_s_seh-1.dll", b"libwinpthread-1.dll")
 
 
 def validate_manifest(skip_remote_schema: bool = False) -> None:
@@ -117,6 +123,13 @@ def collect_zig_files(folder: Path) -> list[tuple[Path, str]]:
     files += [(item, "zig/" + item.relative_to(folder).as_posix())
               for item in sorted((folder / "lib").rglob("*")) if item.is_file()]
     return files
+def audit_windows_binaries(files: list[tuple[Path, str]]) -> None:
+    for src, arc in files:
+        if arc.lower().endswith(".exe"):
+            data = src.read_bytes()
+            found = [dll.decode() for dll in MINGW_DLLS if dll in data]
+            if found:
+                raise RuntimeError(f"{arc} was built with MinGW and needs {', '.join(found)}; build with MSVC")
 
 
 def collect_release_files() -> list[tuple[Path, str]]:
@@ -137,6 +150,13 @@ def collect_release_files() -> list[tuple[Path, str]]:
                 f"Missing built binary: {p}. Run `python setup.py` first."
             )
         files.append((p, name))
+
+    # Point-and-click portable setup (Windows only).
+    if exe:
+        gui = BUILD_DIR / "MP7RecompPortable.exe"
+        if not gui.is_file():
+            raise FileNotFoundError(f"Missing built binary: {gui}. Build the mp7-setup-gui target.")
+        files.append((gui, gui.name))
 
     # Bundle portable open-source static-recomp module SDK (zero game data) so
     # MP7RecompPrepare can compile gGP7E01_recomp and gGP7E01_overlays locally.
@@ -201,6 +221,7 @@ def main() -> int:
     if args.zig:
         files += collect_zig_files(args.zig)
     audit_archive_entries([arc for _, arc in files])
+    audit_windows_binaries(files)
 
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     ver = args.version.lstrip("v")

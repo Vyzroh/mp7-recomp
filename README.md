@@ -22,11 +22,118 @@ A static recompilation project that builds a native PC port of **Mario Party 7 (
 5. The 129 overlays (`.rel` files with the boards, minigames and menus) are recompiled the same way into a second library, `gGP7E01_overlays`. This works with USA Rev 1. Without this library they run on the slower just-in-time compiler (JIT).
 6. **ModernGekko** (RecompCore / Dolphin-derived runtime) loads `gGP7E01_recomp`, runs `main.dol` natively, and provides Vulkan/OpenGL/D3D11 graphics, Cubeb audio, SDL3 GameCube controllers, save states, and netplay.
 
+## Windows Quick Start (Portable Folder)
+
+This section walks a Windows 10/11 player from nothing to a working portable install in a folder of their choice, for example `D:\Games\Roms\PC\Mario Party 7\`. Pick **one** of the three options below. Option A and Option B need no development tools at all.
+
+### Folders at a Glance
+
+| Folder | What it is | Needed to play? | Safe to delete after setup? |
+| --- | --- | --- | --- |
+| Your disc image (e.g. `E:\Mario Party 7 (USA).iso`) | Your own legally dumped `.iso` / `.rvz`. Setup only **reads** it; it is never modified, moved, or deleted. | Only during setup | Yes, it's your file to keep or not |
+| Install folder (e.g. `D:\Games\Roms\PC\Mario Party 7\`) | The unzipped release, or the copied `dist\MP7Recomp\` build: `MP7Recomp.exe`, `MP7RecompRunner.exe`, `MP7RecompPrepare.exe`, `Sys\`, `recomplauncher.json`. | **Yes** | No |
+| User data folder (`user\` inside the install folder in the portable setup below) | Settings (`config.ini`, `Config\`), saves (`GC\`), save states, shader cache (`Cache\`), logs (`Logs\`), the extracted game (`Game\`), and the compiled `gGP7E01_recomp.dll` (`StaticRecompModules\`). | **Yes** | No (this is your saves) |
+| Source folder (e.g. `C:\Users\you\mp7-recomp\`) | The cloned Git repository, only used when building from source (Option C). | No | Yes, once your install folder works |
+| Build folders inside the source folder (`build\`, `work\`, `dist\`) | CMake output, your extracted game used by the build, and the staged portable build. | No (after you copy `dist\MP7Recomp\` out) | Yes, together with the source folder |
+
+> **Where data goes if you just double-click `MP7Recomp.exe`:** the built-in GUI launcher stores settings, saves, and its extracted copy of the game in `%LOCALAPPDATA%\MP7Recomp\` (type that into the Explorer address bar to open it). To keep **everything** inside your install folder, set up and start the game with `MP7RecompPortable.exe` (or the `Play.bat` it writes) as described below, which passes `--user-dir` so all writable data stays in `user\`.
+
+### Option A: RecompLauncher (Recommended)
+
+1. Install [RecompLauncher](https://recomplauncher.com) and add **Mario Party 7 Recompiled**.
+2. Run **Easy Setup** and select your Mario Party 7 (USA) `.iso` / `.rvz` when asked. The launcher verifies the disc, extracts a private copy, and compiles the game natively. Your original image is left untouched.
+3. Click **Play**. RecompLauncher handles the install folder, updates, user data, and save backups for you.
+
+### Option B: Portable Release Zip (No Launcher, No Dev Tools)
+
+1. Install the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) if you don't have it.
+2. Download `MP7Recomp-v<version>-Windows-x64.zip` from [Releases](https://github.com/Vyzroh/mp7-recomp/releases) and extract it into your chosen folder, for example `D:\Games\Roms\PC\Mario Party 7\`. You should see `MP7RecompPortable.exe`, `MP7Recomp.exe`, `MP7RecompRunner.exe`, `MP7RecompPrepare.exe`, `dolrecomp.exe`, `Sys\`, and `recomp-sdk\` directly inside that folder (not inside an extra sub-folder).
+3. Double-click **`MP7RecompPortable.exe`**. In its window:
+   - Next to **disc image**, click **Browse...** and pick your own Mario Party 7 (USA) `.iso` / `.rvz` (you can also drag the file onto the window).
+   - **Install folder** is already set to the folder you extracted to. Leave it, or click **Browse...** to pick another folder and the program files are copied there for you.
+   - Optionally tick **Create a desktop shortcut**, then click **Set up**.
+
+   The progress bar follows the setup. The first run downloads a portable Zig compiler into `user\Cache\zig\` and compiles `user\StaticRecompModules\gGP7E01_recomp.dll`; this can take several minutes. If you are offline it still finishes, and the game runs on Dolphin's JIT instead. Compiler output is logged to `user\Logs\static_recomp_build.log`.
+4. When it says **Mario Party 7 is ready**, click **Play**. Setup also writes `Play.bat` into the install folder, so next time just double-click `Play.bat` (or the desktop shortcut, or open `MP7RecompPortable.exe` and click **Play**). Every setting, save, and cache lives in `user\`, so you can move or back up the whole folder at once.
+
+`MP7RecompPortable.exe` is not an installer: it writes nothing to the registry, Program Files, or anywhere outside the install folder (apart from the desktop shortcut if you ask for one), and your disc image is only read.
+
+<details>
+<summary>Prefer Command Prompt? The same setup by hand</summary>
+
+```bat
+cd /d "D:\Games\Roms\PC\Mario Party 7"
+MP7RecompPrepare.exe --data "%CD%\user" --game="E:\Mario Party 7 (USA).iso"
+```
+
+**Expected result:** a series of `progress ...` lines ending with exit code 0, and the folders `user\Game\sys\` and `user\Game\files\` now exist. Then create `Play.bat` in the same folder with this content:
+
+```bat
+@echo off
+start "" "%~dp0MP7RecompRunner.exe" --game "%~dp0user\Game" --user-dir "%~dp0user" --allow-interpreter %*
+```
+
+</details>
+
+**Updating:** extract the new release zip over the install folder. Only the program files are replaced; keep `user\` and `Play.bat`. Then open `MP7RecompPortable.exe` and click **Set up again** with the disc box left empty (or run `MP7RecompPrepare.exe --data "%CD%\user"` from the install folder). It keeps your extracted game and saves, refreshes the compiled module if needed, and ends with `Already set up`.
+
+The finished folder looks like this:
+
+```text
+D:\Games\Roms\PC\Mario Party 7\
+  MP7RecompPortable.exe      Point-and-click setup and Play button for this folder
+  MP7Recomp.exe              Optional GUI launcher (keeps its own data in %LOCALAPPDATA%\MP7Recomp)
+  MP7RecompRunner.exe        The game itself (Play.bat starts this)
+  MP7RecompPrepare.exe       Setup step (MP7RecompPortable runs it): extracts + compiles your disc into user\
+  dolrecomp.exe, recomp-sdk\ Open-source recompiler used by MP7RecompPrepare (no game data)
+  Sys\                       Runtime data and Mario Party 7 settings (GameSettings\GP7E01.ini)
+  recomplauncher.json, LICENSE
+  Play.bat                   Your portable shortcut (written by MP7RecompPortable)
+  user\                      ALL writable data: Game\, GC\ saves, Config\, Cache\, Logs\, StaticRecompModules\
+```
+
+### Option C: Build From Source, Then Move the Build to Another Drive
+
+1. Install the [Windows build prerequisites](#building-from-source--windows), then build as described in [Quick Start](#quick-start):
+   ```bat
+   cd /d C:\Users\you
+   git clone --recurse-submodules https://github.com/Vyzroh/mp7-recomp.git
+   cd mp7-recomp
+   python setup.py --disc "E:\Mario Party 7 (USA).iso"
+   ```
+   **Expected result:** the script ends with `Mario Party 7 Recompiled is ready!`. The playable build is the folder **`dist\MP7Recomp\`** inside the source folder, and nothing else in the source folder is needed to play.
+2. Copy the playable build to its final location. This `robocopy` command prints only errors and a short summary instead of every file:
+   ```bat
+   robocopy "C:\Users\you\mp7-recomp\dist\MP7Recomp" "D:\Games\Roms\PC\Mario Party 7" /E /NFL /NDL /NP /NJH
+   ```
+   `robocopy` uses unusual exit codes: **0 to 7 mean success** (for example `1` means "files were copied"), and **8 or higher means something failed**. In the summary table, `FAILED` should be `0`. Run `echo %ERRORLEVEL%` right after the copy to check.
+3. Nothing else needs copying: `setup.py` places your extracted game in `dist\MP7Recomp\user\Game\` (hard-linked from `work\game\`, so it takes no extra disk space) and writes the **relative** path `user/Game` into `default-game.txt`, so the copied build keeps working after the source folder is deleted.
+4. Double-click `MP7RecompPortable.exe` in the new folder and click **Play**, or create the same `Play.bat` as in Option B and double-click it. The compiled `gGP7E01_recomp.dll` from your build is already in the install folder and is picked up automatically.
+
+### First Launch and Selecting Your Game
+
+- With `Play.bat` (Options B and C), the game is already configured and boots straight into Mario Party 7.
+- If you open `MP7Recomp.exe` and it shows no game, click **Browse for ISO / WBFS / RVZ** and pick your own disc image. The launcher extracts a private copy into `%LOCALAPPDATA%\MP7Recomp\games\Game\` and remembers it in `default-game.txt` next to the exe. Your image on `E:` (or wherever it lives) is only read, never copied over, moved, or deleted.
+
+### Cleaning Up After a Source Build
+
+Once your install folder launches correctly from its new location:
+
+1. **Close everything using the source folder first:** any Command Prompt / PowerShell window whose current directory is inside it (run `cd /d C:\` in that window), File Explorer windows showing it, editors, and the game itself. Windows refuses to delete a folder that a program is still "inside", which is why deletion can fail until you `cd` out.
+2. Delete the source folder, for example from `C:\`:
+   ```bat
+   cd /d C:\
+   rmdir /s /q "C:\Users\you\mp7-recomp"
+   ```
+   This removes everything the project generated: the clone, `build\`, `work\` (your extracted copy, not your original image), and `dist\`. Nothing else on your system was created by this project.
+3. **Shared development tools are not project files.** Git, Python, Visual Studio 2022 Build Tools, CMake, Ninja, LLVM/Clang, and Scoop were installed by you and may be used by other programs. Keep them if you develop or build other software. If you installed them only for this project, uninstall them normally via **Settings → Apps** (or `scoop uninstall cmake ninja llvm` for Scoop installs) rather than deleting their folders by hand. The game does **not** need any of them to run.
+4. Do **not** delete your install folder's `user\` directory unless you want to lose your saves and settings. To remove the GUI launcher's own data as well, delete `%LOCALAPPDATA%\MP7Recomp\`.
+
 ## Prerequisites
 
 ### Playing via RecompLauncher (Recommended)
-- **Windows:** Only the [Microsoft Visual C++ 2015–2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) is required (usually already installed). No Clang, CMake, Ninja, Python, or Visual Studio is needed — Easy Setup handles everything automatically, without an internet connection.
-- **Linux:** Needs standard runtime libraries (`libcurl`, `libusb-1.0`, `libpulse`, `libasound2`, `libudev`, `libevdev`, `libxrandr`, `libxi`, `libxkbcommon`, `libvulkan1`).
+- **Windows:** Only the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) is required (usually already installed). No Clang, CMake, Ninja, Python, or Visual Studio is needed — Easy Setup handles everything automatically, without an internet connection.
+- **Linux:** Needs `curl`, `tar`, and standard runtime libraries (`libcurl`, `libusb-1.0`, `libpulse`, `libasound2`, `libudev`, `libevdev`, `libxrandr`, `libxi`, `libxkbcommon`, `libvulkan1`).
 
 ### Building from Source — Windows
 - **[Git for Windows](https://git-scm.com/download/win)**
@@ -79,6 +186,18 @@ brew install cmake ninja pkg-config python
    python play.py --direct  # Boots directly into local play (1–4 controllers / 8-Player Mode)
    ```
 
+### Building manually with CMake
+
+`setup.py` applies two required source patches to the submodules before building. If you run CMake yourself, apply them first or the build fails with errors about missing `vsync` / `shader_mode` members:
+
+```bash
+git submodule update --init --recursive
+git -C lib/ModernGekko apply --ignore-whitespace ../../patches/moderngekko-perf.patch
+git -C lib/ModernGekko/vendor/dolphin apply --ignore-whitespace ../../../../patches/dolphin-perf.patch
+```
+
+On macOS, also pass `-DCMAKE_CXX_FLAGS=-fexperimental-library` when configuring.
+
 ## Multiplayer (Local 1–4P / 8P & Online Netplay)
 
 ### Local Multiplayer (2–4 Players & 8-Player Mode)
@@ -113,7 +232,7 @@ Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 playe
   - Toggle fullscreen and FPS counter
   - Configure GameCube controller bindings (supports Xbox, PlayStation, Switch, and generic SDL3 controllers via `Config/GCPadNew.ini`)
   - Manage save states and netplay
-- Game saves are stored in Dolphin folder-memory-card format under `dist/MP7Recomp/user/GC/`.
+- Game saves are stored in Dolphin folder-memory-card format under `GC/` inside your user data folder: `user/GC/` when started via `Play.bat` or `python play.py --direct`, `%LOCALAPPDATA%\MP7Recomp\GC\` when started from `MP7Recomp.exe`, or `{data}/GC/` under RecompLauncher. See [Folders at a Glance](#folders-at-a-glance).
 
 ## Graphics Settings
 
@@ -141,6 +260,11 @@ To restore the default graphics settings, use **Reset to Default** in RecompLaun
 - **`Visual Studio 2022 ... was not found`**: Install Visual Studio 2022 (or Visual Studio Build Tools) with the **Desktop development with C++** workload and Windows 10/11 SDK.
 - **Slow frame rate on MSVC**: Install LLVM/Clang (`scoop install llvm`) and re-run `python setup.py --skip-extract --toolchain clang`. Clang `-O3` + ThinLTO is significantly faster than MSVC for the generated C chunks.
 - **Extracting `.rvz` files**: `setup.py` supports `.rvz` directly (either via `pip install zstandard`, or automatically via `MP7Recomp.exe --extract`).
+- **Build fails with errors about missing `vsync` or `shader_mode` members**: The ModernGekko/Dolphin patches in `patches/` were not applied. Re-run `python setup.py`, which applies them automatically, or apply them by hand as shown in [Building manually with CMake](#building-manually-with-cmake).
+- **`Failed to apply patch ...`**: The submodules are at a different commit or have local edits. Run `git submodule foreach --recursive git checkout -- .` and `git submodule update --init --recursive`, then re-run `setup.py`.
+- **The app opens without the game configured after moving or deleting the source folder**: `default-game.txt` still points at the old `work\game` path. Copy the extracted game and update `default-game.txt` as shown in [Option C](#option-c-build-from-source-then-move-the-build-to-another-drive), step 3, or click **Browse for ISO / WBFS / RVZ** and select your disc again.
+- **`robocopy` printed a long log; did it work?**: Check the `FAILED` column of the summary (it should be `0`) and `echo %ERRORLEVEL%` (0 to 7 is success). Add `/NFL /NDL /NP /NJH` to hide the per-file listing.
+- **`The process cannot access the file because it is being used by another process` when deleting a folder**: A terminal, Explorer window, or the game is still using it. Close them, or run `cd /d C:\` in the terminal, then delete again.
 - **First-run shader hitching**: Vulkan shaders are compiled once and cached in `dist/MP7Recomp/user/Cache/Shaders`. Subsequent launches load from cache.
 
 ## RecompLauncher Integration & Releases
@@ -174,6 +298,7 @@ lib/ModernGekko/                 Submodule: ModernGekko runtime + RecompCore + D
 tools/gcdisc.py                  GameCube ISO/RVZ inspector and extractor
 tools/find_idle_loops.py         Detects OSThread::SelectThread idle PC from main.dol
 tools/verify_clean_repo.py       Verifies zero copyrighted game data is tracked in Git
+patches/                         Required ModernGekko & Dolphin source patches (applied by setup.py)
 setup.py                         End-to-end build, extract, recompile, and stage script
 play.py                          Launcher helper for dist/MP7Recomp/
 ```

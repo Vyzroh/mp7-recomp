@@ -209,11 +209,17 @@ def apply_patches() -> None:
         (MODERNGEKKO_SRC / "vendor" / "dolphin" / "DolRecomp",
          REPO_ROOT / "patches" / "dolrecomp-rel.patch"),
     ]
+    # --ignore-whitespace tolerates CRLF checkouts (Git for Windows' default
+    # core.autocrlf=true) of the submodule sources.
+    apply_flags = ["--ignore-whitespace"]
     for target_dir, patch_file in patches:
         if not patch_file.is_file():
-            continue
+            raise RuntimeError(
+                f"Missing required patch {patch_file}.\n"
+                "Re-download or re-clone the repository; this file is part of the source tree."
+            )
         rev = subprocess.run(
-            ["git", "-C", str(target_dir), "apply", "--check", "--reverse", str(patch_file)],
+            ["git", "-C", str(target_dir), "apply", "--check", "--reverse", *apply_flags, str(patch_file)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -221,11 +227,17 @@ def apply_patches() -> None:
             print(f"  {patch_file.name}: already applied")
             continue
         res = subprocess.run(
-            ["git", "-C", str(target_dir), "apply", str(patch_file)],
+            ["git", "-C", str(target_dir), "apply", *apply_flags, str(patch_file)],
             cwd=REPO_ROOT,
         )
         if res.returncode != 0:
-            raise RuntimeError(f"Failed to apply patch {patch_file.name} to {target_dir}")
+            raise RuntimeError(
+                f"Failed to apply patch {patch_file.name} to {target_dir}.\n"
+                "The submodule is probably at a different commit or has local edits. Reset it with:\n"
+                "  git submodule foreach --recursive git checkout -- .\n"
+                "  git submodule update --init --recursive\n"
+                "then re-run setup.py."
+            )
         print(f"  {patch_file.name}: applied")
 
 
@@ -352,6 +364,10 @@ def build_runtime(game_ini: Path, jobs: int) -> None:
     ]
     if platform.system() == "Windows":
         configure_argv.extend(["-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl"])
+    elif platform.system() == "Darwin":
+        # Apple Clang gates some C++20/23 library features (used by Dolphin) behind
+        # -fexperimental-library; the release workflow passes the same flag.
+        configure_argv.append("-DCMAKE_CXX_FLAGS=-fexperimental-library")
 
     build_argv = [
         "cmake",
@@ -363,6 +379,7 @@ def build_runtime(game_ini: Path, jobs: int) -> None:
         "moderngekko-launcher",
         "mp7-runner",
         "mp7-prepare",
+        *(["mp7-setup-gui"] if platform.system() == "Windows" else []),
         "-j",
         str(jobs),
     ]
@@ -404,6 +421,27 @@ def recompile_game(game_dir: Path, toolchain: str, opt_level: int) -> Path:
     return candidates[0]
 
 
+def link_or_copy_tree(src: Path, dst: Path) -> None:
+    """Mirror src into dst, hard-linking files (falling back to copies)."""
+    if dst.exists():
+        shutil.rmtree(dst)
+    linked = True
+    for path in sorted(src.rglob("*")):
+        target = dst / path.relative_to(src)
+        if path.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if linked:
+            try:
+                os.link(path, target)
+                continue
+            except OSError:
+                linked = False  # e.g. different drive; copy the rest
+        shutil.copy2(path, target)
+    print(f"  Game files  : {dst} ({'hard-linked' if linked else 'copied'})")
+
+
 def build_overlays(game_dir: Path, jobs: int) -> Path | None:
     """The library with the recompiled overlays (boards, minigames, menus), or None."""
     step("Recompiling the overlays (129 RELs) -> native library; this can take 20 minutes")
@@ -438,6 +476,11 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path,
             raise RuntimeError(f"Expected binary missing: {src}")
         shutil.copy2(src, DIST_DIR / name)
 
+    # Point-and-click portable setup (Windows only).
+    gui = BUILD_MG / "MP7RecompPortable.exe"
+    if gui.is_file():
+        shutil.copy2(gui, DIST_DIR / gui.name)
+
     manifest = REPO_ROOT / "recomplauncher.json"
     if manifest.is_file():
         shutil.copy2(manifest, DIST_DIR / "recomplauncher.json")
@@ -456,8 +499,14 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path,
     shutil.copytree(sys_src, sys_dst)
     shutil.copy2(game_ini, sys_dst / "GameSettings" / "GP7E01.ini")
 
-    # Point default-game.txt to the locally extracted game directory.
-    (DIST_DIR / "default-game.txt").write_text(str(game_dir.resolve()) + "\n", encoding="utf-8")
+    # Keep the extracted game inside the build (user/Game) and point
+    # default-game.txt at it with a relative path, so dist/MP7Recomp still works
+    # after it is copied elsewhere and the source folder is deleted. Files are
+    # hard-linked when possible, so this costs no extra disk space.
+    dist_game = DIST_DIR / "user" / "Game"
+    if game_dir.resolve() != dist_game.resolve():
+        link_or_copy_tree(game_dir, dist_game)
+    (DIST_DIR / "default-game.txt").write_text("user/Game\n", encoding="utf-8")
 
     # Pre-create shader cache directory so Vulkan pipeline caching works on first boot.
     (DIST_DIR / "user" / "Cache" / "Shaders").mkdir(parents=True, exist_ok=True)
