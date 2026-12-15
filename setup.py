@@ -4,8 +4,8 @@
 This script builds the ModernGekko runtime + DolRecomp static recompiler,
 extracts your legally owned Mario Party 7 disc image (.iso or .rvz), detects
 the exact OSThread::SelectThread idle loop address for your disc revision,
-recompiles sys/main.dol into a native x86-64 module (gGP7E01_recomp.dll), and
-stages a ready-to-play portable folder under dist/MP7Recomp/.
+recompiles sys/main.dol into a native x86-64 module (gGP7E01_recomp.dll) and the
+129 overlays into a second library (gGP7E01_overlays.dll), and stages a ready-to-play portable folder under dist/MP7Recomp/.
 
 No game files are included in or downloaded by this repository.
 
@@ -181,10 +181,12 @@ def check_prereqs(requested_toolchain: str) -> str:
 
 
 def ensure_submodules() -> None:
-    step("Ensuring ModernGekko / RecompCore / DolRecomp submodules")
-    if (MODERNGEKKO_SRC / "CMakeLists.txt").is_file() and (
-        MODERNGEKKO_SRC / "vendor" / "dolphin" / "CMakeLists.txt"
-    ).is_file():
+    step("Ensuring ModernGekko / RecompCore / DolRecomp / RecompAchievements submodules")
+    if (
+        (MODERNGEKKO_SRC / "CMakeLists.txt").is_file()
+        and (MODERNGEKKO_SRC / "vendor" / "dolphin" / "CMakeLists.txt").is_file()
+        and (REPO_ROOT / "lib" / "RecompAchievements" / "sdk" / "CMakeLists.txt").is_file()
+    ):
         print("  Submodules already initialized.")
         return
     res = subprocess.run(
@@ -197,6 +199,34 @@ def ensure_submodules() -> None:
         )
         if res.returncode != 0:
             raise RuntimeError("Failed to initialize git submodules.")
+
+
+def apply_patches() -> None:
+    step("Ensuring ModernGekko & Dolphin performance patches are applied")
+    patches = [
+        (MODERNGEKKO_SRC, REPO_ROOT / "patches" / "moderngekko-perf.patch"),
+        (MODERNGEKKO_SRC / "vendor" / "dolphin", REPO_ROOT / "patches" / "dolphin-perf.patch"),
+        (MODERNGEKKO_SRC / "vendor" / "dolphin" / "DolRecomp",
+         REPO_ROOT / "patches" / "dolrecomp-rel.patch"),
+    ]
+    for target_dir, patch_file in patches:
+        if not patch_file.is_file():
+            continue
+        rev = subprocess.run(
+            ["git", "-C", str(target_dir), "apply", "--check", "--reverse", str(patch_file)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if rev.returncode == 0:
+            print(f"  {patch_file.name}: already applied")
+            continue
+        res = subprocess.run(
+            ["git", "-C", str(target_dir), "apply", str(patch_file)],
+            cwd=REPO_ROOT,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"Failed to apply patch {patch_file.name} to {target_dir}")
+        print(f"  {patch_file.name}: applied")
 
 
 def detect_idle_pc(main_dol: Path) -> int | None:
@@ -284,6 +314,10 @@ def verify_extracted_game(game_dir: Path) -> tuple[str, str, int | None]:
         raise RuntimeError(
             f"Unexpected Disc ID '{disc_id}'. This project targets Mario Party 7 USA (GP7E01)."
         )
+    if rev != 1:
+        raise RuntimeError(
+            f"Expected USA Mario Party 7 (GP7E01) Rev 1, found Rev {rev}. Only Rev 1 is supported for now."
+        )
 
     idle_pc = detect_idle_pc(main_dol)
     if idle_pc is not None:
@@ -353,6 +387,9 @@ def recompile_game(game_dir: Path, toolchain: str, opt_level: int) -> Path:
         "--output",
         str(BUILD_MOD),
     ]
+    hook_list = REPO_ROOT / "config" / "hle_functions.txt"
+    if hook_list.is_file():
+        argv += ["--hook-list", str(hook_list)]
     run_in_build_env([argv])
 
     ext = ".dll" if platform.system() == "Windows" else (".dylib" if platform.system() == "Darwin" else ".so")
@@ -367,7 +404,24 @@ def recompile_game(game_dir: Path, toolchain: str, opt_level: int) -> Path:
     return candidates[0]
 
 
-def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path) -> None:
+def build_overlays(game_dir: Path, jobs: int) -> Path | None:
+    """The library with the recompiled overlays (boards, minigames, menus), or None."""
+    step("Recompiling the overlays (129 RELs) -> native library; this can take 20 minutes")
+    folder = REPO_ROOT / "build" / "overlays" / "native"
+    result = subprocess.run([sys.executable, str(REPO_ROOT / "tools" / "build_overlays.py"),
+                             "--all", "--game-dir", str(game_dir.resolve()),
+                             "--jobs", str(jobs)], cwd=REPO_ROOT)
+    library = next((p for p in folder.glob("gGP7E01_overlays.*")
+                    if p.suffix in (".dll", ".so", ".dylib")), None)
+    if result.returncode == 0 and library:
+        return library
+    print("  WARNING: the overlays couldn't be recompiled (see above). The game still works: "
+          "boards, minigames and menus run on the slower JIT.")
+    return None
+
+
+def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path,
+                        overlays: Path | None = None) -> None:
     step(f"Staging portable play directory -> {DIST_DIR}")
     exe = ".exe" if platform.system() == "Windows" else ""
     DIST_DIR.mkdir(parents=True, exist_ok=True)
@@ -389,6 +443,11 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path) -> No
         shutil.copy2(manifest, DIST_DIR / "recomplauncher.json")
 
     shutil.copy2(module_path, DIST_DIR / module_path.name)
+    # Without a new library, an old one mustn't stay: it may not fit the new module.
+    for old in DIST_DIR.glob("gGP7E01_overlays.*"):
+        old.unlink()
+    if overlays:
+        shutil.copy2(overlays, DIST_DIR / overlays.name)
 
     sys_src = BUILD_MG / "Sys"
     sys_dst = DIST_DIR / "Sys"
@@ -412,6 +471,7 @@ def main() -> int:
     ap.add_argument("--skip-extract", action="store_true", help="Reuse an already extracted --game-dir")
     ap.add_argument("--toolchain", choices=("auto", "clang", "gcc", "msvc"), default="auto", help="Compiler for the static C module (default: auto, prefers clang)")
     ap.add_argument("--opt-level", type=int, choices=(0, 1, 2, 3), default=3, help="Module optimization level (default: 3)")
+    ap.add_argument("--no-overlays", action="store_true", help="Don't recompile the overlays (boards, minigames, menus); they run on the JIT")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 8, help="Parallel build jobs")
     args = ap.parse_args()
 
@@ -433,6 +493,7 @@ def main() -> int:
 
     toolchain = check_prereqs(args.toolchain)
     ensure_submodules()
+    apply_patches()
 
     # If extracting an RVZ without Python zstandard, build the runtime first so
     # MP7Recomp --extract can unpack the RVZ natively.
@@ -459,7 +520,8 @@ def main() -> int:
         build_runtime(game_ini, args.jobs)
 
     module_path = recompile_game(args.game_dir, toolchain, args.opt_level)
-    stage_portable_dist(module_path, args.game_dir, game_ini)
+    overlays = None if args.no_overlays else build_overlays(args.game_dir, args.jobs)
+    stage_portable_dist(module_path, args.game_dir, game_ini, overlays)
 
     print("\n============================================================")
     print("Mario Party 7 Recompiled is ready!")

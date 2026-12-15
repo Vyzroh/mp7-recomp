@@ -7,11 +7,12 @@ Produces:
 
 Every archive places `recomplauncher.json` at the top level alongside the
 portable binaries (`MP7Recomp`, `MP7RecompRunner`, `MP7RecompPrepare`, `Sys/`).
-Strictly excludes any disc image, DOL/REL, extracted `Game/`, compiled game
-module (`gGP7E01_recomp.*`), or `recompdata/`.
+The C compiler that players' setup needs (Zig) is bundled in `zig/`, so that setup
+works offline. Strictly excludes any disc image, DOL/REL, extracted `Game/`, compiled
+game code (`gGP7E01_recomp.*`, `gGP7E01_overlays.*`), or `recompdata/`.
 
 Usage:
-    python tools/package_release.py --version 0.1.0
+    python tools/package_release.py --version 0.1.0 --zig path/to/unpacked/zig
 """
 from __future__ import annotations
 
@@ -19,6 +20,8 @@ import argparse
 import hashlib
 import json
 import platform
+import stat
+import subprocess
 import sys
 import tarfile
 import urllib.request
@@ -41,10 +44,17 @@ FORBIDDEN_EXTS = {
 FORBIDDEN_NAMES = {
     "default-game.txt",
     "config.ini",
-    "ggp7e01_recomp.dll",
-    "ggp7e01_recomp.so",
-    "ggp7e01_recomp.dylib",
 }
+# Compiled game code, with any extension.
+FORBIDDEN_STEMS = {"ggp7e01_recomp", "ggp7e01_overlays"}
+ZIG_VERSION = "0.14.0"  # what MP7RecompPrepare expects
+# Zig's own license and those of the parts it brings along. All have to stay in the archive.
+ZIG_LICENSES = (
+    "LICENSE",
+    "lib/libcxx/LICENSE.TXT", "lib/libcxxabi/LICENSE.TXT", "lib/libunwind/LICENSE.TXT",
+    "lib/libc/glibc/LICENSES", "lib/libc/mingw/COPYING", "lib/libc/musl/COPYRIGHT",
+    "lib/libc/wasi/LICENSE",
+)
 
 
 def validate_manifest(skip_remote_schema: bool = False) -> None:
@@ -81,11 +91,32 @@ def audit_archive_entries(entries: list[str]) -> None:
         parts_lower = [part.lower() for part in p.parts]
         if any(bad in parts_lower for bad in ("game", "recompdata", "user", "work")):
             raise RuntimeError(f"Forbidden directory in release archive: {entry}")
-        if p.name.lower() in FORBIDDEN_NAMES:
+        if p.name.lower() in FORBIDDEN_NAMES or p.name.lower().split(".")[0] in FORBIDDEN_STEMS:
             raise RuntimeError(f"Forbidden file in release archive: {entry}")
         if p.suffix.lower() in FORBIDDEN_EXTS:
             raise RuntimeError(f"Forbidden game-data extension in release archive: {entry}")
     print(f"  Audit check : PASS ({len(entries)} files, zero game data)")
+
+
+def collect_zig_files(folder: Path) -> list[tuple[Path, str]]:
+    """The compiler, its licenses and lib/ (headers and runtime). The manual is left out."""
+    program = folder / ("zig.exe" if platform.system() == "Windows" else "zig")
+    for needed in (program.name, "lib/std/std.zig", *ZIG_LICENSES):
+        if not (folder / needed).is_file():
+            raise FileNotFoundError(f"{folder} isn't an unpacked Zig download: {needed} is missing")
+    version = subprocess.run([str(program.resolve()), "version"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+    if version != ZIG_VERSION:
+        raise ValueError(f"{program} is version {version}, expected {ZIG_VERSION}")
+    files = [(program, f"zig/{program.name}"), (folder / "LICENSE", "zig/LICENSE")]
+    # zig.exe has zlib and zstd built in; Zig's download doesn't carry their licenses.
+    for extra in sorted((REPO_ROOT / "licenses" / "zig").glob("*.txt")):
+        files.append((extra, f"licenses/zig/{extra.name}"))
+    if len(files) < 4:
+        raise FileNotFoundError("licenses/zig/ must hold the zlib and zstd licenses")
+    files += [(item, "zig/" + item.relative_to(folder).as_posix())
+              for item in sorted((folder / "lib").rglob("*")) if item.is_file()]
+    return files
 
 
 def collect_release_files() -> list[tuple[Path, str]]:
@@ -108,8 +139,7 @@ def collect_release_files() -> list[tuple[Path, str]]:
         files.append((p, name))
 
     # Bundle portable open-source static-recomp module SDK (zero game data) so
-    # MP7RecompPrepare can optionally compile gGP7E01_recomp locally if the
-    # player has Clang + CMake + Ninja installed.
+    # MP7RecompPrepare can compile gGP7E01_recomp and gGP7E01_overlays locally.
     dolphin_dir = REPO_ROOT / "lib" / "ModernGekko" / "vendor" / "dolphin"
     sdk_roots = [
         (dolphin_dir / "module-template", "recomp-sdk/module-template"),
@@ -124,6 +154,11 @@ def collect_release_files() -> list[tuple[Path, str]]:
             if item.is_file() and item.suffix.lower() in (".c", ".h", ".hpp", ".py", ".txt", ".cmake", ".in", ".exports"):
                 rel = f"{arc_prefix}/{item.relative_to(src_root).as_posix()}"
                 files.append((item, rel))
+
+    files.append((REPO_ROOT / "config" / "overlay_patches.txt", "recomp-sdk/overlay_patches.txt"))
+    hook_list = REPO_ROOT / "config" / "hle_functions.txt"
+    if hook_list.is_file():
+        files.append((hook_list, "recomp-sdk/hle_functions.txt"))
 
     sys_dir = BUILD_DIR / "Sys"
     if not sys_dir.is_dir():
@@ -151,6 +186,11 @@ def sha256_file(path: Path) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Package a clean RecompLauncher release archive.")
     ap.add_argument("--version", required=True, help="Release version (e.g. 0.1.0)")
+    zig = ap.add_mutually_exclusive_group(required=True)
+    zig.add_argument("--zig", type=Path, metavar="FOLDER",
+                     help=f"unpacked Zig {ZIG_VERSION} download for this system, to bundle")
+    zig.add_argument("--no-zig", action="store_true",
+                     help="leave the compiler out; players' setup then has to download it")
     ap.add_argument("--skip-schema", action="store_true", help="Skip online JSON schema check")
     args = ap.parse_args()
 
@@ -158,6 +198,8 @@ def main() -> int:
     validate_manifest(skip_remote_schema=args.skip_schema)
 
     files = collect_release_files()
+    if args.zig:
+        files += collect_zig_files(args.zig)
     audit_archive_entries([arc for _, arc in files])
 
     DIST_DIR.mkdir(parents=True, exist_ok=True)
@@ -175,11 +217,21 @@ def main() -> int:
     else:
         os_tag = "macOS" if sys_name == "Darwin" else "Linux"
         out_path = DIST_DIR / f"MP7Recomp-v{ver}-{os_tag}-{arch}.tar.xz"
+        programs = {"MP7Recomp", "MP7RecompRunner", "MP7RecompPrepare", "dolrecomp", "zig/zig"}
+
+        def keep_runnable(info: tarfile.TarInfo) -> tarfile.TarInfo:
+            if info.name in programs:
+                info.mode |= stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+            return info
+
         with tarfile.open(out_path, "w:xz") as tf:
             for src, arc in files:
-                tf.add(src, arcname=arc)
+                tf.add(src, arcname=arc, filter=keep_runnable)
         with tarfile.open(out_path, "r:xz") as tf:
             audit_archive_entries(tf.getnames())
+            for info in tf:
+                if info.name in programs and not info.mode & stat.S_IXUSR:
+                    raise RuntimeError(f"{info.name} isn't executable in the archive")
 
     print(f"\n==> Packaged: {out_path}")
     print(f"    Size    : {out_path.stat().st_size:,} bytes")

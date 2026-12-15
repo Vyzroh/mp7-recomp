@@ -1,0 +1,96 @@
+# gp7runtime: the native host. Runs the recompiled module and overlay library on
+# its own machine model (CPU hooks, one guest clock, PI/VI, stand-ins for the
+# other devices) with the same replacement handlers as the runner, and without
+# the emulator core.
+#
+# Targets:
+#   gp7-native   MP7NativeHost, headless for now (docs/phase3/host-and-timing.md)
+#
+# Interfaces for the other parts:
+#   include/gp7runtime/machine.hpp     what a device gets: RAM, clock, events, interrupts, registers
+#   include/gp7runtime/video_port.hpp  where the pipe, CP/PE and scan-out go (null stand-in here)
+# Audio plugs in through mp7::host::RegisterPart (tools/mp7_host.hpp) and
+# gp7audio::AudioHost; video through gp7video::VideoHost behind a VideoPort.
+
+if(NOT TARGET common)
+  message(STATUS "gp7runtime: Dolphin target common missing; skipping gp7runtime")
+  return()
+endif()
+
+set(GP7RUNTIME_ROOT "${CMAKE_SOURCE_DIR}")
+set(GP7RUNTIME_DOLPHIN "${GP7RUNTIME_ROOT}/lib/ModernGekko/vendor/dolphin")
+
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS gp7runtime_jobs=8)
+
+add_executable(gp7-native
+  src/main.cpp
+  src/core.cpp
+  src/devices.cpp
+  src/video_null.cpp
+  src/boot.cpp
+  src/native_host.cpp
+  src/audio_gp7.cpp
+  # The audio part's library-level handlers and output (tools/gp7audio).
+  ${GP7RUNTIME_ROOT}/tools/gp7audio/audio_hle.cpp
+  ${GP7RUNTIME_ROOT}/tools/gp7audio/audio_out.cpp
+  # The replacement handlers that need nothing from the emulator core.
+  ${GP7RUNTIME_ROOT}/tools/mp7_start_at_core.cpp
+  ${GP7RUNTIME_ROOT}/tools/mp7_hle_card.cpp
+  ${GP7RUNTIME_ROOT}/tools/mp7_hle_disc.cpp
+  ${GP7RUNTIME_ROOT}/tools/mp7_hle_mic.cpp
+  ${GP7RUNTIME_ROOT}/tools/mp7_hle_pad.cpp
+  ${GP7RUNTIME_ROOT}/tools/mp7_hle_restart.cpp
+  ${GP7RUNTIME_ROOT}/tools/mp7_hle_time.cpp
+  # The overlay library's loader (uses only Common's file and library helpers).
+  ${GP7RUNTIME_DOLPHIN}/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
+  # The card file classes the card part uses (files only, no emulator state).
+  ${GP7RUNTIME_DOLPHIN}/Source/Core/Core/HW/GCMemcard/GCMemcard.cpp
+  ${GP7RUNTIME_DOLPHIN}/Source/Core/Core/HW/GCMemcard/GCMemcardIO.cpp
+  ${GP7RUNTIME_DOLPHIN}/Source/Core/Core/HW/GCMemcard/GCMemcardHacks.cpp
+  ${GP7RUNTIME_DOLPHIN}/Source/Core/Core/HW/GCMemcard/GCIFile.cpp
+  ${GP7RUNTIME_DOLPHIN}/Source/Core/Core/HW/GCMemcard/GCMemcardUtils.cpp)
+set_target_properties(gp7-native PROPERTIES
+  OUTPUT_NAME MP7NativeHost
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF
+  JOB_POOL_COMPILE gp7runtime_jobs
+  JOB_POOL_LINK gp7runtime_jobs)
+target_include_directories(gp7-native PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${GP7RUNTIME_ROOT}/tools"
+  "${GP7RUNTIME_DOLPHIN}/Source/Core"
+  "${GP7RUNTIME_DOLPHIN}/GXRuntime/include")
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+  target_compile_definitions(gp7-native PRIVATE _ARCH_64=1)
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|amd64|AMD64")
+  target_compile_definitions(gp7-native PRIVATE _M_X86_64=1)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+  target_compile_definitions(gp7-native PRIVATE _M_ARM_64=1)
+endif()
+if(WIN32)
+  target_compile_definitions(gp7-native PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  if(MSVC)
+    target_compile_options(gp7-native PRIVATE /Zc:preprocessor)
+  endif()
+endif()
+target_link_libraries(gp7-native PRIVATE common gp7audio_core)
+target_include_directories(gp7-native PRIVATE "${GP7RUNTIME_ROOT}/tools/gp7audio")
+if(TARGET SDL3::SDL3)
+  target_link_libraries(gp7-native PRIVATE SDL3::SDL3)
+elseif(TARGET SDL3::SDL3-static)
+  target_link_libraries(gp7-native PRIVATE SDL3::SDL3-static)
+elseif(TARGET SDL3::SDL3-shared)
+  target_link_libraries(gp7-native PRIVATE SDL3::SDL3-shared)
+endif()
+
+# The renderer of tools/gp7video instead of the null stand-in (--video <backend>).
+# Off by default: it builds all of VideoCommon.
+option(GP7RUNTIME_WITH_GP7VIDEO "Native host draws through tools/gp7video" OFF)
+if(GP7RUNTIME_WITH_GP7VIDEO)
+  target_sources(gp7-native PRIVATE src/video_gp7.cpp src/window_sdl.cpp)
+  target_compile_definitions(gp7-native PRIVATE GP7RUNTIME_WITH_GP7VIDEO=1)
+  target_link_libraries(gp7-native PRIVATE gp7video)
+endif()

@@ -6,6 +6,7 @@
 #include "netplay_session.hpp"
 #include "netplay_compatibility.hpp"
 
+#include "Common/Crypto/SHA1.h"
 #include "Core/Boot/Boot.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/NetplaySettings.h"
@@ -271,6 +272,7 @@ public:
     m_error = "Desync detected at frame " + std::to_string(frame) + " (" +
               player + ")";
     m_chat.push_back(m_error);
+    std::cerr << "[mp7-netplay] " << m_error << '\n';
   }
 
   void OnConnectionLost() override {
@@ -727,8 +729,13 @@ int RunNetplayLobby(RuntimeConfig runtime_config, ConfigResult frontend_config,
     UICommon::Shutdown();
     return static_cast<int>(NetplayExitCode::InvalidConfiguration);
   }
-  NetPlay::SetCompatibilityFingerprint(
-      CompatibilityFingerprint(runtime_config, *inspected.metadata));
+  const std::string fingerprint =
+      CompatibilityFingerprint(runtime_config, *inspected.metadata);
+  // Both players print the same value when the handshake can succeed.
+  std::cerr << "netplay: compatibility fingerprint "
+            << Common::SHA1::DigestToString(Common::SHA1::CalculateDigest(fingerprint))
+            << '\n';
+  NetPlay::SetCompatibilityFingerprint(fingerprint);
 
   Mp7SessionUI ui(game);
   const NetPlay::NetTraversalConfig direct{};
@@ -814,6 +821,8 @@ int RunNetplayLobby(RuntimeConfig runtime_config, ConfigResult frontend_config,
       break;
     }
     ui.SetRuntime(created.runtime.get());
+    if (options.on_runtime_created)
+      options.on_runtime_created();
     const RuntimeRunResult run_result = created.runtime->Run();
     ui.SetRuntime(nullptr);
     client->Stop();

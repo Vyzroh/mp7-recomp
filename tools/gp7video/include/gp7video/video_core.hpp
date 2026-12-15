@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// What the native host calls: VideoCommon and a backend, with no Dolphin Core underneath.
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include "gp7video/video_host.hpp"
+
+namespace gp7video
+{
+enum class WindowKind
+{
+  Headless,
+  Win32,
+  X11,
+  Wayland,
+  MacOS,
+};
+
+struct InitOptions
+{
+  // "Null", "Vulkan", "D3D12" or "D3D" (D3D11). Empty means the configured default.
+  std::string backend = "Null";
+  // GPU work on its own thread (the current runner's CPUThread=True). False runs the GPU on the
+  // guest thread from scheduled events, which is deterministic.
+  bool dual_core = false;
+  WindowKind window = WindowKind::Headless;
+  void* display_connection = nullptr;
+  void* render_window = nullptr;
+  void* render_surface = nullptr;
+  float render_surface_scale = 1.0f;
+  // Folder for the shader cache and other user files. Empty leaves Dolphin's user paths alone.
+  std::string user_dir;
+};
+
+// Starts the renderer. In dual-core mode this spawns the GPU thread and returns once the
+// backend is up. Call on the guest thread, before the guest runs.
+bool Init(VideoHost& host, const InitOptions& options);
+// Stops the GPU thread and the backend.
+void Shutdown();
+bool IsInitialized();
+
+// A guest store to the write-gather pipe page (0xCC008000). `size` is 1, 2, 4 or 8 bytes;
+// `value` holds the stored bits in its low bytes, as the guest wrote them.
+void PipeWrite(std::uint64_t value, std::uint32_t size);
+// WPAR bit 0 ("BNE"). Always false, as in Dolphin: the SDK's display-list redirection waits for
+// it to clear.
+bool PipeHasData();
+void PipeReset();
+
+// Video registers at their physical addresses: CP 0x0C000000, PE 0x0C001000 and the PI FIFO
+// registers 0x0C00300C (base), 0x0C003010 (end), 0x0C003014 (write pointer) and 0x0C003018
+// (reset). Other PI registers belong to the host.
+bool IsVideoRegister(std::uint32_t physical_address);
+std::uint32_t ReadRegister(std::uint32_t physical_address, std::uint32_t size);
+void WriteRegister(std::uint32_t physical_address, std::uint32_t value, std::uint32_t size);
+
+// The VI scans out a field showing the XFB at `xfb_address` (guest address). Call on the guest
+// thread at each retrace that has a frame buffer.
+void OutputXfb(std::uint32_t xfb_address, std::uint32_t width, std::uint32_t stride,
+               std::uint32_t height, std::uint64_t ticks);
+
+// End of each VI field, whether or not it showed a frame.
+void EndOfField();
+
+// Host loop helpers, mirroring what Dolphin's Core does.
+void SetEmulatorRunning(bool running);  // pause or resume the GPU thread
+void FlushGpu();                        // wait until the GPU caught up (idle skipping)
+void GpuMaySleep();                     // call about 1000 times a second in dual-core mode
+
+// Asks the backend to save the next presented frame as a PNG.
+void SaveScreenshot(const std::string& path);
+}  // namespace gp7video

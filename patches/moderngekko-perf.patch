@@ -1,22 +1,63 @@
 diff --git a/include/moderngekko/runtime.hpp b/include/moderngekko/runtime.hpp
-index 0adc855..309a4f6 100644
+index 0adc8556c94577a0c95ba197cd66cc7898551151..4b46a3882c7f8477fdc35ce2a20d3ca8ed51d8d3 100644
 --- a/include/moderngekko/runtime.hpp
 +++ b/include/moderngekko/runtime.hpp
-@@ -32,6 +32,9 @@ struct GraphicsSettings
+@@ -32,6 +32,20 @@ struct GraphicsSettings
  {
    std::string backend;
    std::optional<int> internal_resolution_scale;
 +  std::string shader_mode = "hybrid";
 +  bool vsync = false;
 +  bool show_fps = false;
++  // "auto", "4:3", "16:9" or "stretch".
++  std::string aspect_ratio = "auto";
++  // 1 = off; 2/4/8 samples. With ssaa, the samples are supersampled.
++  unsigned int antialiasing_samples = 1;
++  bool ssaa = false;
++  // log2 of the forced anisotropy (0 = 1x ... 4 = 16x); empty = game default.
++  std::optional<int> anisotropy_log2;
++  // "default", "bilinear", "bicubic", "sharp_bilinear" or "area".
++  std::string output_resampling = "default";
++  // Lets enabled Gecko/AR codes in the game ini run (used for 16:9).
++  bool enable_cheats = false;
  };
  
  struct AudioSettings
 diff --git a/src/runtime/dolphin_runtime.cpp b/src/runtime/dolphin_runtime.cpp
-index f9b5405..a8dd9a4 100644
+index f9b5405c4579172a68a4e7e58b5b34843de50f51..ed20bd138eb7e91ad53438711250a05c2507a917 100644
 --- a/src/runtime/dolphin_runtime.cpp
 +++ b/src/runtime/dolphin_runtime.cpp
-@@ -658,6 +658,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -6,6 +6,7 @@
+ #include "Common/StringUtil.h"
+ #include "Core/Boot/Boot.h"
+ #include "Core/Boot/BootManager.h"
++#include "Core/Config/CheatSettings.h"
+ #include "Core/Config/GraphicsSettings.h"
+ #include "Core/Config/MainSettings.h"
+ #include "Core/Core.h"
+@@ -127,7 +128,12 @@ void Host_UpdateTitle(const std::string &) {
+       s_platform->GetWindowSystemInfo().type != WindowSystemType::Headless)
+     title = FormatWindowTitle(
+         title, Core::System::GetInstance().GetPerfMetrics().GetFPS());
+-  s_platform->SetTitle(title);
++  // Setting the title from another thread waits for the main thread, which may
++  // itself be waiting for that thread to end. Let the main loop do it.
++  Core::QueueHostJob([title = std::move(title)](Core::System &) {
++    if (s_platform)
++      s_platform->SetTitle(title);
++  });
+ }
+ void Host_UpdateDisasmDialog() {}
+ void Host_JitCacheInvalidation() {}
+@@ -632,6 +638,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+       Platform::CreateWaylandPlatform();
+ #endif
+   if (!impl->platform || !impl->platform->Init()) {
++    impl->platform.reset();
+     if (impl->ui_initialized)
+       UICommon::Shutdown();
+     return {{},
+@@ -658,6 +665,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
    impl->platform->SetTitle(impl->title);
  
    Config::SetBase(Config::MAIN_CPU_CORE, SelectCPUCore());
@@ -24,7 +65,7 @@ index f9b5405..a8dd9a4 100644
    if (!impl->config.graphics.backend.empty())
      Config::SetBase(Config::MAIN_GFX_BACKEND, impl->config.graphics.backend);
    else if (impl->config.headless)
-@@ -666,9 +667,19 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -666,9 +674,52 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
      Config::SetBase(Config::GFX_EFB_SCALE,
                      *impl->config.graphics.internal_resolution_scale);
    Config::SetBase(Config::GFX_SHADER_CACHE, true);
@@ -44,10 +85,43 @@ index f9b5405..a8dd9a4 100644
 +  Config::SetBase(Config::GFX_SHADER_PRECOMPILER_THREADS, -1);
 +  Config::SetBase(Config::GFX_VSYNC, impl->config.graphics.vsync);
 +  Config::SetBase(Config::GFX_SHOW_FPS, impl->config.graphics.show_fps);
++  {
++    const GraphicsSettings &gfx = impl->config.graphics;
++    AspectMode aspect = AspectMode::Auto;
++    if (gfx.aspect_ratio == "4:3")
++      aspect = AspectMode::ForceStandard;
++    else if (gfx.aspect_ratio == "16:9")
++      aspect = AspectMode::ForceWide;
++    else if (gfx.aspect_ratio == "stretch")
++      aspect = AspectMode::Stretch;
++    Config::SetBase(Config::GFX_ASPECT_RATIO, aspect);
++    // The widescreen hack stretches 2D UI; real 16:9 comes from game patches.
++    Config::SetBase(Config::GFX_WIDESCREEN_HACK, false);
++    Config::SetBase(Config::GFX_MSAA,
++                    std::clamp(gfx.antialiasing_samples, 1u, 8u));
++    Config::SetBase(Config::GFX_SSAA,
++                    gfx.ssaa && gfx.antialiasing_samples > 1);
++    Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY,
++                    gfx.anisotropy_log2
++                        ? static_cast<AnisotropicFilteringMode>(
++                              std::clamp(*gfx.anisotropy_log2, 0, 4))
++                        : AnisotropicFilteringMode::Default);
++    OutputResamplingMode resampling = OutputResamplingMode::Default;
++    if (gfx.output_resampling == "bilinear")
++      resampling = OutputResamplingMode::Bilinear;
++    else if (gfx.output_resampling == "bicubic")
++      resampling = OutputResamplingMode::CatmullRom;
++    else if (gfx.output_resampling == "sharp_bilinear")
++      resampling = OutputResamplingMode::SharpBilinear;
++    else if (gfx.output_resampling == "area")
++      resampling = OutputResamplingMode::AreaSampling;
++    Config::SetBase(Config::GFX_ENHANCE_OUTPUT_RESAMPLING, resampling);
++    Config::SetBase(Config::MAIN_ENABLE_CHEATS, gfx.enable_cheats);
++  }
    const std::vector<std::string> audio_backends =
        AudioCommon::GetSoundBackends();
    if (impl->config.headless) {
-@@ -700,11 +711,13 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -700,11 +751,13 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
      recomp_source = StaticRecompModuleSource::Attached(
          reinterpret_cast<const StaticRecompModuleDesc *>(
              impl->config.module.descriptor));
@@ -66,11 +140,34 @@ index f9b5405..a8dd9a4 100644
    jit.SetStaticRecompModuleSource(std::move(recomp_source));
  
    s_runtime_active = true;
+@@ -732,10 +785,13 @@ Runtime::~Runtime() {
+   m_impl->state_hook = {};
+   if (m_impl->controllers_initialized)
+     UICommon::ShutdownControllers();
++  // Destroying a focused window sends it WM_KILLFOCUS, and the handler writes
++  // to Config. So the window has to go before UICommon::Shutdown clears Config.
++  s_platform = nullptr;
++  m_impl->platform.reset();
+   if (m_impl->ui_initialized)
+     UICommon::Shutdown();
+   std::lock_guard lock(s_runtime_mutex);
+-  s_platform = nullptr;
+   s_window_title.clear();
+   s_show_fps_in_title = true;
+   s_runtime_active = false;
 diff --git a/tools/frontend_config.cpp b/tools/frontend_config.cpp
-index 03740d4..aa807de 100644
+index 03740d416f07ca0d20a99c78a54d9ffb5950cdd1..3395e80962392926344e076585011e949ca1bb23 100644
 --- a/tools/frontend_config.cpp
 +++ b/tools/frontend_config.cpp
-@@ -38,8 +38,14 @@ std::string NormalizeGraphicsBackend(std::string value) {
+@@ -4,6 +4,7 @@
+ #include <cctype>
+ #include <charconv>
+ #include <fstream>
++#include <initializer_list>
+ #include <string_view>
+ 
+ namespace fs = std::filesystem;
+@@ -38,11 +39,22 @@ std::string NormalizeGraphicsBackend(std::string value) {
    const std::string lower = Lower(Trim(std::move(value)));
    if (lower == "vulkan")
      return "Vulkan";
@@ -85,7 +182,15 @@ index 03740d4..aa807de 100644
    return {};
  }
  
-@@ -86,6 +92,13 @@ const std::vector<ResolutionOption> &SupportedResolutions() {
++bool IsOneOf(std::string_view value,
++             std::initializer_list<std::string_view> choices) {
++  return std::ranges::find(choices, value) != choices.end();
++}
++
+ bool ParseBoolean(const std::string &value, bool *result) {
+   if (value == "true" || value == "1" || value == "yes" || value == "on") {
+     *result = true;
+@@ -86,6 +98,13 @@ const std::vector<ResolutionOption> &SupportedResolutions() {
  const std::vector<GraphicsBackendOption> &SupportedGraphicsBackends() {
    static const std::vector<GraphicsBackendOption> backends = {
        {"Vulkan", "Vulkan"},
@@ -99,7 +204,7 @@ index 03740d4..aa807de 100644
        {"OpenGL", "OGL"},
    };
    return backends;
-@@ -96,7 +109,7 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+@@ -96,7 +115,7 @@ ConfigResult LoadConfig(const fs::path &user_directory,
    const fs::path path = user_directory / "config.ini";
    if (!fs::exists(path) && create_if_missing) {
      std::string error;
@@ -108,7 +213,7 @@ index 03740d4..aa807de 100644
        return {.error = std::move(error)};
    }
  
-@@ -124,7 +137,7 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+@@ -124,7 +143,7 @@ ConfigResult LoadConfig(const fs::path &user_directory,
      else if (key == "backend" || key == "graphics_backend") {
        config.graphics_backend = NormalizeGraphicsBackend(raw_value);
        if (config.graphics_backend.empty())
@@ -117,7 +222,7 @@ index 03740d4..aa807de 100644
      }
      else if (key == "controller")
        config.controller = raw_value;
-@@ -140,6 +153,14 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+@@ -140,6 +159,40 @@ ConfigResult LoadConfig(const fs::path &user_directory,
      } else if (key == "fullscreen") {
        if (!ParseBoolean(value, &config.fullscreen))
          return {.error = "fullscreen must be true or false"};
@@ -129,24 +234,112 @@ index 03740d4..aa807de 100644
 +        config.shader_mode = value;
 +      else
 +        return {.error = "shader_mode must be hybrid or async_skip"};
++    } else if (key == "aspect_ratio") {
++      if (value == "auto" || value == "4:3" || value == "16:9" ||
++          value == "stretch")
++        config.aspect_ratio = value;
++      else
++        return {.error = "aspect_ratio must be auto, 4:3, 16:9 or stretch"};
++    } else if (key == "antialiasing") {
++      if (IsOneOf(value, {"none", "msaa2", "msaa4", "msaa8", "ssaa2", "ssaa4",
++                          "ssaa8"}))
++        config.antialiasing = value;
++      else
++        return {.error = "antialiasing must be none, msaa2, msaa4, msaa8, "
++                         "ssaa2, ssaa4 or ssaa8"};
++    } else if (key == "anisotropic_filtering") {
++      if (IsOneOf(value, {"default", "1x", "2x", "4x", "8x", "16x"}))
++        config.anisotropic_filtering = value;
++      else
++        return {.error = "anisotropic_filtering must be default, 1x, 2x, 4x, "
++                         "8x or 16x"};
++    } else if (key == "scaling_filter") {
++      if (IsOneOf(value, {"default", "bilinear", "bicubic", "sharp_bilinear",
++                          "area"}))
++        config.scaling_filter = value;
++      else
++        return {.error = "scaling_filter must be default, bilinear, bicubic, "
++                         "sharp_bilinear or area"};
      } else if (key == "nickname")
        config.netplay_nickname = raw_value;
      else if (key == "address")
-@@ -257,6 +278,9 @@ bool SaveConfig(const fs::path &user_directory, const ConfigResult &config,
+@@ -153,6 +206,14 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+           port > 65535)
+         return {.error = "netplay port must be between 1 and 65535"};
+       config.netplay_port = static_cast<std::uint16_t>(port);
++    } else if (key == "native_overlays") {
++      if (!ParseBoolean(value, &config.native_overlays))
++        return {.error = "native_overlays must be true or false"};
++    } else if (key == "netplay_native_overlays") {
++      if (!ParseBoolean(value, &config.netplay_native_overlays))
++        return {.error = "netplay_native_overlays must be true or false"};
++    } else if (key == "native_io") {
++      config.native_io = value;
+     } else if (key == "buffer") {
+       if (value != "auto") {
+         unsigned int frames = 0;
+@@ -182,6 +243,12 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+   if (!ValidNetplayAddress(config.netplay_address))
+     return {.error = "netplay address must be an IPv4 address or hostname"};
+ 
++  // "auto" lets Dolphin pick the largest native multiple that fits the window.
++  if (config.resolution == "auto") {
++    config.dolphin_scale = 0;
++    return config;
++  }
++
+   for (const ResolutionOption &option : SupportedResolutions()) {
+     if (config.resolution == option.text) {
+       config.dolphin_scale = option.dolphin_scale;
+@@ -203,7 +270,7 @@ ConfigResult LoadConfig(const fs::path &user_directory,
+   return {.error = "unsupported Dolphin internal resolution '" +
+                    config.resolution +
+                    "'; use a listed display resolution or an exact 640x528 "
+-                   "multiple up to 12x"};
++                   "multiple up to 12x, or auto"};
+ }
+ 
+ bool SaveConfig(const fs::path &user_directory, const ConfigResult &config,
+@@ -257,6 +324,18 @@ bool SaveConfig(const fs::path &user_directory, const ConfigResult &config,
         << "fullscreen=" << (config.fullscreen ? "true" : "false") << '\n'
         << "show_fps_in_title=" << (config.show_fps_in_title ? "true" : "false")
         << '\n'
 +       << "vsync=" << (config.vsync ? "true" : "false") << '\n'
 +       << "shader_mode=" << (config.shader_mode.empty() ? "hybrid" : config.shader_mode)
 +       << '\n'
++       << "aspect_ratio=" << (config.aspect_ratio.empty() ? "auto" : config.aspect_ratio)
++       << '\n'
++       << "antialiasing=" << (config.antialiasing.empty() ? "none" : config.antialiasing)
++       << '\n'
++       << "anisotropic_filtering="
++       << (config.anisotropic_filtering.empty() ? "default" : config.anisotropic_filtering)
++       << '\n'
++       << "scaling_filter="
++       << (config.scaling_filter.empty() ? "default" : config.scaling_filter) << '\n'
         << "[Input]\n";
    for (std::size_t i = 0; i < config.controllers.size() && i < 4; ++i) {
      if (config.controllers[i].find_first_of("\r\n") != std::string::npos) {
+@@ -270,7 +349,14 @@ bool SaveConfig(const fs::path &user_directory, const ConfigResult &config,
+        << "nickname=" << config.netplay_nickname << '\n'
+        << "address=" << config.netplay_address << '\n'
+        << "port=" << config.netplay_port << '\n'
+-       << "buffer=" << config.netplay_buffer << '\n';
++       << "buffer=" << config.netplay_buffer << '\n'
++       << "[Core]\n"
++       << "native_overlays=" << (config.native_overlays ? "true" : "false") << '\n';
++  if (!config.native_io.empty())
++    file << "native_io=" << config.native_io << '\n';
++  // Written only when on, so the default file stays the same.
++  if (config.netplay_native_overlays)
++    file << "netplay_native_overlays=true\n";
+   return true;
+ }
+ 
 diff --git a/tools/frontend_config.hpp b/tools/frontend_config.hpp
-index 3b18d05..33f87a0 100644
+index 3b18d05cc59ea3e15696ff0b212415ff5c6d26c6..5e7a3749c8e82d97b49236122bd3f519237beca1 100644
 --- a/tools/frontend_config.hpp
 +++ b/tools/frontend_config.hpp
-@@ -24,8 +24,10 @@ struct ConfigResult {
+@@ -24,12 +24,29 @@ struct ConfigResult {
    std::string graphics_backend = "Vulkan";
    std::string controller;
    std::vector<std::string> controllers;
@@ -156,6 +349,163 @@ index 3b18d05..33f87a0 100644
 +  bool fullscreen = true;
 +  bool vsync = false;
 +  std::string shader_mode = "hybrid";
++  // auto | 4:3 | 16:9 | stretch
++  std::string aspect_ratio = "auto";
++  // none | msaa2 | msaa4 | msaa8 | ssaa2 | ssaa4 | ssaa8
++  std::string antialiasing = "none";
++  // default | 1x | 2x | 4x | 8x | 16x
++  std::string anisotropic_filtering = "default";
++  // default | bilinear | bicubic | sharp_bilinear | area
++  std::string scaling_filter = "default";
    std::string netplay_nickname = "Player";
    std::string netplay_address = "127.0.0.1";
    std::uint16_t netplay_port = 2626;
+   std::string netplay_buffer = "auto";
++  // Use the library of recompiled overlays if there is one.
++  bool native_overlays = true;
++  // Netplay uses that library too (default off). Both players need the same
++  // library; the netplay check compares its stamp.
++  bool netplay_native_overlays = false;
++  // Parts of the console that native code replaces; empty: none.
++  std::string native_io;
+   std::string error;
+ 
+   explicit operator bool() const { return error.empty(); }
+diff --git a/tools/moderngekko_port.cpp b/tools/moderngekko_port.cpp
+index 631f9d73d5c8ef2b92c1bf386836dca59b73e69d..60513f3093dbbdce7cd1266044892291b8445d87 100644
+--- a/tools/moderngekko_port.cpp
++++ b/tools/moderngekko_port.cpp
+@@ -670,6 +670,18 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+       pgo_compile_flags += " -Werror=profile-instr-out-of-date";
+   }
+ 
++  std::string hook_list_identity;
++  if (!options.hook_list.empty())
++  {
++    const auto hook_list_hash = moderngekko::HashFileSha256(options.hook_list);
++    if (!hook_list_hash)
++    {
++      std::cerr << "can't read the hook list " << options.hook_list << '\n';
++      return std::nullopt;
++    }
++    hook_list_identity = "|hook_list=" + *hook_list_hash;
++  }
++
+   const std::string identity = std::string(RECOMPCORE_REVISION) + "|dolrecomp=" +
+       std::string(DOLRECOMP_REVISION) + "|module-abi=" +
+       std::to_string(MODERNGEKKO_MODULE_ABI_VERSION) + "|cpu-abi=" +
+@@ -678,7 +690,7 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+       (options.state_in_memory ? std::string("|state_in_memory=1") : std::string()) +
+       "|patches=" + patches.fingerprint + "|dolrecomp_binary=" +
+       *dolrecomp_hash + "|" + moderngekko::pgo::PgoCacheIdentity(options.pgo) +
+-      DolRecompCodegenIdentity();
++      DolRecompCodegenIdentity() + hook_list_identity;
+   std::ostringstream key_tail;
+   key_tail << std::hex << std::setfill('0') << std::setw(16) << Fnv1a(identity);
+   const std::string cache_key = game.dol_sha256 + "-" + key_tail.str();
+@@ -761,6 +773,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+                          " --backend=" + options.backend + " ";
+   if (options.state_in_memory)
+     generate += "--state-in-memory ";
++  if (!options.hook_list.empty())
++    generate += "--hook-list " + Quote(options.hook_list) + " ";
+   if (game.platform == moderngekko::GamePlatform::GameCube)
+     generate += "--cpu gekko --gamecube " + Quote(recomp_dol) + " " + Quote(generated_parent);
+   else
+@@ -1124,7 +1138,7 @@ int PgoRun(const char* argv0, const fs::path& root, BuildOptions options,
+ void Usage()
+ {
+   std::cerr << "usage: moderngekko-port inspect <game-root>\n"
+-               "       moderngekko-port build <game-root> [--backend c|llvm] [--state-in-memory] [--toolchain auto|clang|gcc|msvc] [--opt-level 0-3] [--output path]\n"
++               "       moderngekko-port build <game-root> [--backend c|llvm] [--state-in-memory] [--toolchain auto|clang|gcc|msvc] [--opt-level 0-3] [--hook-list path] [--output path]\n"
+                "       moderngekko-port run <game-root> [build options] [-- runner options]\n"
+                "       moderngekko-port pgo-run <game-root> [--backend c|llvm] [--toolchain auto|clang] [--opt-level 0-3]\n"
+                "               [--output path] [--profile-dir path] [--llvm-profdata path] [--keep-work]\n"
+diff --git a/tools/netplay_compatibility.cpp b/tools/netplay_compatibility.cpp
+index 54e16406a8a5851a82ccad4dd1ac9c148132c647..c576ac679ae1d41ccaeb653889f7c7a9bda36b43 100644
+--- a/tools/netplay_compatibility.cpp
++++ b/tools/netplay_compatibility.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <array>
+ #include <cstdint>
++#include <cstdlib>
+ #include <fstream>
+ #include <memory>
+ #include <span>
+@@ -141,12 +142,16 @@ std::string CompatibilityFingerprint(const RuntimeConfig &config,
+       module = "rejected";
+     }
+   }
++  std::string extra;
++  if (const char *value = std::getenv(MODERNGEKKO_NETPLAY_EXTRA_FINGERPRINT_ENV);
++      value && *value)
++    extra = std::string("|") + value;
+   return "moderngekko-netplay-8|" + Common::GetScmRevGitStr() + "|" +
+          game.disc_id + "|" + game.dol_sha256 + "|" + game.rel_sha256 + "|" +
+          game.assets_sha256 + "|" +
+          std::to_string(MODERNGEKKO_MODULE_ABI_VERSION) + "|" +
+          std::to_string(MODERNGEKKO_CPU_ABI_VERSION) + "|" +
+          std::to_string(sizeof(CPUState)) + "|" + module + "|" +
+-         ModsFingerprint(config);
++         ModsFingerprint(config) + extra;
+ }
+ } // namespace moderngekko::frontend
+diff --git a/tools/netplay_compatibility.hpp b/tools/netplay_compatibility.hpp
+index 4dcf61ed47abf37506cc8874cf7f065a3047a66b..f04e313641c11f29b9e1fabed5f8f06b643af754 100644
+--- a/tools/netplay_compatibility.hpp
++++ b/tools/netplay_compatibility.hpp
+@@ -5,6 +5,11 @@
+ 
+ #include <string>
+ 
++// The runner can add to the fingerprint through this environment variable, for
++// example the stamp of the overlay library when netplay uses it. Players whose
++// values differ are refused at the handshake.
++#define MODERNGEKKO_NETPLAY_EXTRA_FINGERPRINT_ENV "MODERNGEKKO_NETPLAY_EXTRA_FINGERPRINT"
++
+ namespace moderngekko::frontend {
+ std::string CompatibilityFingerprint(const RuntimeConfig &config,
+                                      const GameMetadata &game);
+diff --git a/tools/netplay_session.hpp b/tools/netplay_session.hpp
+index 7e8511b90b880a1bc6e9b85c1644874485cd6341..3924fd76caddc429765f588a0e2574d8e61cf373 100644
+--- a/tools/netplay_session.hpp
++++ b/tools/netplay_session.hpp
+@@ -4,6 +4,7 @@
+ #include "moderngekko/runtime.hpp"
+ 
+ #include <cstdint>
++#include <functional>
+ #include <string>
+ #include <vector>
+ 
+@@ -32,6 +33,8 @@ struct NetplayOptions {
+   std::string nickname = "Player";
+   std::string buffer = "auto";
+   std::vector<std::string> controllers;
++  // Called after each game runtime is created and before it runs (optional).
++  std::function<void()> on_runtime_created;
+ };
+ 
+ int RunNetplayLobby(RuntimeConfig runtime_config, ConfigResult frontend_config,
+diff --git a/tools/port_command_line.hpp b/tools/port_command_line.hpp
+index b59e7e9ab737ad21e2898740067d463c3e5692f5..ce68542518535b4b5edfe458079e7f9e5a666582 100644
+--- a/tools/port_command_line.hpp
++++ b/tools/port_command_line.hpp
+@@ -18,6 +18,7 @@ struct BuildOptions
+   std::string backend;
+   bool state_in_memory = false;
+   fs::path output;
++  fs::path hook_list;
+   std::vector<std::string> runner_arguments;
+   pgo::PgoBuildOptions pgo;
+   pgo::ManifestFacts pgo_facts;
+@@ -87,6 +88,8 @@ inline CommandLine ParseCommandLine(int argc, const char* const* argv,
+       parsed.build.state_in_memory = false;
+     else if (argument == "--opt-level" && i + 1 < argc)
+       parsed.build.opt_level = argv[++i];
++    else if (argument == "--hook-list" && i + 1 < argc)
++      parsed.build.hook_list = fs::path(argv[++i]);
+     else if (argument == "--output" && i + 1 < argc)
+       parsed.build.output = fs::path(argv[++i]);
+     else if (argument == "--profile-dir" && i + 1 < argc && is_pgo_run)

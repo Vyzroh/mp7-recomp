@@ -1,0 +1,482 @@
+// Native AI, ARAM and DSP functions, and the shadow comparison. Host-neutral:
+// everything outside guest memory goes through AudioHost (audio_host.hpp).
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "audio_hle.hpp"
+
+#include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <vector>
+
+#include "audio_host.hpp"
+#include "audio_hle_internal.hpp"
+#include "ax_mixer.hpp"
+#include "shadow_memory.hpp"
+
+namespace gp7audio {
+namespace {
+
+// The library's variables, relative to r13 (GP7E01 revision 1, from the disassembly).
+constexpr s32 kDspInitialized = -27736;  // DSPInit's "already done" flag
+
+// ARAM DMA: Dolphin's measured rate, 246 cycles per 32 bytes.
+constexpr u64 kAramCyclesPer32Bytes = 246;
+// Dolphin raises the AI interrupt this long after the DMA is switched on.
+constexpr int kAiStartInterruptCycles = 200;
+
+u32 Read32(CPUState *cpu, u32 address) {
+  const u32 offset = address & 0x3FFFFFFFu;
+  if (offset > cpu->ram_size || 4 > cpu->ram_size - offset)
+    return 0;
+  const u8 *p = cpu->ram + offset;
+  return static_cast<u32>(p[0]) << 24 | static_cast<u32>(p[1]) << 16 |
+         static_cast<u32>(p[2]) << 8 | p[3];
+}
+u32 Small(CPUState *cpu, s32 offset) { return cpu->gpr[13] + static_cast<u32>(offset); }
+
+bool Logging() {
+  static const bool on = [] {
+    const char *value = std::getenv("GP7AUDIO_LOG");
+    return value && *value && *value != '0';
+  }();
+  return on;
+}
+
+// Every finished AI buffer, for comparisons between the two paths.
+class Dump {
+public:
+  void Open(const char *path) {
+    m_file = std::fopen(path, "wb");
+    if (m_file)
+      std::fwrite("GP7AUDMP\1\0\0\0", 1, 12, m_file);
+    else
+      std::fprintf(stderr, "[audio] can't write %s\n", path);
+  }
+  ~Dump() {
+    if (m_file)
+      std::fclose(m_file);
+  }
+  // At each AIInitDMA call, the buffer given two calls earlier has finished
+  // playing (the DMA latches a buffer when the previous one ends). The same rule
+  // is used on both paths, so their files line up.
+  void OnInitDma(AudioHost &host, u32 start, u32 length) {
+    if (!m_file)
+      return;
+    if (m_count >= 2) {
+      const Buffer &done = m_history[m_count % 2];
+      u8 *ram = host.Ram();
+      const u32 size = host.RamSize();
+      if (done.start <= size && done.length <= size - done.start) {
+        const u32 sequence = static_cast<u32>(m_count - 2);
+        const u64 ticks = host.Ticks();
+        std::fwrite(&sequence, 4, 1, m_file);
+        std::fwrite(&done.start, 4, 1, m_file);
+        std::fwrite(&done.length, 4, 1, m_file);
+        std::fwrite(&ticks, 8, 1, m_file);
+        std::fwrite(ram + done.start, 1, done.length, m_file);
+      }
+    }
+    m_history[m_count % 2] = {start, length};
+    ++m_count;
+  }
+
+private:
+  struct Buffer {
+    u32 start = 0, length = 0;
+  };
+  std::FILE *m_file = nullptr;
+  Buffer m_history[2];
+  u64 m_count = 0;
+};
+
+struct Stats {
+  u64 command_lists = 0;
+  u64 shadow_frames = 0;
+  u64 shadow_bytes = 0;
+  u64 shadow_different_bytes = 0;
+  u64 shadow_bad_frames = 0;
+  u64 ai_buffers = 0;
+  u64 aram_transfers = 0;
+  u64 aram_bytes = 0;
+  // Time between AIInitDMA calls, which follow the AI interrupt.
+  u64 init_dma_calls = 0;
+  u64 init_dma_last = 0;
+  u64 init_dma_min = std::numeric_limits<u64>::max();
+  u64 init_dma_max = 0;
+  u64 init_dma_sum = 0;
+  u64 init_dma_samples = 0;
+};
+
+struct State {
+  Mode mode = Mode::Native;
+  std::unique_ptr<AudioHost> host;
+  Stats stats;
+  Dump dump;
+
+  // Native mode.
+  DirectMemory memory;
+  Aram aram;
+  std::unique_ptr<AxMixer> mixer;
+  std::unique_ptr<AudioSink> sink;
+  struct {
+    u32 start = 0, blocks = 0;          // what AIInitDMA set
+    u32 current_start = 0, current_blocks = 0;  // the buffer that plays
+    bool enabled = false;
+  } ai;
+  u32 aram_busy = 0;  // pending transfers
+  std::vector<s16> out;
+
+  // Shadow mode.
+  bool attached = false;
+  ShadowMemory shadow_memory;
+  Aram shadow_aram;
+  std::unique_ptr<AxMixer> shadow;
+
+  u32 ai_block_cycles = 0;
+
+  // At exit the emulator may be gone already: print, then leave the host objects alone.
+  ~State() {
+    PrintStats();
+    (void)sink.release();
+    (void)host.release();
+  }
+};
+State *s_state = nullptr;
+State &Ready();
+
+void RaiseDsp(void *, int cycles) { s_state->host->Raise(Irq::Dsp, cycles); }
+void IgnoreRaise(void *, int) {}
+
+void InitDmaTiming(State &st) {
+  const u64 now = st.host->Ticks();
+  if (st.stats.init_dma_calls++ > 0) {
+    const u64 delta = now - st.stats.init_dma_last;
+    st.stats.init_dma_min = std::min(st.stats.init_dma_min, delta);
+    st.stats.init_dma_max = std::max(st.stats.init_dma_max, delta);
+    st.stats.init_dma_sum += delta;
+    ++st.stats.init_dma_samples;
+  }
+  st.stats.init_dma_last = now;
+}
+
+// ---- AI DMA (native) ----
+
+u32 AiStart(CPUState *cpu) { return cpu->gpr[3] & 0x03FFFFE0u; }
+u32 AiBlocks(CPUState *cpu) { return (cpu->gpr[4] >> 5) & 0x7FFFu; }
+
+// Cycles until the `blocks`-th AI block tick after now. The emulator consumes one
+// 32-byte block per tick on a grid that starts at boot [assumed: at tick 0].
+s64 CyclesToGrid(AudioHost &host, u32 blocks) {
+  const u64 period = host.AiBlockCycles();
+  const u64 now = host.Ticks();
+  const u64 next_tick = (now / period + 1) * period;
+  return static_cast<s64>(next_tick - now + (std::max<u32>(blocks, 1) - 1) * period);
+}
+
+void AiLatch(State &st) {
+  st.ai.current_start = st.ai.start;
+  st.ai.current_blocks = st.ai.blocks;
+}
+
+void AiBufferEnd(State &st) {
+  if (!st.ai.enabled)
+    return;
+  ++st.stats.ai_buffers;
+  // The buffer that finished goes to the host. It is big-endian, right first.
+  const u32 bytes = st.ai.current_blocks * 32;
+  if (st.sink && bytes) {
+    const u8 *src = st.memory.ReadRange(st.ai.current_start, bytes);
+    if (src) {
+      const u32 frames = bytes / 4;
+      st.out.resize(frames * 2);
+      for (u32 i = 0; i < frames; ++i) {
+        st.out[2 * i + 0] = static_cast<s16>(src[4 * i + 2] << 8 | src[4 * i + 3]);  // left
+        st.out[2 * i + 1] = static_cast<s16>(src[4 * i + 0] << 8 | src[4 * i + 1]);  // right
+      }
+      st.sink->Push(st.out.data(), frames);
+    }
+  }
+  AiLatch(st);
+  st.host->Raise(Irq::AiDma, 0);
+  // On the grid again, so that a late event does not move the following ones.
+  st.host->Schedule(Event::AiBufferEnd, CyclesToGrid(*st.host, st.ai.current_blocks));
+}
+
+bool AIInitDMA(mp7::host::Host &, CPUState *cpu) {
+  State &st = Ready();
+  InitDmaTiming(st);
+  st.dump.OnInitDma(*st.host, AiStart(cpu), AiBlocks(cpu) * 32);
+  if (st.mode != Mode::Native)
+    return false;
+  st.ai.start = AiStart(cpu);
+  st.ai.blocks = AiBlocks(cpu);
+  return true;
+}
+
+bool AIStartDMA(mp7::host::Host &, CPUState *) {
+  State &st = Ready();
+  if (!st.ai.enabled) {
+    st.ai.enabled = true;
+    AiLatch(st);
+    st.host->Raise(Irq::AiDma, kAiStartInterruptCycles);
+    st.host->Cancel(Event::AiBufferEnd);
+    st.host->Schedule(Event::AiBufferEnd, CyclesToGrid(*st.host, st.ai.current_blocks));
+  }
+  return true;
+}
+
+bool AIStopDMA(mp7::host::Host &, CPUState *) {
+  State &st = Ready();
+  st.ai.enabled = false;
+  st.host->Cancel(Event::AiBufferEnd);
+  return true;
+}
+
+bool AIGetDMAStartAddr(mp7::host::Host &, CPUState *cpu) {
+  cpu->gpr[3] = Ready().ai.start;
+  return true;
+}
+
+// Observed in both modes: a new AIInit (boot or restart) stops the old DMA.
+bool AIInit(mp7::host::Host &, CPUState *) {
+  State &st = Ready();
+  if (st.mode == Mode::Native) {
+    st.ai.enabled = false;
+    st.host->Cancel(Event::AiBufferEnd);
+  }
+  return false;
+}
+
+// ---- ARAM DMA (native) ----
+
+bool ARStartDMA(mp7::host::Host &, CPUState *cpu) {
+  State &st = Ready();
+  const bool to_main = cpu->gpr[3] & 1;
+  u32 main = cpu->gpr[4] & 0x03FFFFE0u;
+  u32 aram = cpu->gpr[5] & 0x03FFFFE0u;
+  u32 count = cpu->gpr[6] & 0x03FFFFE0u;
+  ++st.stats.aram_transfers;
+  st.stats.aram_bytes += count;
+  ++st.aram_busy;
+  st.host->Schedule(Event::AramDone, static_cast<s64>(count / 32 * kAramCyclesPer32Bytes));
+  // Copied at once, 8 bytes at a time, as Dolphin does.
+  if (aram < st.aram.mask + 1u) {
+    for (; count; count -= 8, main += 8, aram += 8) {
+      u8 *ram = st.memory.WriteRange(main, 8);
+      if (!ram)
+        continue;
+      u8 *ar = st.aram.data + (aram & st.aram.mask);
+      if (to_main)
+        std::memcpy(ram, ar, 8);
+      else
+        std::memcpy(ar, ram, 8);
+    }
+  }
+  return true;
+}
+
+bool ARGetDMAStatus(mp7::host::Host &, CPUState *cpu) {
+  cpu->gpr[3] = Ready().aram_busy ? 0x200 : 0;
+  return true;
+}
+
+// ---- DSP mailbox ----
+
+bool DSPInit(mp7::host::Host &, CPUState *cpu) {
+  State &st = Ready();
+  // CARDInit calls it too; the library returns early the second time.
+  if (Read32(cpu, Small(cpu, kDspInitialized)) != 1) {
+    if (st.mixer)
+      st.mixer->Reset();
+    if (st.shadow)
+      st.shadow->Reset();
+  }
+  return false;
+}
+
+void ShadowCompare(State &st) {
+  if (!st.shadow_memory.Dirty())
+    return;
+  const auto result = st.shadow_memory.CompareAndReset();
+  ++st.stats.shadow_frames;
+  st.stats.shadow_bytes += result.written;
+  st.stats.shadow_different_bytes += result.different;
+  if (result.different && (st.stats.shadow_bad_frames++ < 10 || Logging())) {
+    std::fprintf(stderr,
+                 "[audio] shadow: frame %" PRIu64 ": %" PRIu64 " of %" PRIu64
+                 " bytes differ, first at 0x%08X (emulator %02X, native %02X)\n",
+                 st.stats.shadow_frames, result.different, result.written, result.first_address,
+                 result.expected, result.got);
+  }
+}
+
+bool DSPCheckMailToDSP(mp7::host::Host &, CPUState *cpu) {
+  State &st = Ready();
+  if (st.mode == Mode::Shadow) {
+    ShadowCompare(st);
+    return false;
+  }
+  cpu->gpr[3] = 0;  // the mail is taken at once
+  return true;
+}
+
+bool DSPCheckMailFromDSP(mp7::host::Host &, CPUState *cpu) {
+  State &st = Ready();
+  if (st.mode != Mode::Native)
+    return false;
+  cpu->gpr[3] = st.mixer->Out().HasMail() ? 1 : 0;
+  return true;
+}
+
+bool DSPReadMailFromDSP(mp7::host::Host &, CPUState *cpu) {
+  State &st = Ready();
+  if (st.mode != Mode::Native)
+    return false;
+  cpu->gpr[3] = st.mixer->Out().Read();
+  return true;
+}
+
+bool DSPSendMailToDSP(mp7::host::Host &, CPUState *cpu) {
+  State &st = Ready();
+  const u32 mail = cpu->gpr[3];
+  if (st.mode == Mode::Shadow) {
+    // The emulator handles this mail when the guest writes it, right after this.
+    ShadowCompare(st);
+    st.shadow_aram = st.host->GetAram();
+    st.shadow_aram.writable = false;
+    st.shadow->HandleMail(mail);
+    st.shadow->Out().Clear();  // its answers are not used
+    return false;
+  }
+  st.mixer->HandleMail(mail);
+  return true;
+}
+
+} // namespace
+
+void OnEvent(Event event) {
+  State &st = Ready();
+  switch (event) {
+  case Event::AiBufferEnd:
+    AiBufferEnd(st);
+    break;
+  case Event::AramDone:
+    if (st.aram_busy)
+      --st.aram_busy;
+    st.host->Raise(Irq::AramDma, 0);
+    break;
+  case Event::Count:
+    break;
+  }
+}
+
+void PrintStats() {
+  if (!s_state || !s_state->host)
+    return;
+  State &st = *s_state;
+  const Stats &s = st.stats;
+  std::fprintf(stderr, "[audio] mode: %s\n", st.mode == Mode::Native ? "native" : "shadow");
+  if (s.init_dma_samples) {
+    std::fprintf(stderr,
+                 "[audio] AIInitDMA: %" PRIu64 " calls, %" PRIu64 " to %" PRIu64
+                 " cycles apart, mean %" PRIu64 " (expected %u)\n",
+                 s.init_dma_calls, s.init_dma_min, s.init_dma_max,
+                 s.init_dma_sum / s.init_dma_samples, st.ai_block_cycles * 20);
+  }
+  const AxMixer *mixer = st.mode == Mode::Native ? st.mixer.get() : st.shadow.get();
+  if (mixer) {
+    const auto &m = mixer->GetStats();
+    std::fprintf(stderr,
+                 "[audio] mixer: %" PRIu64 " command lists, program CRC %08X%s, %" PRIu64
+                 " unknown mails, coefficients %s\n",
+                 m.command_lists, m.last_crc, m.wrong_program ? " (not supported)" : "",
+                 m.unknown_mails, mixer->HasCoefficients() ? "loaded" : "missing");
+  }
+  if (st.mode == Mode::Shadow) {
+    std::fprintf(stderr,
+                 "[audio] shadow: %" PRIu64 " frames compared, %" PRIu64 " with differences, %" PRIu64
+                 " of %" PRIu64 " bytes differ\n",
+                 s.shadow_frames, s.shadow_bad_frames, s.shadow_different_bytes, s.shadow_bytes);
+  } else {
+    std::fprintf(stderr,
+                 "[audio] native: %" PRIu64 " AI buffers, %" PRIu64 " ARAM transfers (%" PRIu64
+                 " bytes)\n",
+                 s.ai_buffers, s.aram_transfers, s.aram_bytes);
+  }
+}
+
+void Setup(std::unique_ptr<AudioHost> host, Mode mode, std::vector<mp7::host::Function> *functions) {
+  static State state;
+  if (s_state) {
+    std::fprintf(stderr, "[audio] audio and audio-shadow can't both be on; using the first\n");
+    return;
+  }
+  s_state = &state;
+  state.mode = mode;
+  state.host = std::move(host);
+  if (const char *path = std::getenv("GP7AUDIO_DUMP"); path && *path)
+    state.dump.Open(path);
+
+  auto add = [functions](u32 address, mp7::host::Handler handler, const char *name) {
+    functions->push_back({address, handler, name});
+  };
+  // Observed in both modes (the handlers return false where nothing is replaced).
+  add(0x800B1D54, AIInitDMA, "AIInitDMA");
+  add(0x800B2140, AIInit, "AIInit");
+  add(0x800B4590, DSPInit, "DSPInit");
+  add(0x800B4544, DSPCheckMailToDSP, "DSPCheckMailToDSP");
+  add(0x800B457C, DSPSendMailToDSP, "DSPSendMailToDSP");
+  if (mode == Mode::Native) {
+    add(0x800B1DDC, AIStartDMA, "AIStartDMA");
+    add(0x800B1DF4, AIStopDMA, "AIStopDMA");
+    add(0x800B1E0C, AIGetDMAStartAddr, "AIGetDMAStartAddr");
+    add(0x800B2690, ARStartDMA, "ARStartDMA");
+    add(0x800B2654, ARGetDMAStatus, "ARGetDMAStatus");
+    add(0x800B4554, DSPCheckMailFromDSP, "DSPCheckMailFromDSP");
+    add(0x800B4564, DSPReadMailFromDSP, "DSPReadMailFromDSP");
+  }
+}
+
+// After the core has memory (first handler call or host start).
+void Attach() {
+  State &st = *s_state;
+  st.ai_block_cycles = st.host->AiBlockCycles();
+  if (st.mode == Mode::Native) {
+    if (st.mixer)
+      return;
+    st.memory.Set(st.host->Ram(), st.host->RamSize());
+    st.aram = st.host->GetAram();
+    st.mixer = std::make_unique<AxMixer>(&st.memory, &st.aram);
+    st.mixer->LoadCoefficients(st.host->CoefficientPaths());
+    st.mixer->Out().SetRaise(RaiseDsp, nullptr);
+    st.mixer->Reset();
+    // 108 MHz / 3,372: the console's "32 kHz".
+    st.sink = st.host->MakeSink(32028);
+  } else {
+    if (st.shadow)
+      return;
+    st.shadow_memory.Attach(st.host->Ram(), st.host->RamSize());
+    st.shadow_aram = st.host->GetAram();
+    st.shadow_aram.writable = false;
+    st.shadow = std::make_unique<AxMixer>(&st.shadow_memory, &st.shadow_aram);
+    st.shadow->LoadCoefficients(st.host->CoefficientPaths());
+    st.shadow->Out().SetRaise(IgnoreRaise, nullptr);
+    st.shadow->Reset();
+  }
+}
+
+namespace {
+State &Ready() {
+  if (!s_state->attached) {
+    s_state->attached = true;
+    Attach();
+  }
+  return *s_state;
+}
+} // namespace
+
+} // namespace gp7audio

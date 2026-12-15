@@ -1,8 +1,732 @@
+diff --git a/GXRuntime/src/core/cpu.c b/GXRuntime/src/core/cpu.c
+index 345b9602dd02a9f93d5957ff0a9fbb1a4b4f1598..9f4738ca9f86a89b3ad4de0e66489f396293dde3 100644
+--- a/GXRuntime/src/core/cpu.c
++++ b/GXRuntime/src/core/cpu.c
+@@ -24,7 +24,7 @@
+  * offset (into cpu->ram) about to be written, `size` the width in bytes. */
+ PPCMemWriteJournal g_mem_write_journal = NULL;
+ void* g_mem_write_journal_user = NULL;
+-#if defined(_MSC_VER)
++#if defined(_WIN32)
+ __declspec(dllexport) void ppc_set_mem_write_journal(PPCMemWriteJournal fn, void* user) {
+ #else
+ __attribute__((visibility("default"))) void ppc_set_mem_write_journal(PPCMemWriteJournal fn, void* user) {
+@@ -33,6 +33,18 @@ __attribute__((visibility("default"))) void ppc_set_mem_write_journal(PPCMemWrit
+     g_mem_write_journal_user = user;
+ }
+ 
++/* --- Host replacements for guest functions (NOT part of the CPU ABI) --------
++ * Code generated with a hook list asks this callback at each listed address.
++ * NULL unless the chassis installs one by name, like the journal above. */
++int (*ppc_hle_hook)(CPUState* cpu, u32 address) = NULL;
++#if defined(_WIN32)
++__declspec(dllexport) void ppc_set_hle_hook(int (*hook)(CPUState* cpu, u32 address)) {
++#else
++__attribute__((visibility("default"))) void ppc_set_hle_hook(int (*hook)(CPUState* cpu, u32 address)) {
++#endif
++    ppc_hle_hook = hook;
++}
++
+ bool cpu_init(CPUState* cpu) {
+     memset(cpu, 0, sizeof(*cpu));
+ 
+@@ -114,7 +126,7 @@ void ppc_lazy_fp_set_enabled(bool enabled) {
+    turn guest recursion into host recursion, and the chunk headers declare this
+    extern so all ~180 chunk translation units share one counter -- as a static
+    in the header each would get its own and the guard would bound nothing.
+-   It lives here because the C backend compiles only chunks/*.c, so generated.c
++   It lives here because the C backend compiles only the chunk files, so generated.c
+    is not linked and cannot hold the definition. */
+ unsigned dolrecomp_call_depth = 0;
+ 
+diff --git a/GXRuntime/src/core/cpu_interpreter_float.c b/GXRuntime/src/core/cpu_interpreter_float.c
+index a73f961a0332c14e5970dbbb8f1028f179433304..7929f451d037eeb1f895a6016e6b15702d1a4370 100644
+--- a/GXRuntime/src/core/cpu_interpreter_float.c
++++ b/GXRuntime/src/core/cpu_interpreter_float.c
+@@ -304,7 +304,7 @@ bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
+                 result = f64_value(bits);
+             }
+         }
+-        result = (f64)(f32)result;
++        result = (f64)force_single(cpu, result);
+     }
+ 
+     if (isnan(result)) {
+@@ -335,6 +335,8 @@ bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
+         clear_fifr(cpu);
+     }
+ 
++    if (single && isnan(result))
++        result = (f64)(f32)result; /* a single keeps 23 fraction bits */
+     if (negative && !isnan(result))
+         result = -result;
+     set_fprf(cpu, single ? classify_f32((f32)result) : classify_f64(result));
+diff --git a/Source/Core/Core/CMakeLists.txt b/Source/Core/Core/CMakeLists.txt
+index f30654ce5d07c00a821e7e9481b8aad218f2bfd0..59211e46bb1a6bb0389e99e1b053c6be88622a28 100644
+--- a/Source/Core/Core/CMakeLists.txt
++++ b/Source/Core/Core/CMakeLists.txt
+@@ -615,7 +615,14 @@ add_library(core
+   PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
+   PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+   PowerPC/StaticRecomp/StaticRecompCore.h
++  PowerPC/StaticRecomp/StaticRecompCoverage.cpp
++  PowerPC/StaticRecomp/StaticRecompCoverage.h
+   PowerPC/StaticRecomp/StaticRecompModuleSource.h
++  PowerPC/StaticRecomp/StaticRecompOverlayABI.h
++  PowerPC/StaticRecomp/StaticRecompHle.cpp
++  PowerPC/StaticRecomp/StaticRecompHle.h
++  PowerPC/StaticRecomp/StaticRecompOverlays.cpp
++  PowerPC/StaticRecomp/StaticRecompOverlays.h
+   PowerPC/StaticRecomp/StaticRecompLockstep.cpp
+   PowerPC/StaticRecomp/StaticRecompLockstep.h
+   PowerPC/StaticRecomp/StaticRecompLockstep_Trampolines.cpp
+diff --git a/Source/Core/Core/HW/EXI/EXI.cpp b/Source/Core/Core/HW/EXI/EXI.cpp
+index ba3e88f80d24e46125a6609f3f06d2d962ba3c58..1d8bd6cc72bdb691ed88d32f48a7e705e6a869bf 100644
+--- a/Source/Core/Core/HW/EXI/EXI.cpp
++++ b/Source/Core/Core/HW/EXI/EXI.cpp
+@@ -130,7 +130,9 @@ void ExpansionInterfaceManager::Init(const Sram* override_sram)
+     const u32 rtc_bias = sram.settings.rtc_bias;
+     const u32 sram_language = static_cast<u32>(sram.settings.language);
+     const u64 format_time =
+-        Common::Timer::GetLocalTimeSinceJan1970() - ExpansionInterface::CEXIIPL::GC_EPOCH;
++        (CEXIIPL::GetReplayClock() != 0 ? CEXIIPL::GetReplayClock() :
++                                          Common::Timer::GetLocalTimeSinceJan1970()) -
++        ExpansionInterface::CEXIIPL::GC_EPOCH;
+ 
+     for (u32 i = 0; i < MAX_EXI_CHANNELS; i++)
+     {
+diff --git a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp
+index 7bb21ca7b706a9f77314f6f7b046805e7ce6295f..e2074bbe3f76b0c5b72093b1a07d335f3dfc962c 100644
+--- a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp
++++ b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp
+@@ -398,6 +398,18 @@ void CEXIIPL::TransferByte(u8& data)
+   }
+ }
+ 
++static u64 s_replay_clock_start = 0;
++
++void CEXIIPL::SetReplayClock(u64 start_time)
++{
++  s_replay_clock_start = start_time;
++}
++
++u64 CEXIIPL::GetReplayClock()
++{
++  return s_replay_clock_start;
++}
++
+ u32 CEXIIPL::GetEmulatedTime(Core::System& system, u32 epoch)
+ {
+   u64 ltime = 0;
+@@ -417,6 +429,11 @@ u32 CEXIIPL::GetEmulatedTime(Core::System& system, u32 epoch)
+     // let's keep time moving forward, regardless of what it starts at
+     ltime += system.GetCoreTiming().GetTicks() / system.GetSystemTimers().GetTicksPerSecond();
+   }
++  else if (s_replay_clock_start != 0)
++  {
++    ltime = s_replay_clock_start +
++            system.GetCoreTiming().GetTicks() / system.GetSystemTimers().GetTicksPerSecond();
++  }
+   else
+   {
+     ASSERT(!Core::WantsDeterminism());
+diff --git a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h
+index 998362129399f341c27f8bf3be614357a8cbfa99..5cb53d7b03ca59e85f00c1c45977ca1152c9f663 100644
+--- a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h
++++ b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h
+@@ -27,6 +27,11 @@ public:
+   static constexpr u32 GC_EPOCH = 0x386D4380;  // 2000-01-01 00:00:00
+ 
+   static u32 GetEmulatedTime(Core::System& system, u32 epoch);
++
++  // Runs the clock from emulated time instead of the host's, starting at this Unix time, so
++  // that replays repeat exactly. Zero (the default) follows the host. Set before booting.
++  static void SetReplayClock(u64 start_time);
++  static u64 GetReplayClock();
+   static u64 NetPlay_GetEmulatedTime();
+ 
+   static void Descrambler(u8* data, u32 size);
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+index e3581cc9386ed6e9485993b7f7231f65a0cd239b..326840703d7a28208ca685a3999c69bbd84c7c97 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+@@ -4,10 +4,12 @@
+ #include "Core/PowerPC/StaticRecomp/StaticRecompCore.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <sstream>
++#include <thread>
+ 
+ #include "Common/Config/Config.h"
+ #include "Common/DynamicLibrary.h"
+@@ -16,6 +18,7 @@
+ #include "Core/Config/MainSettings.h"
+ #include "Core/Config/StaticRecompSettings.h"
+ #include "Core/Config/ConfigManager.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompHle.h"
+ #include "Core/PowerPC/StaticRecomp/StaticRecompLockstep.h"
+ #include "Core/System.h"
+ 
+@@ -129,11 +132,65 @@ bool StaticRecompCore::ShouldYieldAt(u32 address)
+   if (m_host_call_passthrough && m_host_call_passthrough_pc == address)
+   {
+     m_host_call_passthrough = false;
++    RecordJitBlock(address);
+     return false;
+   }
+   if (m_module_active && DispatchableAt(address))
+     return true;
+-  return IsHostCallAddress(address);
++  if (IsHostCallAddress(address))
++    return true;
++  RecordJitBlock(address);
++  return false;
++}
++
++// The fallback JIT never links blocks, so its dispatcher asks ShouldYieldAt
++// before every block. A block is counted twice when it is first compiled,
++// because the dispatcher runs again afterwards.
++void StaticRecompCore::RecordJitBlock(u32 address)
++{
++  ++m_jit_blocks;
++  if (!m_coverage.IsEnabled() && !StaticRecompCoverage::IsNativeRequired())
++    return;
++
++  StaticRecompMiss reason = StaticRecompMiss::Uncovered;
++  const int chunk = ChunkIndexOf(address);
++  if (IsForcedFallbackAddress(address))
++    reason = StaticRecompMiss::ForcedFallback;
++  else if (IsHostCallAddress(address))
++    reason = StaticRecompMiss::HostCall;
++  else if (chunk >= 0 ||
++           (m_overlays.IsLoaded() && m_overlays.Find(address, m_system.GetPPCState().msr.Hex, m_guest.ram,
++                                         m_guest.ram_size) == StaticRecompOverlays::Lookup::Mismatch))
++    reason = StaticRecompMiss::ChunkMismatch;
++  else if (address < m_guest.ram_size && ChunkIndexOf(address | 0x80000000u) >= 0)
++    reason = StaticRecompMiss::RealMode;
++  RecordFallback(address, reason);
++}
++
++std::string StaticRecompCore::DescribeMiss(u32 address) const
++{
++  std::string text;
++  if (const std::string place = m_overlays.Describe(address); !place.empty())
++    text += " in " + place;
++  char registers[64];
++  std::snprintf(registers, sizeof(registers), ", last native code 0x%08X, LR 0x%08X",
++                m_last_native_pc, m_guest.lr);
++  text += registers;
++  if (const std::string caller = m_overlays.Describe(m_guest.lr); !caller.empty())
++    text += " (" + caller + ")";
++  return text;
++}
++
++bool StaticRecompCore::StopAtMiss(const CPU::State* state)
++{
++  const u32 pc = m_system.GetPPCState().pc;
++  if (!StaticRecompCoverage::IsNativeRequired() || !m_module_active || m_host_call_passthrough ||
++      DispatchableAt(pc))
++    return false;
++  RecordJitBlock(pc);
++  while (*state == CPU::State::Running)
++    std::this_thread::sleep_for(std::chrono::milliseconds(1));
++  return true;
+ }
+ 
+ StaticRecompCore::StaticRecompCore(Core::System& system, StaticRecompModuleSource module_source)
+@@ -148,6 +205,9 @@ void StaticRecompCore::Init()
+   g_static_recomp_core = this;
+   RefreshConfig();
+   m_collect_dispatch_samples = std::getenv("STATICRECOMP_DISPATCH_SAMPLES") != nullptr;
++  const char* native_spr = std::getenv("STATICRECOMP_NATIVE_SPR");
++  m_native_spr = StaticRecompCoverage::IsNativeRequired() ||
++                 (native_spr && *native_spr != '\0' && *native_spr != '0');
+   const char* fallback_override = std::getenv("STATICRECOMP_FALLBACK_RANGES");
+   std::istringstream fallback_ranges(fallback_override ? fallback_override :
+                                                          Config::Get(Config::MAIN_STATICRECOMP_FALLBACK_RANGES));
+@@ -171,8 +231,8 @@ void StaticRecompCore::Init()
+   m_guest.external_read32 = HookExternalRead32;
+   m_guest.external_write32 = HookExternalWrite32;
+   m_guest.external_pointer = HookExternalPointer;
+-  m_guest.spr_read = HookSPRRead;
+-  m_guest.spr_write = HookSPRWrite;
++  m_guest.spr_read = HookGuestSPRRead;
++  m_guest.spr_write = HookGuestSPRWrite;
+   m_guest.cache_control = HookCacheControl;
+   m_guest.instruction_fallback = HookInstructionFallback;
+   m_guest.host_call = m_module_source.host_call ? HookHostCall : nullptr;
+@@ -203,12 +263,17 @@ void StaticRecompCore::Shutdown()
+   g_static_recomp_core = nullptr;
+   std::fprintf(stderr,
+                "[staticrecomp] shutdown: native=%llu fallback=%llu native_exc=%llu hook_fb=%llu "
+-               "smc_failed=%u verifications=%llu reverify_events=%llu bursts=%llu cycles=%llu\n",
++               "smc_failed=%u verifications=%llu reverify_events=%llu bursts=%llu cycles=%llu "
++               "jit_blocks=%llu hook_interp=%llu\n",
+                (unsigned long long)m_native_dispatches, (unsigned long long)m_fallback_steps,
+                (unsigned long long)m_native_exceptions,
+                (unsigned long long)m_hook_fallback_instructions, m_failed_chunks,
+                (unsigned long long)m_verifications, (unsigned long long)m_reverify_events,
+-               (unsigned long long)m_bursts, (unsigned long long)m_charged_cycles);
++               (unsigned long long)m_bursts, (unsigned long long)m_charged_cycles,
++               (unsigned long long)m_jit_blocks, (unsigned long long)m_hook_interpreted);
++  m_overlays.PrintStats();
++  StaticRecompHle::PrintStats();
++  m_coverage.Finish(m_charged_cycles);
+   std::vector<std::pair<u32, u64>> dispatch_samples(m_dispatch_samples.begin(),
+                                                     m_dispatch_samples.end());
+   std::sort(dispatch_samples.begin(), dispatch_samples.end(),
+@@ -229,6 +294,7 @@ void StaticRecompCore::Shutdown()
+   m_lockstep_verifier.reset();
+   m_block_cache.Shutdown();
+   m_module = nullptr;
++  m_overlays.Unload();
+   if (m_library.IsOpen())
+     m_library.Close();
+ 
+@@ -341,6 +407,19 @@ void StaticRecompCore::LoadModule()
+ 
+   std::fprintf(stderr, "[staticrecomp] module loaded: %s entry=0x%08X\n", path.c_str(),
+                desc->entry_point);
++  m_overlays.Load(desc->game_id);
++  const auto set_hle_hook = [](void* symbol, const char* library) {
++    StaticRecompHle::Attach(reinterpret_cast<StaticRecompHle::SetHook>(symbol), library);
++  };
++  set_hle_hook(m_library.IsOpen() ? m_library.GetSymbolAddress("ppc_set_hle_hook") : nullptr,
++               "the recompiled module");
++  if (m_overlays.IsLoaded())
++    set_hle_hook(m_overlays.GetSymbol("ppc_set_hle_hook"), "the overlay library");
++  m_overlays.SetWriteCallback([this](u32 address, u32 length) {
++    auto& ppc = m_system.GetPPCState();
++    for (u32 line = address & ~31u; line < address + length; line += 32)
++      ppc.iCache.Invalidate(m_system.GetMemory(), m_system.GetJitInterface(), line);
++  });
+   NOTICE_LOG_FMT(POWERPC,
+                  "StaticRecomp: loaded module '{}' (game_id={} entry=0x{:08X} "
+                  "code_ranges={} smc_ranges={})",
+@@ -348,10 +427,17 @@ void StaticRecompCore::LoadModule()
+                  desc->num_smc_ranges);
+ }
+ 
++void StaticRecompCore::OnExecutableReloaded()
++{
++  ClearCache();
++  m_overlays.PatchMain(m_guest.ram, m_guest.ram_size);
++}
++
+ void StaticRecompCore::ClearCache()
+ {
+   if (m_fallback_jit)
+     m_fallback_jit->ClearCache();
++  m_overlays.Reset();
+ 
+   if (!m_module)
+     return;
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
+index d084fea634a662590dda61faed30b0a1523771bb..ade6856d6733227dd39d5547e2bdf9ec6c6d57b0 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
+@@ -10,10 +10,13 @@
+ 
+ #include "Common/CommonTypes.h"
+ #include "Common/DynamicLibrary.h"
++#include "Core/HW/CPU.h"
+ #include "Core/PowerPC/JitCommon/JitBase.h"
+ #include "Core/PowerPC/JitCommon/JitCache.h"
+ #include "Core/PowerPC/StaticRecomp/StaticRecompABI.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompCoverage.h"
+ #include "Core/PowerPC/StaticRecomp/StaticRecompModuleSource.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompOverlays.h"
+ 
+ namespace Core
+ {
+@@ -55,6 +58,8 @@ public:
+   bool FastDispatchableAt(u32 address);
+   bool IsHostCallAddress(u32 address) const;
+   bool ShouldYieldAt(u32 address);
++  // The main executable was written to RAM again while the core runs.
++  void OnExecutableReloaded();
+ 
+   void ClearCache() override;
+   void Jit(u32 em_address) override {}
+@@ -130,6 +135,24 @@ private:
+   bool ResolveRuntimeAddress(u32 linked_address, u32* runtime_address) const;
+   u32 TranslateRelAddress(u32 linked_address);
+   void RefreshRelSections();
++  // m_guest.msr is current only inside a burst, ppc.msr only outside of one.
++  bool OverlayDispatchableAt(u32 address, u32 msr)
++  {
++    return m_overlays.IsLoaded() &&
++           m_overlays.Find(address, msr, m_guest.ram, m_guest.ram_size) ==
++               StaticRecompOverlays::Lookup::Dispatchable;
++  }
++  void RecordJitBlock(u32 address);
++  std::string DescribeMiss(u32 address) const;
++  // --no-fallback: waits for the stop instead of running code that isn't native.
++  bool StopAtMiss(const CPU::State* state);
++  void RecordFallback(u32 address, StaticRecompMiss reason)
++  {
++    if (StaticRecompCoverage::IsNativeRequired())
++      m_coverage.ReportMiss(address, reason, DescribeMiss(address));
++    if (m_coverage.IsEnabled())
++      m_coverage.Record(address, reason, m_guest.ram, m_guest.ram_size);
++  }
+ 
+   static void SetPPCStateFromGuestState(const CPUState& s, PowerPC::PowerPCState& ppc);
+ 
+@@ -137,6 +160,9 @@ private:
+   // full sync at every native-burst boundary.
+   void SyncIn();   // Dolphin PowerPCState -> m_guest
+   void SyncOut();  // m_guest -> Dolphin PowerPCState
++  void RefreshGuestTimebase();
++  // Runs mfspr/mtspr without the interpreter. False when it has to do it.
++  bool ExecuteSprMove(u32 raw, u32 cia);
+   void AdvanceGuestTimebase(u64 cpu_cycles);
+ 
+   // CPUState hooks (module -> chassis environment). `cpu->external_user_data`
+@@ -148,6 +174,12 @@ private:
+   static void* HookExternalPointer(CPUState* cpu, u32 ea, u32 size);
+   static u32 HookSPRRead(CPUState* cpu, u16 spr, u32 cia);
+   static void HookSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia);
++  // The same accesses made by generated code in the middle of a dispatch:
++  // they bring Dolphin's time up to date first, like ExecuteSprMove.
++  static u32 HookGuestSPRRead(CPUState* cpu, u16 spr, u32 cia);
++  static void HookGuestSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia);
++  void BeginGuestSprAccess(u32 cia);
++  void EndGuestSprAccess(u32 cia);
+   static void HookCacheControl(CPUState* cpu, u8 operation, u32 ea, u32 cia);
+   static void HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia);
+   static bool HookHostCall(CPUState* cpu, u32 address);
+@@ -168,11 +200,17 @@ private:
+   u32 m_host_call_passthrough_pc = 0;
+   bool m_host_call_passthrough = false;
+   std::unique_ptr<JitBase> m_fallback_jit;
++  StaticRecompCoverage m_coverage;
++  StaticRecompOverlays m_overlays;
+ 
+   u64 m_native_dispatches = 0;
+-  u64 m_fallback_steps = 0;
++  u64 m_fallback_steps = 0;  // interpreter steps only; JIT blocks are counted below
++  u64 m_jit_blocks = 0;      // blocks entered in the fallback JIT
++  u32 m_last_native_pc = 0;
+   u64 m_native_exceptions = 0;
+   u64 m_hook_fallback_instructions = 0;
++  u64 m_hook_interpreted = 0;  // the part of them that ran in the interpreter
++  bool m_native_spr = false;   // opt-in: STATICRECOMP_NATIVE_SPR=1
+   u64 m_timebase_cycle_remainder = 0;
+   std::unordered_map<u32, u64> m_dispatch_samples;
+   u64 m_bursts = 0;          // SyncIn..SyncOut native runs (diagnostic)
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
+index 7b3d845cee6f7173d7a722b9a0232506ef76dd14..7b5a95da3f50feb73558000cb889ca0abd05af24 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
+@@ -325,9 +325,54 @@ void StaticRecompCore::HookSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia)
+     system.GetMMU().DBATUpdated();
+ }
+ 
++// Generated code calls these through ppc_mfspr/ppc_mtspr in the middle of a
++// dispatch. Same order as ExecuteSprMove: the cycles charged so far go to
++// Dolphin first (DEC and the time base depend on them), the access runs, then
++// the guest time base is reloaded. The generated code charges the
++// instruction's own cost after the call.
++void StaticRecompCore::BeginGuestSprAccess(u32 cia)
++{
++  auto& ppc = m_system.GetPPCState();
++  ppc.downcount += static_cast<int>(m_guest.downcount);
++  m_guest.downcount = 0;
++  PropagateGuestMSR();
++  ppc.pc = cia;
++  ppc.npc = cia + 4u;
++  // Side effects outside the RAM journal: not safe to re-run on the shadow.
++  if (m_lockstep_verifier->m_ls_journaling)
++    m_lockstep_verifier->m_ls_fallback_seen = true;
++}
++
++void StaticRecompCore::EndGuestSprAccess(u32 cia)
++{
++  auto& ppc = m_system.GetPPCState();
++  ppc.pc = cia + 4u;
++  ppc.npc = cia + 4u;
++  RefreshGuestTimebase();
++}
++
++u32 StaticRecompCore::HookGuestSPRRead(CPUState* cpu, u16 spr, u32 cia)
++{
++  auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
++  core->BeginGuestSprAccess(cia);
++  const u32 value = HookSPRRead(cpu, spr, cia);
++  core->EndGuestSprAccess(cia);
++  return value;
++}
++
++void StaticRecompCore::HookGuestSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia)
++{
++  auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
++  core->BeginGuestSprAccess(cia);
++  HookSPRWrite(cpu, spr, value, cia);
++  core->EndGuestSprAccess(cia);
++}
++
+ void StaticRecompCore::HookCacheControl(CPUState* cpu, u8 operation, u32 ea, u32 cia)
+ {
+   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
++  if (core->m_lockstep_verifier->m_ls_journaling)
++    core->m_lockstep_verifier->m_ls_fallback_seen = true;
+   ea = core->TranslateRelAddress(ea);
+   core->PropagateGuestMSR();
+   auto& ppc = core->m_system.GetPPCState();
+@@ -362,6 +407,74 @@ void StaticRecompCore::HookCacheControl(CPUState* cpu, u8 operation, u32 ea, u32
+   }
+ }
+ 
++bool StaticRecompCore::ExecuteSprMove(u32 raw, u32 cia)
++{
++  const u32 xo = (raw >> 1) & 0x3FFu;
++  const bool write = xo == 467u;
++  // With MSR.PR set this can raise a program exception: leave it to the interpreter.
++  if ((raw >> 26) != 31u || (!write && xo != 339u) || (m_guest.msr & 0x4000u) != 0)
++    return false;
++  const u32 reg = (raw >> 21) & 31u;
++  const u16 spr = static_cast<u16>(((raw >> 16) & 31u) | ((raw >> 6) & 0x3E0u));
++  // These live in CPUState. Generated code handles them itself.
++  switch (spr)
++  {
++  case SPR_XER:
++  case SPR_LR:
++  case SPR_CTR:
++  case SPR_SRR0:
++  case SPR_SRR1:
++  case SPR_TL:
++  case SPR_TU:
++  case SPR_EAR:
++  case SPR_HID2:
++    return false;
++  default:
++    if (spr >= SPR_GQR0 && spr < SPR_GQR0 + 8)
++      return false;
++    break;
++  }
++
++  // Same order as SyncOut, SingleStepInner and SyncIn: pending cycles first
++  // (DEC and the timebase depend on them), this instruction's cost last.
++  auto& ppc = m_system.GetPPCState();
++  ppc.downcount += static_cast<int>(m_guest.downcount);
++  m_guest.downcount = 0;
++  PropagateGuestMSR();
++  ppc.pc = cia;
++  if (write)
++  {
++    const u32 value = m_guest.gpr[reg];
++    if (spr == SPR_DSISR)
++      m_guest.dsisr = value;
++    else if (spr == SPR_DAR)
++      m_guest.dar = value;
++    else
++      HookSPRWrite(&m_guest, spr, value, cia);
++  }
++  else if (spr == SPR_DSISR)
++  {
++    m_guest.gpr[reg] = m_guest.dsisr;
++  }
++  else if (spr == SPR_DAR)
++  {
++    m_guest.gpr[reg] = m_guest.dar;
++  }
++  else
++  {
++    m_guest.gpr[reg] = HookSPRRead(&m_guest, spr, cia);
++  }
++  ppc.pc = cia + 4u;
++  ppc.npc = cia + 4u;
++  m_guest.pc = cia + 4u;
++
++  const u32 cycles = write ? 2u : 1u;
++  PowerPC::UpdatePerformanceMonitor(cycles, 0, 0, ppc);
++  ppc.downcount -= static_cast<int>(cycles);
++  RefreshGuestTimebase();
++  return true;
++}
++
+ void StaticRecompCore::HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia)
+ {
+   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+@@ -405,6 +518,12 @@ void StaticRecompCore::HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia)
+     }
+   }
+ 
++  if (core->m_native_spr && core->ExecuteSprMove(raw, cia))
++    return;
++
++  ++core->m_hook_interpreted;
++  core->RecordFallback(cia, StaticRecompMiss::InterpretedOpcode);
++
+   // The recompiled segment resumes via the dispatcher at the PC this leaves
+   // behind, so this must execute exactly the instruction at cia via
+   // Dolphin's interpreter and hand the register state back.
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+index d91ec2dc1985c9aaa7e29ff2b99e01120caf4b7e..5cfa4a7a8add30b558706a447c151dbaa103e27d 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+@@ -79,12 +79,19 @@ void StaticRecompCore::Run()
+     {
+       lookup_index = static_cast<int>((m_lookup_ram_size >> 2) + ((address - 0x90000000u) >> 2));
+     }
+-    if (lookup_index < 0 || lookup_index >= static_cast<int>(m_chunk_lookup_table.size()))
++    if (lookup_index < 0)
++      return OverlayDispatchableAt(address, m_guest.msr);
++    if (lookup_index >= static_cast<int>(m_chunk_lookup_table.size()))
+       return false;
+     const int chunk = m_chunk_lookup_table[lookup_index];
+-    return chunk >= 0 && m_chunk_state[chunk] == CHUNK_VERIFIED;
++    if (chunk < 0)
++      return OverlayDispatchableAt(address, m_guest.msr);
++    return m_chunk_state[chunk] == CHUNK_VERIFIED ||
++           (m_chunk_state[chunk] == CHUNK_FAILED && OverlayDispatchableAt(address, m_guest.msr));
+   };
+ 
++  m_overlays.PatchMain(m_guest.ram, m_guest.ram_size);
++
+   const std::string initial_game_id = SConfig::GetInstance().GetGameID();
+   const auto after_mtmsr = [this](u32 pc) {
+     if (pc < 4u || (pc & 3u) != 0)
+@@ -155,7 +162,10 @@ void StaticRecompCore::Run()
+           if (m_has_rel_modules)
+             ResolveNativeAddress(runtime_dispatch_address, &linked_dispatch_address, nullptr);
+           m_guest.pc = linked_dispatch_address;
+-          m_module->dispatch(&m_guest, linked_dispatch_address);
++          m_last_native_pc = runtime_dispatch_address;
++          if (!m_overlays.Dispatch(&m_guest, runtime_dispatch_address) &&
++              !m_module->dispatch(&m_guest, linked_dispatch_address))
++            RecordFallback(runtime_dispatch_address, StaticRecompMiss::Uncovered);
+           if (m_has_rel_modules)
+             m_guest.pc = TranslateRelAddress(m_guest.pc);
+           ++m_native_dispatches;
+@@ -165,6 +175,11 @@ void StaticRecompCore::Run()
+             m_lockstep_verifier->Verify(m_guest);
+           }
+ 
++          // Memory accesses in real-mode code set Dolphin's MSR to "translation
++          // off". Not every hook updates it, so don't leave it like that.
++          if (runtime_dispatch_address < 0x80000000u)
++            PropagateGuestMSR();
++
+           // Flush the module's per-block cycle charges into Dolphin's
+           // downcount. A dispatch that charged nothing (PC-switch default,
+           // pure embedded data) still costs 1 so the burst always makes
+@@ -244,17 +259,26 @@ void StaticRecompCore::Run()
+         // interrupts are delivered at slice start, as in Interpreter::Run.
+         if (m_module_active && IsForcedFallbackAddress(ppc.pc))
+         {
++          RecordFallback(ppc.pc, StaticRecompMiss::ForcedFallback);
+           ppc.downcount -= interpreter.SingleStepInner();
+           ++m_fallback_steps;
+         }
++        else if (StopAtMiss(state_ptr))
++        {
++          break;
++        }
+         else if (m_fallback_jit)
+         {
++          const u64 start_ticks = m_coverage.IsEnabled() ? core_timing.GetTicks() : 0;
+           m_fallback_jit->Run();
++          if (m_coverage.IsEnabled())
++            m_coverage.AddFallbackCycles(core_timing.GetTicks() - start_ticks);
+         }
+         else
+         {
+           do
+           {
++            RecordFallback(ppc.pc, StaticRecompMiss::Uncovered);
+             ppc.downcount -= interpreter.SingleStepInner();
+             ++m_fallback_steps;
+           } while (!(m_module_active && DispatchableAt(ppc.pc)) &&
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+index 491c57ef3a471a5d3640334b479b38a43947f045..f122521d748d4d7a75e75591e55f9a713b3eba6e 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+@@ -220,7 +220,10 @@ bool StaticRecompCore::FastDispatchableAt(u32 address)
+   if (IsForcedFallbackAddress(address))
+     return false;
+   const int index = ChunkIndexOf(address);
+-  return index >= 0 && m_chunk_state[index] == CHUNK_VERIFIED;
++  if (index < 0)
++    return OverlayDispatchableAt(address, m_guest.msr);
++  return m_chunk_state[index] == CHUNK_VERIFIED ||
++         (m_chunk_state[index] == CHUNK_FAILED && OverlayDispatchableAt(address, m_guest.msr));
+ }
+ 
+ bool StaticRecompCore::DispatchableAt(u32 address)
+@@ -229,10 +232,11 @@ bool StaticRecompCore::DispatchableAt(u32 address)
+     return false;
+   const int index = ChunkIndexOf(address);
+   if (index < 0)
+-    return false;
++    return OverlayDispatchableAt(address, m_system.GetPPCState().msr.Hex);
+   if (m_chunk_state[index] == CHUNK_UNVERIFIED)
+     VerifyChunk(static_cast<u32>(index));
+-  return m_chunk_state[index] == CHUNK_VERIFIED;
++  return m_chunk_state[index] == CHUNK_VERIFIED ||
++         OverlayDispatchableAt(address, m_system.GetPPCState().msr.Hex);
+ }
+ 
+ bool StaticRecompCore::IsForcedFallbackAddress(u32 address) const
+@@ -319,6 +323,8 @@ void StaticRecompCore::VerifyChunk(u32 index)
+   {
+     m_chunk_state[index] = CHUNK_FAILED;
+     ++m_failed_chunks;
++    if (m_overlays.HasPatchedCode(chunk.start))
++      return;  // expected: the patched version runs instead
+     std::fprintf(stderr,
+                  "[staticrecomp] SMC: chunk [0x%08X,0x%08X) hash mismatch; interpreter until "
+                  "next invalidation (%u failed)\n",
+@@ -332,6 +338,8 @@ void StaticRecompCore::VerifyChunk(u32 index)
+ 
+ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
+ {
++  m_coverage.OnICacheInvalidate();
++  m_overlays.OnICacheInvalidate(address, length);
+   if (m_fallback_jit)
+   {
+     m_fallback_jit->GetBlockCache()->InvalidateICache(address, length, false);
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
-index e8d0287..94d988c 100644
+index e8d0287008a1e55dd48e408891260573c7fa9808..ddd9fb1b7308bfc6c92093d09d8a10f1064fe215 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
-@@ -99,6 +99,7 @@ void StaticRecompCore::SyncOut()
+@@ -44,6 +44,16 @@ void StaticRecompCore::AdvanceGuestTimebase(u64 cpu_cycles)
+   m_timebase_cycle_remainder = total_cycles % SystemTimers::TIMER_RATIO;
+ }
+ 
++void StaticRecompCore::RefreshGuestTimebase()
++{
++  // Dolphin materializes TB lazily on read (spr[TL/TU] is a stale cache);
++  // GetFakeTimeBase() is the live value, matching the interpreter's mftb.
++  m_guest.timebase = m_system.GetSystemTimers().GetFakeTimeBase();
++  const auto& core_timing = m_system.GetCoreTiming();
++  m_timebase_cycle_remainder =
++      (core_timing.GetTicks() - core_timing.GetFakeTBStartTicks()) % SystemTimers::TIMER_RATIO;
++}
++
+ void StaticRecompCore::SyncIn()
+ {
+   auto& power_pc = m_system.GetPowerPC();
+@@ -72,12 +82,7 @@ void StaticRecompCore::SyncIn()
+     m_guest.sr[i] = ppc.sr[i];
+   for (int i = 0; i < 8; ++i)
+     m_guest.gqr[i] = ppc.spr[SPR_GQR0 + i];
+-  // Dolphin materializes TB lazily on read (spr[TL/TU] is a stale cache);
+-  // GetFakeTimeBase() is the live value, matching the interpreter's mftb.
+-  m_guest.timebase = m_system.GetSystemTimers().GetFakeTimeBase();
+-  const auto& core_timing = m_system.GetCoreTiming();
+-  m_timebase_cycle_remainder =
+-      (core_timing.GetTicks() - core_timing.GetFakeTBStartTicks()) % SystemTimers::TIMER_RATIO;
++  RefreshGuestTimebase();
+   m_guest.reserve_addr = ppc.reserve_address;
+   m_guest.reserve_valid = ppc.reserve;
+   m_guest.exception = 0;
+@@ -99,6 +104,7 @@ void StaticRecompCore::SyncOut()
    ppc.downcount += static_cast<int>(m_guest.downcount);
    m_guest.downcount = 0;
  
@@ -10,7 +734,7 @@ index e8d0287..94d988c 100644
    SetPPCStateFromGuestState(m_guest, ppc);
    // Timebase is owned by Dolphin's CoreTiming; native code cannot write it.
  
-@@ -107,7 +108,8 @@ void StaticRecompCore::SyncOut()
+@@ -107,7 +113,8 @@ void StaticRecompCore::SyncOut()
      ppc.msr.Hex = m_guest.msr;
      power_pc.MSRUpdated();
    }
@@ -20,8 +744,54 @@ index e8d0287..94d988c 100644
  }
  
  void StaticRecompCore::PropagateGuestMSR()
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
+index 2bed07c23177d38623e2deccc1a79be4db5f8c25..d43d9a01f328fd3713ca40930c88531bcb5282e6 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
+@@ -64,6 +64,11 @@ void StaticRecompLockstepVerifier::Init()
+                          "lockstep DISABLED (rebuild the module).\n");
+     return;
+   }
++  if (m_core.m_overlays.IsLoaded())
++  {
++    m_set_overlay_journal = reinterpret_cast<SetMemJournalFn>(
++        m_core.m_overlays.GetSymbol("ppc_set_mem_write_journal"));
++  }
+ 
+   m_lockstep = true;
+   if (const char* s = std::getenv("STATICRECOMP_LOCKSTEP_START"))
+@@ -132,6 +137,8 @@ void StaticRecompLockstepVerifier::Prepare(const CPUState& guest)
+   m_ls_fallback_seen = false;
+   m_ls_journaling = true;
+   m_set_mem_journal(&StaticRecompLockstepVerifier::LsJournalTrampoline, this);
++  if (m_set_overlay_journal)
++    m_set_overlay_journal(&StaticRecompLockstepVerifier::LsJournalTrampoline, this);
+   StaticRecompLockstep::g_ram_write_journal = &StaticRecompLockstepVerifier::LsJournalTrampoline;
+   StaticRecompLockstep::g_ram_write_journal_user = this;
+   StaticRecompLockstep::g_lc_write_journal = &StaticRecompLockstepVerifier::LsNativeLcJournalTrampoline;
+@@ -144,6 +151,8 @@ void StaticRecompLockstepVerifier::Verify(const CPUState& guest)
+ {
+   m_ls_journaling = false;
+   m_set_mem_journal(nullptr, nullptr);
++  if (m_set_overlay_journal)
++    m_set_overlay_journal(nullptr, nullptr);
+   StaticRecompLockstep::g_ram_write_journal = nullptr;
+   StaticRecompLockstep::g_ram_write_journal_user = nullptr;
+   StaticRecompLockstep::g_lc_write_journal = nullptr;
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
+index fb544803895b67fc13617fadea993967d0d5e662..4074bc6930bb6e10c4cfe12f615f9f83e30e2d1c 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
+@@ -157,6 +157,7 @@ private:
+   u64 m_ls_undercharges = 0;      // blocks regs-exact but native undercharged downcount (D3)
+   s64 m_ls_max_undercharge = 0;   // worst per-block cycle deficit observed
+   SetMemJournalFn m_set_mem_journal = nullptr;  // resolved from the module
++  SetMemJournalFn m_set_overlay_journal = nullptr;  // same, for the overlay library
+   std::unordered_set<u32> m_ls_checked;    // entry PCs already checked (dedupe)
+   std::unordered_set<u32> m_ls_whitelist;  // entry PCs never reported (known-benign)
+   u32 m_ls_trace_pc = 0;  // STATICRECOMP_LOCKSTEP_TRACE: per-instr shadow dump for one entry PC
 diff --git a/Source/Core/DolphinNoGUI/PlatformWin32.cpp b/Source/Core/DolphinNoGUI/PlatformWin32.cpp
-index 3402fda..e50ed0d 100644
+index 3402fdae951b7ae8cde8ef4aab26ec2bb9108c5e..e50ed0df12b05d5fb0dcf684a998db49e3ebbe9e 100644
 --- a/Source/Core/DolphinNoGUI/PlatformWin32.cpp
 +++ b/Source/Core/DolphinNoGUI/PlatformWin32.cpp
 @@ -248,6 +248,7 @@ void PlatformWin32::ToggleFullscreen()
@@ -61,3 +831,1413 @@ index 3402fda..e50ed0d 100644
    }
  }
  
+diff --git a/module-template/module.exports b/module-template/module.exports
+index 6a4e9cad0513d03a116ae71c91090c2a0f7d0b2b..876bcc23e591835689b4f9d42b2b9d7f85bc2f02 100644
+--- a/module-template/module.exports
++++ b/module-template/module.exports
+@@ -8,6 +8,7 @@
+        already (GXRuntime marks it visibility("default")); only this version
+        script was hiding it on Linux. */
+     ppc_set_mem_write_journal;
++    ppc_set_hle_hook;
+   local:
+     *;
+ };
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ba2658d21e75e732da265be8cbaf4c7636ae441
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.cpp
+@@ -0,0 +1,288 @@
++// RecompCore: StaticRecomp coverage report (opt-in diagnostic).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "Core/PowerPC/StaticRecomp/StaticRecompCoverage.h"
++
++#include <algorithm>
++#include <cctype>
++#include <cstdio>
++#include <fstream>
++#include <iterator>
++#include <system_error>
++
++namespace
++{
++namespace fs = std::filesystem;
++
++fs::path s_report_path;
++fs::path s_rel_directory;
++
++constexpr u32 OS_MODULE_LIST_HEAD = 0x30C8;
++constexpr u32 OS_MODULE_HEADER_SIZE = 0x40;
++constexpr u32 MAX_SECTIONS = 4096;
++constexpr u32 MAX_LOADED_MODULES = 256;
++// Fixed names, interned first so that they keep these indices.
++constexpr u32 NAME_STATIC = 0;
++constexpr u32 NAME_LOW_MEMORY = 1;
++constexpr u32 NAME_UNKNOWN = 2;
++constexpr u32 LOW_MEMORY_END = 0x80003100;
++
++constexpr const char* REASON_NAMES[] = {"uncovered", "chunk_mismatch", "real_mode",
++                                        "host_call", "forced_fallback", "interpreted_opcode"};
++
++u32 ReadBE32(const u8* bytes)
++{
++  return (static_cast<u32>(bytes[0]) << 24) | (static_cast<u32>(bytes[1]) << 16) |
++         (static_cast<u32>(bytes[2]) << 8) | bytes[3];
++}
++
++// Section sizes survive linking unchanged, unlike the rest of the header.
++std::string MakeSignature(const u8* section_table, u32 section_count)
++{
++  std::string signature;
++  for (u32 i = 0; i < section_count; ++i)
++  {
++    char text[16];
++    std::snprintf(text, sizeof(text), "%x,", ReadBE32(section_table + i * 8 + 4));
++    signature += text;
++  }
++  return signature;
++}
++
++bool GuestRange(u32 address, u64 length, u32 ram_size, u32* offset)
++{
++  if (address < 0x80000000u)
++    return false;
++  *offset = address - 0x80000000u;
++  return static_cast<u64>(*offset) + length <= ram_size;
++}
++}  // namespace
++
++void StaticRecompCoverage::Configure(fs::path report, fs::path rel_directory)
++{
++  s_report_path = std::move(report);
++  s_rel_directory = std::move(rel_directory);
++}
++
++bool StaticRecompCoverage::LoadedModule::operator==(const LoadedModule& other) const
++{
++  return name == other.name &&
++         std::equal(sections.begin(), sections.end(), other.sections.begin(), other.sections.end(),
++                    [](const Section& a, const Section& b) {
++                      return a.index == b.index && a.start == b.start && a.size == b.size;
++                    });
++}
++
++StaticRecompCoverage::StaticRecompCoverage() : m_enabled(!s_report_path.empty())
++{
++  if (!m_enabled)
++    return;
++  InternName("static");
++  InternName("low_memory");
++  InternName("unknown");
++  LoadRelSignatures();
++  std::fprintf(stderr, "[coverage] recording fallback blocks; %zu REL file(s) known\n",
++               m_signatures.size());
++}
++
++u32 StaticRecompCoverage::InternName(const std::string& name)
++{
++  const auto it = std::find(m_names.begin(), m_names.end(), name);
++  if (it != m_names.end())
++    return static_cast<u32>(it - m_names.begin());
++  m_names.push_back(name);
++  return static_cast<u32>(m_names.size() - 1);
++}
++
++void StaticRecompCoverage::LoadRelSignatures()
++{
++  std::error_code ec;
++  fs::recursive_directory_iterator it(s_rel_directory, ec);
++  for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec))
++  {
++    std::error_code file_ec;
++    std::string extension = it->path().extension().string();
++    std::transform(extension.begin(), extension.end(), extension.begin(),
++                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++    if (extension != ".rel" || !it->is_regular_file(file_ec))
++      continue;
++
++    std::ifstream file(it->path(), std::ios::binary);
++    const std::vector<char> data((std::istreambuf_iterator<char>(file)),
++                                 std::istreambuf_iterator<char>());
++    if (data.size() < OS_MODULE_HEADER_SIZE)
++      continue;
++    const u8* bytes = reinterpret_cast<const u8*>(data.data());
++    const u32 count = ReadBE32(bytes + 0x0c);
++    const u32 table = ReadBE32(bytes + 0x10);
++    if (count > MAX_SECTIONS || static_cast<u64>(table) + count * 8ull > data.size())
++      continue;
++
++    const std::string name = it->path().filename().string();
++    const auto [existing, inserted] = m_signatures.emplace(MakeSignature(bytes + table, count), name);
++    if (!inserted)
++      existing->second += "|" + name;  // Same layout: report both candidates.
++  }
++}
++
++void StaticRecompCoverage::RefreshModules(const u8* ram, u32 ram_size)
++{
++  m_modules_dirty = false;
++  std::vector<LoadedModule> loaded;
++  u32 module_address = ReadBE32(ram + OS_MODULE_LIST_HEAD);
++  for (u32 visited = 0; module_address != 0 && visited < MAX_LOADED_MODULES; ++visited)
++  {
++    u32 header;
++    if (!GuestRange(module_address, OS_MODULE_HEADER_SIZE, ram_size, &header))
++      break;
++    const u32 count = ReadBE32(ram + header + 0x0c);
++    u32 table;
++    if (count > MAX_SECTIONS ||
++        !GuestRange(ReadBE32(ram + header + 0x10), count * 8ull, ram_size, &table))
++      break;
++
++    const std::string signature = MakeSignature(ram + table, count);
++    const auto known = m_signatures.find(signature);
++    LoadedModule module;
++    if (known != m_signatures.end())
++    {
++      module.name = InternName(known->second);
++    }
++    else
++    {
++      char name[32];
++      std::snprintf(name, sizeof(name), "unknown_rel_id%u", ReadBE32(ram + header));
++      module.name = InternName(name);
++    }
++    for (u32 i = 0; i < count; ++i)
++    {
++      const u32 start = ReadBE32(ram + table + i * 8) & ~1u;
++      const u32 size = ReadBE32(ram + table + i * 8 + 4);
++      if (start >= 0x80000000u && size != 0)
++        module.sections.push_back({i, start, size});
++    }
++    loaded.push_back(std::move(module));
++    module_address = ReadBE32(ram + header + 4);
++  }
++
++  if (loaded == m_loaded)
++    return;
++  m_loaded = std::move(loaded);
++  m_max_loaded = std::max(m_max_loaded, m_loaded.size());
++  std::string names;
++  for (const LoadedModule& module : m_loaded)
++    names += " " + m_names[module.name];
++  std::fprintf(stderr, "[coverage] linked RELs: %zu%s\n", m_loaded.size(), names.c_str());
++
++  // Keep what was recorded so far if a later overlay crashes the game.
++  if (!Write() && !m_write_failed)
++  {
++    m_write_failed = true;
++    std::fprintf(stderr, "[coverage] can't write the report\n");
++  }
++}
++
++void StaticRecompCoverage::ReportMiss(u32 address, StaticRecompMiss reason,
++                                      const std::string& details)
++{
++  if (m_miss_reported)
++    return;
++  m_miss_reported = true;
++  std::fprintf(stderr,
++               "[staticrecomp] not native: 0x%08X (%s)%s. Stopping because of --no-fallback.\n",
++               address, REASON_NAMES[static_cast<u32>(reason)], details.c_str());
++  s_on_miss();
++}
++
++void StaticRecompCoverage::Record(u32 address, StaticRecompMiss reason, const u8* ram, u32 ram_size)
++{
++  if (!m_enabled)
++    return;
++  if (m_modules_dirty && ram && ram_size > OS_MODULE_LIST_HEAD + 4)
++    RefreshModules(ram, ram_size);
++
++  if (address < ram_size)  // Real-mode alias, used by exception vectors.
++    address |= 0x80000000u;
++
++  u32 name = reason == StaticRecompMiss::Uncovered ? NAME_UNKNOWN : NAME_STATIC;
++  if (address < LOW_MEMORY_END)
++    name = NAME_LOW_MEMORY;
++  const Section* found = nullptr;
++  for (const LoadedModule& module : m_loaded)
++  {
++    for (const Section& section : module.sections)
++    {
++      if (address >= section.start && address - section.start < section.size)
++      {
++        found = &section;
++        name = module.name;
++        break;
++      }
++    }
++    if (found)
++      break;
++  }
++
++  Entry& entry = m_entries[(static_cast<u64>(name) << 32) | address];
++  if (found)
++  {
++    entry.in_section = true;
++    entry.section = found->index;
++    entry.offset = address - found->start;
++  }
++  ++entry.hits[static_cast<u32>(reason)];
++}
++
++bool StaticRecompCoverage::Write() const
++{
++  std::error_code ec;
++  if (s_report_path.has_parent_path())
++    fs::create_directories(s_report_path.parent_path(), ec);
++  std::ofstream file(s_report_path, std::ios::trunc);
++  if (!file)
++    return false;
++
++  std::vector<u64> keys;
++  keys.reserve(m_entries.size());
++  for (const auto& [key, entry] : m_entries)
++    keys.push_back(key);
++  std::sort(keys.begin(), keys.end());
++
++  file << "module,section,offset,address,reason,hits\n";
++  for (const u64 key : keys)
++  {
++    const Entry& entry = m_entries.at(key);
++    for (u32 reason = 0; reason < std::size(REASON_NAMES); ++reason)
++    {
++      if (entry.hits[reason] == 0)
++        continue;
++      char location[64] = ",";
++      if (entry.in_section)
++        std::snprintf(location, sizeof(location), "%u,0x%X", entry.section, entry.offset);
++      char address[16];
++      std::snprintf(address, sizeof(address), "0x%08X", static_cast<u32>(key));
++      file << m_names[key >> 32] << ',' << location << ',' << address << ','
++           << REASON_NAMES[reason] << ',' << entry.hits[reason] << '\n';
++    }
++  }
++  file.flush();
++  return file.good();
++}
++
++void StaticRecompCoverage::Finish(u64 native_cycles)
++{
++  if (!m_enabled)
++    return;
++  const u64 total = native_cycles + m_fallback_cycles;
++  std::fprintf(stderr,
++               "[coverage] distinct=%zu max_linked_rels=%zu native_cycles=%llu "
++               "fallback_cycles=%llu fallback_share=%.2f%%\n",
++               m_entries.size(), m_max_loaded, static_cast<unsigned long long>(native_cycles),
++               static_cast<unsigned long long>(m_fallback_cycles),
++               total ? 100.0 * static_cast<double>(m_fallback_cycles) / static_cast<double>(total) :
++                       0.0);
++  if (Write())
++    std::fprintf(stderr, "[coverage] report written: %s\n", s_report_path.string().c_str());
++  else
++    std::fprintf(stderr, "[coverage] can't write the report\n");
++}
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a87eaf0765aacde343afc24dfe6d60a9d005880
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.h
+@@ -0,0 +1,87 @@
++// RecompCore: StaticRecomp coverage report (opt-in diagnostic).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <filesystem>
++#include <string>
++#include <string_view>
++#include <unordered_map>
++#include <vector>
++
++#include "Common/CommonTypes.h"
++
++// Why a guest address did not run as statically recompiled code.
++enum class StaticRecompMiss : u8
++{
++  Uncovered,          // no recompiled chunk for this address (overlays, low memory)
++  ChunkMismatch,      // guest code differs from the module (patched or modified code)
++  RealMode,           // recompiled code entered through its physical address
++  HostCall,           // the chunk or address is hooked by a mod
++  ForcedFallback,     // StaticRecompFallbackRanges
++  InterpretedOpcode,  // one instruction that native code handed to the interpreter
++};
++
++// Counts every block the fallback JIT enters and every interpreter fallback,
++// keyed by the loaded REL (if any), and writes them as CSV.
++class StaticRecompCoverage
++{
++public:
++  // Call before the core starts. An empty report path disables the report.
++  // rel_directory is searched recursively for .rel files, to name loaded modules.
++  static void Configure(std::filesystem::path report, std::filesystem::path rel_directory);
++
++  // Makes the first miss an error: it is printed, and on_miss is called once,
++  // on the CPU thread. Call before the core starts.
++  static void RequireNative(void (*on_miss)()) { s_on_miss = on_miss; }
++  // Where that would be the JIT, nothing is run any more.
++  static bool IsNativeRequired() { return s_on_miss != nullptr; }
++
++  StaticRecompCoverage();
++
++  bool IsEnabled() const { return m_enabled; }
++  void ReportMiss(u32 address, StaticRecompMiss reason, const std::string& details);
++  void Record(u32 address, StaticRecompMiss reason, const u8* ram, u32 ram_size);
++  // The guest linker invalidates the icache whenever it loads or unloads a REL.
++  void OnICacheInvalidate() { m_modules_dirty = true; }
++  void AddFallbackCycles(u64 cycles) { m_fallback_cycles += cycles; }
++  void Finish(u64 native_cycles);
++
++private:
++  struct Section
++  {
++    u32 index;
++    u32 start;
++    u32 size;
++  };
++  struct LoadedModule
++  {
++    u32 name;
++    std::vector<Section> sections;
++    bool operator==(const LoadedModule& other) const;
++  };
++  struct Entry
++  {
++    u32 section = 0;
++    u32 offset = 0;
++    bool in_section = false;
++    u64 hits[6]{};
++  };
++
++  void LoadRelSignatures();
++  void RefreshModules(const u8* ram, u32 ram_size);
++  u32 InternName(const std::string& name);
++  bool Write() const;
++
++  static inline void (*s_on_miss)() = nullptr;
++  bool m_miss_reported = false;
++  bool m_enabled = false;
++  bool m_modules_dirty = true;
++  bool m_write_failed = false;
++  std::size_t m_max_loaded = 0;
++  u64 m_fallback_cycles = 0;
++  std::vector<std::string> m_names;
++  std::unordered_map<std::string, std::string> m_signatures;
++  std::vector<LoadedModule> m_loaded;
++  std::unordered_map<u64, Entry> m_entries;  // (name index << 32) | runtime address
++};
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e64514ba5402b15de9fd68cd2d9e05082aef6e34
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.cpp
+@@ -0,0 +1,36 @@
++// RecompCore: host replacements for guest functions (opt-in).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "Core/PowerPC/StaticRecomp/StaticRecompHle.h"
++
++#include <cstdio>
++
++#include "Core/PowerPC/StaticRecomp/StaticRecompCore.h"
++
++void StaticRecompHle::Configure(Hook hook, void (*print_stats)())
++{
++  s_hook = hook;
++  s_print_stats = hook ? print_stats : nullptr;
++}
++
++void StaticRecompHle::Attach(SetHook set_hook, const char* library)
++{
++  if (!s_hook)
++    return;
++  if (set_hook)
++    set_hook(s_hook);
++  else
++    std::fprintf(stderr, "[hle] %s can't call host functions; build it again\n", library);
++}
++
++void StaticRecompHle::PrintStats()
++{
++  if (s_print_stats)
++    s_print_stats();
++}
++
++void StaticRecompHle::OnExecutableReloaded()
++{
++  if (g_static_recomp_core)
++    g_static_recomp_core->OnExecutableReloaded();
++}
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7405cb3ea37f8a7ec3db3008821032965d0ed9c9
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.h
+@@ -0,0 +1,38 @@
++// RecompCore: host replacements for guest functions (opt-in).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include "Common/CommonTypes.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompABI.h"
++
++// Recompiled code that was generated with a hook list asks here at each listed
++// address. Unlike a mod's host call, this keeps the rest of the code native.
++//
++// The frontend owns the list of replaced functions and their statistics; this
++// only connects its hook to the loaded libraries, so the same handlers can run
++// on another host.
++class StaticRecompHle
++{
++public:
++  // Runs on the CPU thread, in the middle of a native burst: registers are in
++  // cpu, not in PowerPCState. Returns 0 and changes nothing, and the guest's own
++  // code runs, or does the work, sets cpu->pc and returns 1.
++  using Hook = int (*)(CPUState* cpu, u32 address);
++
++  // Call before the core starts. A null hook turns the feature off.
++  static void Configure(Hook hook, void (*print_stats)());
++  static bool IsConfigured() { return s_hook != nullptr; }
++
++  using SetHook = void (*)(int (*hook)(CPUState* cpu, u32 address));
++  // set_hook comes from the module (ppc_set_hle_hook), or is null.
++  static void Attach(SetHook set_hook, const char* library);
++  static void PrintStats();
++
++  // For a handler that replaced the main executable in memory.
++  static void OnExecutableReloaded();
++
++private:
++  static inline Hook s_hook = nullptr;
++  static inline void (*s_print_stats)() = nullptr;
++};
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..57768cb5f3080a0f0a36b35d1384306f2de4ca28
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h
+@@ -0,0 +1,142 @@
++// RecompCore: ABI of a library with recompiled REL modules (overlays).
++// SPDX-License-Identifier: GPL-2.0-or-later
++//
++// The guest links a REL wherever its heap has room, so the recompiled code
++// reads the loaded section addresses from a table that the chassis fills in.
++// This is separate from the main module and its ABI (StaticRecompABI.h).
++
++#ifndef STATICRECOMP_OVERLAY_ABI_H
++#define STATICRECOMP_OVERLAY_ABI_H
++
++#include "core/cpu.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define STATICRECOMP_OVERLAY_ABI_VERSION 1u
++
++// One relocated field in the code section. target_section 0 means that addend
++// is an address in the main executable.
++typedef struct StaticRecompOverlayReloc
++{
++  u32 offset;  // of the 16-bit or 32-bit field, from the start of the section
++  u8 type;     // R_PPC_*
++  u8 target_section;
++  u32 addend;
++} StaticRecompOverlayReloc;
++
++// One recompiled translation unit. Chunks are sorted and cover the section.
++typedef struct StaticRecompOverlayChunk
++{
++  u32 start;  // offsets from the start of the code section
++  u32 end;
++  u32 first_reloc;
++  u32 num_relocs;
++  u64 hash;  // FNV-1a 64 of the code, with the relocated bits cleared
++  void (*function)(CPUState* ctx);
++} StaticRecompOverlayChunk;
++
++typedef struct StaticRecompOverlay
++{
++  const char* name;  // file name of the REL
++  const u32* section_sizes;
++  u32 num_sections;
++  u32 text_section;
++  u32 linked_text;  // address the code section was recompiled at
++  // num_sections entries, written by the chassis before any function runs:
++  // [0] loaded minus linked address of the code section, [n] address of section n.
++  u32* section_table;
++  const StaticRecompOverlayChunk* chunks;
++  u32 num_chunks;
++  const StaticRecompOverlayReloc* relocs;
++} StaticRecompOverlay;
++
++typedef struct StaticRecompOverlayLibrary
++{
++  u32 abi_version;      // STATICRECOMP_OVERLAY_ABI_VERSION
++  u32 cpu_abi_version;  // GXRUNTIME_CPU_ABI_VERSION
++  u32 cpu_state_size;   // sizeof(CPUState)
++  char game_id[8];
++  const StaticRecompOverlay* const* overlays;
++  u32 num_overlays;
++} StaticRecompOverlayLibrary;
++
++typedef const StaticRecompOverlayLibrary* (*StaticRecompGetOverlaysFn)(void);
++#define STATICRECOMP_GET_OVERLAYS_SYMBOL "staticrecomp_get_overlays"
++
++// Optional second export: code that runs with address translation off, such as
++// the exception vectors the OS copies to low memory. Copies can share one
++// overlay; they differ in their address and in the value patched into them.
++typedef struct StaticRecompRealModeCode
++{
++  const StaticRecompOverlay* overlay;  // three sections: none, code, patched value
++  u32 address;                         // physical
++  u32 value;                           // "address" of section 2
++} StaticRecompRealModeCode;
++
++typedef struct StaticRecompRealModeTable
++{
++  const StaticRecompRealModeCode* entries;
++  u32 num_entries;
++} StaticRecompRealModeTable;
++
++typedef const StaticRecompRealModeTable* (*StaticRecompGetRealModeCodeFn)(void);
++#define STATICRECOMP_GET_REAL_MODE_CODE_SYMBOL "staticrecomp_get_real_mode_code"
++
++// Optional third export: game patches that are part of the library. A patch set
++// comes with its own version of every chunk it changes. The chassis writes the
++// patches to guest RAM once, so RAM always holds the code that really runs.
++typedef struct StaticRecompPatchWrite
++{
++  u32 section;  // of the REL; 0: offset is an address
++  u32 offset;
++  u32 original;
++  u32 value;
++  u32 is_branch;  // value is the target of a branch to write here
++} StaticRecompPatchWrite;
++
++// Code inserted at a hook, ending in a branch back to the return address.
++typedef struct StaticRecompPatchInsert
++{
++  const StaticRecompOverlay* overlay;  // three sections: none, code, return address
++  const u32* words;                    // without the final branch
++  u32 num_words;
++  u32 address;
++  u32 return_section;  // like StaticRecompPatchWrite
++  u32 return_offset;
++} StaticRecompPatchInsert;
++
++typedef struct StaticRecompPatchGroup
++{
++  const StaticRecompOverlay* original;  // NULL: the main executable
++  const StaticRecompOverlay* patched;
++  const StaticRecompPatchWrite* writes;
++  u32 num_writes;
++  const StaticRecompPatchInsert* inserts;
++  u32 num_inserts;
++} StaticRecompPatchGroup;
++
++typedef struct StaticRecompPatchSet
++{
++  const char* name;
++  const StaticRecompOverlay* const* main_code;  // patched parts, linked_text is their address
++  u32 num_main_code;
++  const StaticRecompPatchGroup* groups;
++  u32 num_groups;
++} StaticRecompPatchSet;
++
++typedef struct StaticRecompPatchSets
++{
++  const StaticRecompPatchSet* sets;
++  u32 num_sets;
++} StaticRecompPatchSets;
++
++typedef const StaticRecompPatchSets* (*StaticRecompGetPatchSetsFn)(void);
++#define STATICRECOMP_GET_PATCH_SETS_SYMBOL "staticrecomp_get_patch_sets"
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif  // STATICRECOMP_OVERLAY_ABI_H
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d9c23c1c2
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
+@@ -0,0 +1,628 @@
++// RecompCore: recompiled REL modules for the StaticRecomp CPU core (opt-in).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "Core/PowerPC/StaticRecomp/StaticRecompOverlays.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++
++#include "Common/FileUtil.h"
++
++namespace
++{
++std::string s_library_path;
++std::string s_patch_set;
++
++constexpr u32 OS_MODULE_LIST_HEAD = 0x30C8;
++constexpr u32 OS_MODULE_HEADER_SIZE = 0x40;
++constexpr u32 MAX_SECTIONS = 64;
++constexpr u32 MSR_TRANSLATION = 0x30;  // IR and DR
++constexpr u32 PHYSICAL_MASK = 0x3FFFFFFF;
++constexpr u32 MAX_LINKED_MODULES = 256;
++
++constexpr u8 R_PPC_ADDR32 = 1;
++constexpr u8 R_PPC_ADDR16_LO = 4;
++constexpr u8 R_PPC_ADDR16_HI = 5;
++constexpr u8 R_PPC_ADDR16_HA = 6;
++constexpr u8 R_PPC_REL24 = 10;
++
++u32 ReadBE32(const u8* bytes)
++{
++  return (static_cast<u32>(bytes[0]) << 24) | (static_cast<u32>(bytes[1]) << 16) |
++         (static_cast<u32>(bytes[2]) << 8) | bytes[3];
++}
++
++void WriteBE32(u8* bytes, u32 value)
++{
++  bytes[0] = static_cast<u8>(value >> 24);
++  bytes[1] = static_cast<u8>(value >> 16);
++  bytes[2] = static_cast<u8>(value >> 8);
++  bytes[3] = static_cast<u8>(value);
++}
++
++u32 MakeBranch(u32 from, u32 to)
++{
++  return 0x48000000u | ((to - from) & 0x03FFFFFCu);
++}
++
++// Returns the library's table, or null and the reason.
++const StaticRecompOverlayLibrary* OpenLibrary(Common::DynamicLibrary* library, const char** why)
++{
++  *why = "failed to open";
++  if (!File::Exists(s_library_path) || !library->Open(s_library_path.c_str()))
++    return nullptr;
++  *why = "no overlay table";
++  const auto get_overlays = reinterpret_cast<StaticRecompGetOverlaysFn>(
++      library->GetSymbolAddress(STATICRECOMP_GET_OVERLAYS_SYMBOL));
++  const StaticRecompOverlayLibrary* desc = get_overlays ? get_overlays() : nullptr;
++  if (!desc)
++    return nullptr;
++  *why = "built for another version";
++  if (desc->abi_version != STATICRECOMP_OVERLAY_ABI_VERSION ||
++      desc->cpu_abi_version != GXRUNTIME_CPU_ABI_VERSION ||
++      desc->cpu_state_size != sizeof(CPUState))
++    return nullptr;
++  return desc;
++}
++
++const StaticRecompPatchSet* FindPatchSet(const Common::DynamicLibrary& library,
++                                         const std::string& name)
++{
++  const auto get_sets = reinterpret_cast<StaticRecompGetPatchSetsFn>(
++      library.GetSymbolAddress(STATICRECOMP_GET_PATCH_SETS_SYMBOL));
++  const StaticRecompPatchSets* sets = get_sets ? get_sets() : nullptr;
++  for (u32 i = 0; sets && i < sets->num_sets; ++i)
++  {
++    if (name == sets->sets[i].name)
++      return &sets->sets[i];
++  }
++  return nullptr;
++}
++
++bool GuestRange(u32 address, u64 length, u32 ram_size, u32* offset)
++{
++  if (address < 0x80000000u)
++    return false;
++  *offset = address - 0x80000000u;
++  return static_cast<u64>(*offset) + length <= ram_size;
++}
++
++// Section sizes survive linking unchanged, unlike the rest of the header.
++// Module IDs don't identify a REL: many games give every REL the same one.
++std::string MakeSignature(const u32* sizes, u32 count)
++{
++  return std::string(reinterpret_cast<const char*>(sizes), count * sizeof(u32));
++}
++}  // namespace
++
++void StaticRecompOverlays::Configure(std::string library_path)
++{
++  s_library_path = std::move(library_path);
++  s_patch_set.clear();
++}
++
++bool StaticRecompOverlays::EnablePatchSet(const std::string& name)
++{
++  Common::DynamicLibrary library;
++  const char* why;
++  if (s_library_path.empty() || !OpenLibrary(&library, &why) || !FindPatchSet(library, name))
++    return false;
++  s_patch_set = name;
++  return true;
++}
++
++bool StaticRecompOverlays::Load(const std::string& game_id)
++{
++  if (s_library_path.empty())
++    return false;
++
++  const auto reject = [this](const char* why) {
++    std::fprintf(stderr, "[overlays] can't use %s: %s\n", s_library_path.c_str(), why);
++    Unload();
++    return false;
++  };
++  const char* why;
++  const StaticRecompOverlayLibrary* const desc = OpenLibrary(&m_library, &why);
++  if (!desc)
++    return reject(why);
++  if (!std::memchr(desc->game_id, '\0', sizeof(desc->game_id)) ||
++      (!game_id.empty() && game_id != desc->game_id))
++    return reject("built for another game");
++
++  for (u32 i = 0; i < desc->num_overlays; ++i)
++  {
++    const StaticRecompOverlay* overlay = desc->overlays[i];
++    if (overlay->num_sections > MAX_SECTIONS || overlay->text_section == 0 ||
++        overlay->text_section >= overlay->num_sections || overlay->num_chunks == 0 ||
++        overlay->chunks[0].end == 0)
++      return reject("malformed overlay");
++    if (!m_by_signature
++             .emplace(MakeSignature(overlay->section_sizes, overlay->num_sections), overlay)
++             .second)
++      return reject("two overlays have the same layout");
++  }
++  SelectPatchSet();  // before the real-mode code, because it runs far more often
++  const auto get_real_mode = reinterpret_cast<StaticRecompGetRealModeCodeFn>(
++      m_library.GetSymbolAddress(STATICRECOMP_GET_REAL_MODE_CODE_SYMBOL));
++  const StaticRecompRealModeTable* real_mode = get_real_mode ? get_real_mode() : nullptr;
++  for (u32 i = 0; real_mode && i < real_mode->num_entries; ++i)
++  {
++    const StaticRecompRealModeCode& entry = real_mode->entries[i];
++    if (entry.overlay->num_sections != 3 || entry.overlay->text_section != 1 ||
++        entry.overlay->num_chunks == 0 || entry.address >= 0x80000000u)
++      return reject("malformed real-mode code");
++    AddFixed(entry.overlay, entry.address, entry.value);
++  }
++  m_library_desc = desc;
++  Reset();
++  std::fprintf(stderr, "[overlays] loaded %s: %u recompiled REL(s)\n", s_library_path.c_str(),
++               desc->num_overlays);
++  return true;
++}
++
++void StaticRecompOverlays::AddFixed(const StaticRecompOverlay* overlay, u32 address, u32 value)
++{
++  Linked linked;
++  linked.overlay = overlay;
++  linked.sections = {0, address, value};
++  linked.text_start = address;
++  linked.text_end = address + overlay->section_sizes[1];
++  linked.chunk_state.assign(overlay->num_chunks, CHUNK_UNVERIFIED);
++  linked.fixed = true;
++  m_fixed_end = std::max(m_fixed_end, linked.text_end & PHYSICAL_MASK);
++  m_fixed.push_back(std::move(linked));
++}
++
++void StaticRecompOverlays::SelectPatchSet()
++{
++  m_patch_set = s_patch_set.empty() ? nullptr : FindPatchSet(m_library, s_patch_set);
++  if (!m_patch_set)
++    return;
++  m_patch_refused.assign(m_patch_set->num_groups, 0);
++  for (u32 i = 0; i < m_patch_set->num_main_code; ++i)
++    AddFixed(m_patch_set->main_code[i], m_patch_set->main_code[i]->linked_text, 0);
++  for (u32 i = 0; i < m_patch_set->num_groups; ++i)
++  {
++    const StaticRecompPatchGroup& group = m_patch_set->groups[i];
++    for (u32 k = 0; k < group.num_inserts; ++k)
++      AddFixed(group.inserts[k].overlay, group.inserts[k].address, group.inserts[k].return_offset);
++    if (!group.original)
++      continue;
++    const auto entry = m_by_signature.find(
++        MakeSignature(group.original->section_sizes, group.original->num_sections));
++    if (entry != m_by_signature.end())
++      entry->second = group.patched;
++  }
++  std::fprintf(stderr, "[overlays] patches on: %s\n", m_patch_set->name);
++}
++
++void StaticRecompOverlays::Unload()
++{
++  Reset();
++  m_library_desc = nullptr;
++  m_by_signature.clear();
++  m_fixed.clear();
++  m_fixed_end = 0;
++  m_patch_set = nullptr;
++  if (m_library.IsOpen())
++    m_library.Close();
++}
++
++void StaticRecompOverlays::Reset()
++{
++  m_linked.clear();
++  for (Linked& code : m_fixed)
++    std::fill(code.chunk_state.begin(), code.chunk_state.end(), u8{CHUNK_UNVERIFIED});
++  m_current = nullptr;
++  m_list_head = 0;
++  m_text_changed = true;
++  m_any_changed = true;
++}
++
++StaticRecompOverlays::Linked* StaticRecompOverlays::FindLinked(u32 address)
++{
++  for (Linked& linked : m_linked)
++  {
++    if (address >= linked.text_start && address < linked.text_end)
++      return &linked;
++  }
++  return nullptr;
++}
++
++StaticRecompOverlays::Linked* StaticRecompOverlays::FindFixed(u32 address, u32 msr)
++{
++  if ((address & PHYSICAL_MASK) >= m_fixed_end ||
++      (address < 0x80000000u && (msr & MSR_TRANSLATION) != 0))
++    return nullptr;
++  for (Linked& code : m_fixed)
++  {
++    if (address >= code.text_start && address < code.text_end)
++      return &code;
++  }
++  return nullptr;
++}
++
++StaticRecompOverlays::Lookup StaticRecompOverlays::Find(u32 address, u32 msr, u8* ram,
++                                                        u32 ram_size)
++{
++  if (!m_library_desc || (address & 3u) != 0 || ram_size < OS_MODULE_LIST_HEAD + 4)
++    return Lookup::None;
++  if (Linked* const code = FindFixed(address, msr))
++    return FindChunk(*code, address, ram, ram_size);
++  if (address < 0x80000000u)
++    return Lookup::None;
++
++  // The list head changes with every link and unlink. Reading it here avoids
++  // trusting a mapping whose REL is gone.
++  const bool head_changed = ReadBE32(ram + OS_MODULE_LIST_HEAD) != m_list_head;
++  Linked* linked = FindLinked(address);
++  if (head_changed || (linked ? m_text_changed : m_any_changed))
++  {
++    Refresh(ram, ram_size);
++    linked = FindLinked(address);
++  }
++  return linked ? FindChunk(*linked, address, ram, ram_size) : Lookup::None;
++}
++
++StaticRecompOverlays::Lookup StaticRecompOverlays::FindChunk(Linked& linked, u32 address,
++                                                             const u8* ram, u32 ram_size)
++{
++  const u32 offset = address - linked.text_start;
++  const StaticRecompOverlayChunk* const chunks = linked.overlay->chunks;
++  const StaticRecompOverlayChunk* const end = chunks + linked.overlay->num_chunks;
++  // Chunks have the same size, except for the last one. The search is only for
++  // libraries that are built in another way.
++  const u32 guess = offset / chunks[0].end;
++  const StaticRecompOverlayChunk* chunk = chunks + guess;
++  if (guess >= linked.overlay->num_chunks || offset < chunk->start || offset >= chunk->end)
++  {
++    chunk = std::upper_bound(
++        chunks, end, offset,
++        [](u32 value, const StaticRecompOverlayChunk& entry) { return value < entry.end; });
++  }
++  if (chunk == end || offset < chunk->start)
++    return Lookup::None;
++
++  const u32 index = static_cast<u32>(chunk - chunks);
++  u8& state = linked.chunk_state[index];
++  if (state == CHUNK_UNVERIFIED)
++  {
++    const bool ok = VerifyChunk(linked, index, ram, ram_size);
++    state = ok ? CHUNK_VERIFIED : CHUNK_FAILED;
++    if (!ok)
++    {
++      ++m_mismatches;
++      std::fprintf(stderr, "[overlays] %s: code at 0x%08X-0x%08X differs; not run natively\n",
++                   linked.overlay->name, linked.text_start + chunk->start,
++                   linked.text_start + chunk->end);
++    }
++  }
++  if (state != CHUNK_VERIFIED)
++    return Lookup::Mismatch;
++  m_current = &linked;
++  m_current_chunk = index;
++  m_current_start = linked.text_start + chunk->start;
++  m_current_size = chunk->end - chunk->start;
++  return Lookup::Dispatchable;
++}
++
++std::string StaticRecompOverlays::Describe(u32 address) const
++{
++  for (const std::vector<Linked>* list : {&m_linked, &m_fixed})
++  {
++    for (const Linked& linked : *list)
++    {
++      if (address < linked.text_start || address >= linked.text_end)
++        continue;
++      char offset[16];
++      std::snprintf(offset, sizeof(offset), "+0x%X", address - linked.text_start);
++      return std::string(linked.overlay->name) + offset;
++    }
++  }
++  return {};
++}
++
++void StaticRecompOverlays::OnICacheInvalidate(u32 address, u32 length)
++{
++  if (!m_library_desc || length == 0)
++    return;
++  m_any_changed = true;
++  const u64 end = static_cast<u64>(address) + length;
++  // The guest invalidates low memory through its cached addresses.
++  const u32 physical = address & PHYSICAL_MASK;
++  if (physical < m_fixed_end)
++  {
++    for (Linked& code : m_fixed)
++    {
++      const u32 start = code.text_start & PHYSICAL_MASK;
++      if (physical >= start + (code.text_end - code.text_start) ||
++          static_cast<u64>(physical) + length <= start)
++        continue;
++      std::fill(code.chunk_state.begin(), code.chunk_state.end(), u8{CHUNK_UNVERIFIED});
++      if (m_current == &code)
++        m_current = nullptr;
++    }
++  }
++  for (Linked& linked : m_linked)
++  {
++    if (address >= linked.text_end || end <= linked.text_start)
++      continue;
++    m_text_changed = true;
++    linked.discard = linked.unlinked;
++    for (u32 i = 0; i < linked.overlay->num_chunks; ++i)
++    {
++      const StaticRecompOverlayChunk& chunk = linked.overlay->chunks[i];
++      if (address < linked.text_start + chunk.end && end > linked.text_start + chunk.start)
++        linked.chunk_state[i] = CHUNK_UNVERIFIED;
++    }
++  }
++}
++
++void StaticRecompOverlays::PatchMain(u8* ram, u32 ram_size)
++{
++  for (u32 i = 0; m_patch_set && i < m_patch_set->num_groups; ++i)
++  {
++    if (!m_patch_set->groups[i].original)
++      ApplyPatches(m_patch_set->groups[i], nullptr, ram, ram_size);
++  }
++}
++
++// Writes a group completely or not at all. Does nothing if it is already there.
++void StaticRecompOverlays::ApplyPatches(const StaticRecompPatchGroup& group, const Linked* linked,
++                                        u8* ram, u32 ram_size)
++{
++  struct Word
++  {
++    u32 address;
++    u32 ram_offset;
++    u32 value;
++  };
++  std::vector<Word> words;
++  const auto locate = [linked](u32 section, u32 offset) {
++    return section ? linked->sections[section] + offset : offset;
++  };
++  const auto add = [&](u32 address, u32 value) {
++    u32 offset;
++    if (!GuestRange(address, 4, ram_size, &offset))
++      return false;
++    words.push_back({address, offset, value});
++    return true;
++  };
++
++  bool valid = true;
++  for (u32 i = 0; i < group.num_inserts; ++i)
++  {
++    const StaticRecompPatchInsert& insert = group.inserts[i];
++    const u32 back = locate(insert.return_section, insert.return_offset);
++    for (u32 k = 0; k < insert.num_words; ++k)
++      valid = add(insert.address + k * 4, insert.words[k]) && valid;
++    const u32 last = insert.address + insert.num_words * 4;
++    valid = add(last, MakeBranch(last, back)) && valid;
++    for (Linked& code : m_fixed)
++    {
++      if (code.overlay == insert.overlay && code.sections[2] != back)
++      {
++        code.sections[2] = back;
++        std::fill(code.chunk_state.begin(), code.chunk_state.end(), u8{CHUNK_UNVERIFIED});
++      }
++    }
++  }
++  for (u32 i = 0; i < group.num_writes && valid; ++i)
++  {
++    const StaticRecompPatchWrite& write = group.writes[i];
++    const u32 address = locate(write.section, write.offset);
++    const u32 value = write.is_branch ? MakeBranch(address, write.value) : write.value;
++    valid = add(address, value);
++    if (valid)
++    {
++      const u32 now = ReadBE32(ram + words.back().ram_offset);
++      valid = now == write.original || now == value;
++    }
++  }
++  u8& refused = m_patch_refused[&group - m_patch_set->groups];
++  if (!valid)
++  {
++    if (!refused)
++      std::fprintf(stderr, "[overlays] %s: %s has other code there; not patched\n",
++                   m_patch_set->name, group.original ? group.original->name : "main.dol");
++    refused = 1;
++    return;
++  }
++  refused = 0;
++
++  bool written = false;
++  for (const Word& word : words)
++  {
++    if (ReadBE32(ram + word.ram_offset) == word.value)
++      continue;
++    WriteBE32(ram + word.ram_offset, word.value);
++    written = true;
++    if (m_on_write)
++      m_on_write(word.address, 4);
++  }
++  if (written)
++    ++m_patches;
++}
++
++void StaticRecompOverlays::Refresh(u8* ram, u32 ram_size)
++{
++  m_text_changed = false;
++  m_any_changed = false;
++  m_current = nullptr;
++  m_list_head = ReadBE32(ram + OS_MODULE_LIST_HEAD);
++
++  std::vector<Linked> found;
++  u32 module_address = m_list_head;
++  for (u32 visited = 0; module_address != 0 && visited < MAX_LINKED_MODULES; ++visited)
++  {
++    u32 header;
++    if (!GuestRange(module_address, OS_MODULE_HEADER_SIZE, ram_size, &header))
++      break;
++    const u32 count = ReadBE32(ram + header + 0x0c);
++    u32 table;
++    if (!GuestRange(ReadBE32(ram + header + 0x10), static_cast<u64>(count) * 8, ram_size, &table))
++      break;
++    module_address = ReadBE32(ram + header + 4);
++    if (count > MAX_SECTIONS)
++      continue;
++
++    u32 sizes[MAX_SECTIONS];
++    for (u32 i = 0; i < count; ++i)
++      sizes[i] = ReadBE32(ram + table + i * 8 + 4);
++    const auto known = m_by_signature.find(MakeSignature(sizes, count));
++    if (known == m_by_signature.end())
++      continue;
++
++    Linked linked;
++    linked.overlay = known->second;
++    linked.sections.resize(count);
++    bool valid = true;
++    for (u32 i = 0; i < count; ++i)
++    {
++      linked.sections[i] = ReadBE32(ram + table + i * 8) & ~1u;
++      u32 offset;
++      if (sizes[i] != 0 && !GuestRange(linked.sections[i], sizes[i], ram_size, &offset))
++        valid = false;  // The guest is still linking this module.
++    }
++    // The code has one table per REL, so only one copy of it can be native.
++    for (const Linked& other : found)
++      valid = valid && other.overlay != linked.overlay;
++    if (!valid)
++      continue;
++    linked.text_start = linked.sections[linked.overlay->text_section];
++    linked.text_end = linked.text_start + sizes[linked.overlay->text_section];
++    linked.chunk_state.assign(linked.overlay->num_chunks, CHUNK_UNVERIFIED);
++
++    const auto previous = std::find_if(m_linked.begin(), m_linked.end(), [&](const Linked& old) {
++      return old.overlay == linked.overlay && old.sections == linked.sections;
++    });
++    if (previous != m_linked.end())
++    {
++      // Invalidated chunks are already marked as unverified.
++      linked.chunk_state = std::move(previous->chunk_state);
++    }
++    else
++    {
++      ++m_links;
++      std::fprintf(stderr, "[overlays] %s linked at 0x%08X\n", linked.overlay->name,
++                   linked.text_start);
++    }
++    found.push_back(std::move(linked));
++  }
++
++  // The overlay that asks for the next one is unlinked while it still runs: the
++  // linker returns into it once more. Its code stays usable until the memory is
++  // loaded with something else.
++  for (Linked& old : m_linked)
++  {
++    const bool replaced =
++        old.discard || std::any_of(found.begin(), found.end(), [&](const Linked& linked) {
++          return linked.overlay == old.overlay ||
++                 (linked.text_start < old.text_end && old.text_start < linked.text_end);
++        });
++    if (replaced)
++      continue;
++    if (!old.unlinked)
++    {
++      old.unlinked = true;
++      std::fill(old.chunk_state.begin(), old.chunk_state.end(), u8{CHUNK_UNVERIFIED});
++    }
++    found.push_back(std::move(old));
++  }
++
++  m_linked = std::move(found);
++  for (const Linked& linked : m_linked)
++    FillSectionTable(linked);
++
++  if (!m_patch_set)
++    return;
++  PatchMain(ram, ram_size);
++  for (u32 i = 0; i < m_patch_set->num_groups; ++i)
++  {
++    const StaticRecompPatchGroup& group = m_patch_set->groups[i];
++    for (const Linked& linked : m_linked)
++    {
++      if (group.original && linked.overlay == group.patched && !linked.unlinked)
++        ApplyPatches(group, &linked, ram, ram_size);
++    }
++  }
++  // The writes above are known, there is no need to look at the list again.
++  m_text_changed = false;
++  m_any_changed = false;
++}
++
++// Checks that guest RAM holds exactly the code the library was made from:
++// the fixed bits against the hash, every relocated field against its target.
++bool StaticRecompOverlays::VerifyChunk(const Linked& linked, u32 index, const u8* ram,
++                                       u32 ram_size) const
++{
++  const StaticRecompOverlay& overlay = *linked.overlay;
++  const StaticRecompOverlayChunk& chunk = overlay.chunks[index];
++  u32 ram_offset;
++  const u32 ram_address = linked.text_start + (linked.text_start < 0x80000000u ? 0x80000000u : 0u);
++  if (!GuestRange(ram_address + chunk.start, chunk.end - chunk.start, ram_size, &ram_offset))
++    return false;
++  std::vector<u8> code(ram + ram_offset, ram + ram_offset + (chunk.end - chunk.start));
++
++  for (u32 i = 0; i < chunk.num_relocs; ++i)
++  {
++    const StaticRecompOverlayReloc& reloc = overlay.relocs[chunk.first_reloc + i];
++    u8* const field = code.data() + (reloc.offset - chunk.start);
++    const u32 target =
++        (reloc.target_section ? linked.sections[reloc.target_section] : 0) + reloc.addend;
++    const u32 half = (static_cast<u32>(field[0]) << 8) | field[1];
++    u32 expected;
++    switch (reloc.type)
++    {
++    case R_PPC_ADDR32:
++      if (ReadBE32(field) != target)
++        return false;
++      std::memset(field, 0, 4);
++      continue;
++    case R_PPC_REL24:
++      if (((ReadBE32(field) ^ (target - (linked.text_start + reloc.offset))) & 0x03FFFFFCu) != 0)
++        return false;
++      field[0] &= 0xFC;
++      field[1] = 0;
++      field[2] = 0;
++      field[3] &= 0x03;
++      continue;
++    case R_PPC_ADDR16_LO:
++      expected = target & 0xFFFFu;
++      break;
++    case R_PPC_ADDR16_HI:
++      expected = target >> 16;
++      break;
++    case R_PPC_ADDR16_HA:
++      expected = (target + 0x8000u) >> 16;
++      break;
++    default:
++      return false;
++    }
++    if (half != expected)
++      return false;
++    field[0] = 0;
++    field[1] = 0;
++  }
++
++  u64 hash = 0xCBF29CE484222325ull;
++  for (const u8 byte : code)
++  {
++    hash ^= byte;
++    hash *= 0x100000001B3ull;
++  }
++  return hash == chunk.hash;
++}
++
++void StaticRecompOverlays::PrintStats() const
++{
++  if (!m_library_desc)
++    return;
++  std::fprintf(stderr,
++               "[overlays] shutdown: native=%llu links=%llu mismatched_chunks=%llu patched=%llu\n",
++               static_cast<unsigned long long>(m_dispatches),
++               static_cast<unsigned long long>(m_links),
++               static_cast<unsigned long long>(m_mismatches),
++               static_cast<unsigned long long>(m_patches));
++}
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0cad2925f7
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h
+@@ -0,0 +1,137 @@
++// RecompCore: recompiled REL modules for the StaticRecomp CPU core (opt-in).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <functional>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++#include "Common/CommonTypes.h"
++#include "Common/DynamicLibrary.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h"
++
++// Follows the guest's list of linked RELs and runs the recompiled code of the
++// ones the overlay library covers. Code is compared with the library before it
++// runs, so patched or unknown code still goes to the fallback.
++class StaticRecompOverlays
++{
++public:
++  enum class Lookup
++  {
++    None,        // not in a recompiled REL
++    Dispatchable,
++    Mismatch,    // guest code differs from the library
++  };
++
++  // Call before the core starts. An empty path turns the feature off.
++  static void Configure(std::string library_path);
++  // Turns on a patch set of the library, also before the core starts. Returns
++  // false, and changes nothing, when the configured library doesn't have it.
++  static bool EnablePatchSet(const std::string& name);
++
++  bool Load(const std::string& game_id);
++  void Unload();
++  bool IsLoaded() const { return m_library_desc != nullptr; }
++  void* GetSymbol(const char* name) const { return m_library.GetSymbolAddress(name); }
++
++  // msr has to be the current one: physical addresses count only with
++  // translation off.
++  Lookup Find(u32 address, u32 msr, u8* ram, u32 ram_size);
++  // Call after Find returned Dispatchable for this address. Returns false, and
++  // does nothing, when the address isn't in a recompiled REL.
++  bool Dispatch(CPUState* ctx, u32 address)
++  {
++    if (!m_current || address - m_current_start >= m_current_size)
++      return false;
++    ++m_dispatches;
++    if (m_current->fixed)
++      FillSectionTable(*m_current);  // copies of a vector share one table
++    m_current->overlay->chunks[m_current_chunk].function(ctx);
++    return true;
++  }
++
++  // "name+0xoffset" in the code section, or empty when the address isn't known.
++  std::string Describe(u32 address) const;
++  // Whether a patch set has its own version of the main executable's code there.
++  bool HasPatchedCode(u32 address) const
++  {
++    for (u32 i = 0; m_patch_set && i < m_patch_set->num_main_code; ++i)
++    {
++      const StaticRecompOverlay* const code = m_patch_set->main_code[i];
++      if (address - code->linked_text < code->section_sizes[1])
++        return true;
++    }
++    return false;
++  }
++  void OnICacheInvalidate(u32 address, u32 length);
++  // Writes the patches for the main executable. Call it when the core starts to
++  // run, and again after anything that may have reloaded the executable.
++  void PatchMain(u8* ram, u32 ram_size);
++  // Called after patches were written, to invalidate the code there.
++  void SetWriteCallback(std::function<void(u32 address, u32 length)> callback)
++  {
++    m_on_write = std::move(callback);
++  }
++  void Reset();
++  void PrintStats() const;
++
++private:
++  enum ChunkState : u8
++  {
++    CHUNK_UNVERIFIED,
++    CHUNK_VERIFIED,
++    CHUNK_FAILED,
++  };
++  struct Linked
++  {
++    const StaticRecompOverlay* overlay;
++    std::vector<u32> sections;  // runtime address per section
++    u32 text_start;
++    u32 text_end;
++    std::vector<u8> chunk_state;
++    bool unlinked = false;  // gone from the guest's list, but its code is still there
++    bool discard = false;   // unlinked, and something else was loaded over it
++    bool fixed = false;     // not from the guest's list: real-mode code and patches
++  };
++
++  static void FillSectionTable(const Linked& linked)
++  {
++    u32* const table = linked.overlay->section_table;
++    for (size_t i = 1; i < linked.sections.size(); ++i)
++      table[i] = linked.sections[i];
++    table[0] = linked.text_start - linked.overlay->linked_text;
++  }
++  Linked* FindLinked(u32 address);
++  Lookup FindChunk(Linked& linked, u32 address, const u8* ram, u32 ram_size);
++  Linked* FindFixed(u32 address, u32 msr);
++  void AddFixed(const StaticRecompOverlay* overlay, u32 address, u32 value);
++  void SelectPatchSet();
++  void ApplyPatches(const StaticRecompPatchGroup& group, const Linked* linked, u8* ram,
++                    u32 ram_size);
++  void Refresh(u8* ram, u32 ram_size);
++  bool VerifyChunk(const Linked& linked, u32 index, const u8* ram, u32 ram_size) const;
++
++  Common::DynamicLibrary m_library;
++  const StaticRecompOverlayLibrary* m_library_desc = nullptr;
++  std::unordered_map<std::string, const StaticRecompOverlay*> m_by_signature;
++  std::vector<Linked> m_linked;
++  // Never changes while the library is loaded, so pointers to it stay valid.
++  std::vector<Linked> m_fixed;
++  u32 m_fixed_end = 0;  // physical
++  const StaticRecompPatchSet* m_patch_set = nullptr;
++  std::vector<u8> m_patch_refused;  // per group, so that it is reported once
++  std::function<void(u32, u32)> m_on_write;
++  Linked* m_current = nullptr;  // result of the last successful Find
++  u32 m_current_chunk = 0;
++  u32 m_current_start = 0;  // runtime address of that chunk
++  u32 m_current_size = 0;
++  u32 m_list_head = 0;
++  bool m_text_changed = true;  // linked code was invalidated since the last refresh
++  bool m_any_changed = true;   // anything was invalidated since the last refresh
++  u64 m_dispatches = 0;
++  u64 m_links = 0;
++  u64 m_mismatches = 0;
++  u64 m_patches = 0;
++};

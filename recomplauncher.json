@@ -8,7 +8,7 @@
       "id": "game",
       "role": "game",
       "label": "Mario Party 7 (USA) disc image (.iso, .rvz) or extracted folder (GP7E01)",
-      "help": "Provide your legally dumped USA copy of Mario Party 7 (GP7E01). Both Rev 0 and Rev 1 are supported.",
+      "help": "Provide your legally dumped USA copy of Mario Party 7 (GP7E01), Rev 1. Only Rev 1 is supported for now; Rev 0 may come later.",
       "formats": [
         {
           "type": "file",
@@ -36,7 +36,8 @@
     "label": "Extracting & compiling Mario Party 7 natively",
     "done": [
       "{data}/Game/sys/main.dol",
-      "{data}/Game/sys/boot.bin"
+      "{data}/Game/sys/boot.bin",
+      "{data}/setup.ok"
     ],
     "keeps_copy": true
   },
@@ -66,10 +67,15 @@
         "Video/show_fps_in_title": "false",
         "Video/vsync": "false",
         "Video/shader_mode": "hybrid",
+        "Video/aspect_ratio": "auto",
+        "Video/antialiasing": "none",
+        "Video/anisotropic_filtering": "default",
+        "Video/scaling_filter": "default",
         "Netplay/nickname": "Player",
         "Netplay/address": "127.0.0.1",
         "Netplay/port": "2626",
-        "Netplay/buffer": "auto"
+        "Netplay/buffer": "auto",
+        "Core/native_overlays": "true"
       },
       "new": {
         "Video/resolution": "1280x720",
@@ -78,10 +84,15 @@
         "Video/show_fps_in_title": "false",
         "Video/vsync": "false",
         "Video/shader_mode": "hybrid",
+        "Video/aspect_ratio": "auto",
+        "Video/antialiasing": "none",
+        "Video/anisotropic_filtering": "default",
+        "Video/scaling_filter": "default",
         "Netplay/nickname": "Player",
         "Netplay/address": "127.0.0.1",
         "Netplay/port": "2626",
-        "Netplay/buffer": "auto"
+        "Netplay/buffer": "auto",
+        "Core/native_overlays": "true"
       }
     }
   ],
@@ -101,10 +112,77 @@
         { "label": "2x (1280x720)", "set": { "Video/resolution": "1280x720" } },
         { "label": "3x (1920x1080)", "set": { "Video/resolution": "1920x1080" } },
         { "label": "4x (2560x1440)", "set": { "Video/resolution": "2560x1440" } },
-        { "label": "6x (3840x2160)", "set": { "Video/resolution": "3840x2160" } }
+        { "label": "6x (3840x2160)", "set": { "Video/resolution": "3840x2160" } },
+        { "label": "8x (5120x2880)", "set": { "Video/resolution": "5120x2880" } },
+        { "label": "Auto (Match Window Size)", "set": { "Video/resolution": "auto" } }
       ],
       "defaults": {
         "Video/resolution": "1280x720"
+      }
+    },
+    {
+      "id": "aspect_ratio",
+      "group": "Display",
+      "label": "Aspect Ratio",
+      "help": "16:9 Widescreen (Experimental) patches the game to show more of the scene and moves the HUD to the screen edges, with no stretching. It runs at full speed with Recompiled Boards and Minigames on. Without them it costs a lot of CPU time (around 45 FPS in some menus on fast PCs). Netplay always uses 4:3 so both players stay in sync.",
+      "choices": [
+        { "label": "Original 4:3", "set": { "Video/aspect_ratio": "auto" } },
+        { "label": "16:9 Widescreen (Experimental)", "set": { "Video/aspect_ratio": "16:9" } },
+        { "label": "Stretch to Window", "set": { "Video/aspect_ratio": "stretch" } }
+      ],
+      "defaults": {
+        "Video/aspect_ratio": "auto"
+      }
+    },
+    {
+      "id": "antialiasing",
+      "group": "Display",
+      "label": "Anti-Aliasing",
+      "help": "Smooths jagged edges. MSAA is cheaper; SSAA also smooths textures and transparent edges but costs more GPU time.",
+      "choices": [
+        { "label": "Off", "set": { "Video/antialiasing": "none" } },
+        { "label": "2x MSAA", "set": { "Video/antialiasing": "msaa2" } },
+        { "label": "4x MSAA", "set": { "Video/antialiasing": "msaa4" } },
+        { "label": "8x MSAA", "set": { "Video/antialiasing": "msaa8" } },
+        { "label": "2x SSAA", "set": { "Video/antialiasing": "ssaa2" } },
+        { "label": "4x SSAA", "set": { "Video/antialiasing": "ssaa4" } },
+        { "label": "8x SSAA", "set": { "Video/antialiasing": "ssaa8" } }
+      ],
+      "defaults": {
+        "Video/antialiasing": "none"
+      }
+    },
+    {
+      "id": "anisotropic_filtering",
+      "group": "Display",
+      "label": "Anisotropic Filtering",
+      "help": "Keeps floor and board textures sharp at steep angles. Very cheap on modern GPUs.",
+      "choices": [
+        { "label": "Game Default", "set": { "Video/anisotropic_filtering": "default" } },
+        { "label": "2x", "set": { "Video/anisotropic_filtering": "2x" } },
+        { "label": "4x", "set": { "Video/anisotropic_filtering": "4x" } },
+        { "label": "8x", "set": { "Video/anisotropic_filtering": "8x" } },
+        { "label": "16x", "set": { "Video/anisotropic_filtering": "16x" } }
+      ],
+      "defaults": {
+        "Video/anisotropic_filtering": "default"
+      }
+    },
+    {
+      "id": "scaling_filter",
+      "group": "Display",
+      "advanced": true,
+      "label": "Output Scaling Filter",
+      "help": "How the rendered image is scaled to your screen. Sharp Bilinear suits 1x/2x internal resolution; Area is best when the internal resolution is higher than your screen.",
+      "choices": [
+        { "label": "Default", "set": { "Video/scaling_filter": "default" } },
+        { "label": "Bilinear", "set": { "Video/scaling_filter": "bilinear" } },
+        { "label": "Bicubic", "set": { "Video/scaling_filter": "bicubic" } },
+        { "label": "Sharp Bilinear", "set": { "Video/scaling_filter": "sharp_bilinear" } },
+        { "label": "Area Sampling", "set": { "Video/scaling_filter": "area" } }
+      ],
+      "defaults": {
+        "Video/scaling_filter": "default"
       }
     },
     {
@@ -140,7 +218,7 @@
       "id": "vsync",
       "group": "Display",
       "label": "VSync",
-      "help": "Keep Off for VRR/FreeSync/G-Sync handhelds and lowest input lag, or turn On for tear-free 60 Hz desktop monitors.",
+      "help": "The game runs at its native 60 FPS either way; this only changes how frames reach the screen. Off gives the lowest input lag and works with VRR (FreeSync / G-Sync) displays. On removes tearing on fixed-refresh monitors.",
       "choices": [
         { "label": "Off (Recommended for VRR / FreeSync / G-Sync)", "set": { "Video/vsync": "false" } },
         { "label": "On (Fixed 60 Hz Monitors)", "set": { "Video/vsync": "true" } }
@@ -174,6 +252,20 @@
       ],
       "defaults": {
         "Video/show_fps_in_title": "false"
+      }
+    },
+    {
+      "id": "native_overlays",
+      "group": "Display",
+      "advanced": true,
+      "label": "Recompiled Boards and Minigames",
+      "help": "Runs boards, minigames and menus as native code made during setup. Turn it off only if one of them misbehaves: they then run on the just-in-time compiler. Only Rev 1 of the game has them.",
+      "choices": [
+        { "label": "On (Recommended)", "set": { "Core/native_overlays": "true" } },
+        { "label": "Off", "set": { "Core/native_overlays": "false" } }
+      ],
+      "defaults": {
+        "Core/native_overlays": "true"
       }
     },
     {
@@ -292,6 +384,16 @@
   },
   "exit_codes": {
     "1": "Mario Party 7 could not start. Check the Logs folder.",
-    "2": "Could not find or validate your extracted Mario Party 7 files. Run setup again."
+    "2": "Could not find or validate your extracted Mario Party 7 files. Run setup again.",
+    "3": "The game's native code is missing or out of date. Run setup again.",
+    "4": "The game reached a part that isn't recompiled yet. Please report the newest native-miss file in the Logs folder.",
+    "5": "The game was closed before it reached the chosen starting point.",
+    "10": "Netplay: the host couldn't be reached. Check the address, the port and the host's firewall.",
+    "11": "Netplay: the host runs a different version of Mario Party 7 Recompiled. Both players need the same release.",
+    "12": "Netplay: your game files, settings or mods differ from the host's. Use the same release, game copy and mods.",
+    "13": "Netplay: the party is full.",
+    "14": "Netplay: the host has already started the game.",
+    "15": "Netplay: the host's server is full.",
+    "16": "Netplay: the host rejected your nickname. Choose another one."
   }
 }

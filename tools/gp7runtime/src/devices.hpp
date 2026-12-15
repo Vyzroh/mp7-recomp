@@ -1,0 +1,26 @@
+// The console's hardware registers that the native host models itself: PI, VI,
+// and small stand-ins for MI, DI, SI, EXI, AI and the DSP interface. Audio
+// (tools/gp7audio) and graphics (tools/gp7video) replace the stand-ins by mapping
+// their own windows over them.
+#pragma once
+
+#include <memory>
+
+#include "core.hpp"
+
+namespace gp7 {
+
+struct Devices;
+// Maps all windows into `core`; the result owns them.
+std::shared_ptr<Devices> InstallDevices(Core &core, VideoPort &video);
+
+// For the audio part (audio_gp7.cpp): raises a DSP-interface interrupt bit of
+// DSP control (0x08 AI DMA, 0x20 ARAM DMA, 0x80 DSP), and the 16 MB of audio RAM.
+void DspRaise(Devices &devices, u16 bit);
+u8 *DspAram(Devices &devices);
+
+// Big-endian access to a byte array of registers, for the simple windows.
+u64 LoadBig(const u8 *p, u32 size);
+void StoreBig(u8 *p, u64 value, u32 size);
+
+} // namespace gp7
