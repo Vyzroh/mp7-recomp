@@ -2,6 +2,7 @@
 // part uses the emulator's card file classes (plain files, no emulator state);
 // the pads are neutral, or from a replay script, until an input library is attached.
 #include "native_host.hpp"
+#include "precise_sleep.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -271,7 +272,7 @@ void NativeHost::OnField(void *context, u64 field) {
       if (now > due + std::chrono::milliseconds(100))
         self->m_pace_start = now - std::chrono::nanoseconds(field * 1'001'000'000ull / 60);
       else
-        std::this_thread::sleep_until(due);
+        PreciseSleepUntil(due);
     }
   }
 }

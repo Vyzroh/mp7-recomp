@@ -1,5 +1,6 @@
 #include "core.hpp"
 #include "devices.hpp"
+#include "precise_sleep.hpp"
 #include "sampler.hpp"
 
 #include <algorithm>
@@ -592,7 +593,7 @@ void Core::OnField() {
     } else {
       if (m_profile.on && due > now)
         m_profile.pace_sleep += std::chrono::duration<double>(due - now).count();
-      std::this_thread::sleep_until(due);
+      PreciseSleepUntil(due);
     }
   }
 }
