@@ -1,0 +1,279 @@
+"""Run with: python -m unittest discover -s tests
+
+MP7NativeHost startup as a player's program (Phase 4, steps 1-6): the runner's old
+flags, game/module lookup from --user-dir, exit codes 2 and 3, config.ini written the
+way recomplauncher.json writes it, flags over config.ini, netplay's aspect, exit codes
+(1 = usage or could not start, 2 = bad game files, 3 = native code missing) and Logs/host.log. Needs build/mg/MP7NativeHost
+(skipped without it). No game files are used: the disc is a fake boot.bin in a temp
+folder, and every run ends before the game starts.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+HOST = REPO_ROOT / "build" / "mg" / ("MP7NativeHost.exe" if os.name == "nt" else "MP7NativeHost")
+MANIFEST = REPO_ROOT / "recomplauncher.json"
+
+OLD_RUNNER_FLAGS = ["--allow-interpreter", "--mute", "--no-mic", "--auto-controllers",
+                    "--no-mods", "--no-fallback"]
+
+
+def manifest_config_ini(key: str = "new") -> str:
+    """config.ini text as the launcher writes it: "Section/key": value pairs."""
+    pairs = json.loads(MANIFEST.read_text(encoding="utf-8"))["config"][0][key]
+    sections: dict = {}
+    for name, value in pairs.items():
+        section, option = name.split("/", 1)
+        sections.setdefault(section, []).append(f"{option}={value}")
+    return "".join(f"[{section}]\n" + "\n".join(lines) + "\n\n" for section, lines in sections.items())
+
+
+def fake_disc(root: Path, disc_id: bytes = b"GP7E01", revision: int = 1) -> Path:
+    sys_dir = root / "sys"
+    sys_dir.mkdir(parents=True, exist_ok=True)
+    (sys_dir / "boot.bin").write_bytes(disc_id + bytes([0, revision]) + bytes(0x438))
+    return root
+
+
+@unittest.skipUnless(HOST.is_file(), "MP7NativeHost is not built")
+class NativeHostStartupTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.user = self.root / "data"
+        self.user.mkdir()
+        if any(HOST.parent.glob("gGP7E01_recomp.*")):
+            self.skipTest("a module next to the program would be found first")
+        self.env = {k: v for k, v in os.environ.items() if k != "STATICRECOMP_MODULE"}
+
+    def run_host(self, *args):
+        return subprocess.run([str(HOST), *map(str, args)], capture_output=True, text=True,
+                              timeout=60, env=self.env)
+
+    def test_old_runner_flags_are_accepted(self):
+        result = self.run_host(*OLD_RUNNER_FLAGS, "--user-dir", self.user)
+        self.assertNotIn("unknown option", result.stderr)
+        self.assertEqual(result.returncode, 1)  # no game configured, not a flag error
+        self.assertIn("no game configured", result.stderr)
+
+    def test_unknown_flag_still_fails(self):
+        result = self.run_host("--no-such-flag")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unknown option --no-such-flag", result.stderr)
+
+    def test_netplay_host_port_is_optional(self):
+        for extra in ([], ["--netplay-delay", "2"], ["2700"]):
+            with self.subTest(extra=extra):
+                result = self.run_host("--netplay-host", *extra, "--user-dir", self.user)
+                self.assertNotIn("needs a value", result.stderr)
+                self.assertNotIn("error:", result.stderr)  # no std::stoi failure
+                self.assertNotIn("unknown option", result.stderr)
+                self.assertIn("no game configured", result.stderr)  # it got past the flags
+                self.assertEqual(result.returncode, 1)
+
+    def test_game_found_from_user_dir_then_module_missing_is_exit_3(self):
+        fake_disc(self.user / "Game")
+        result = self.run_host("--user-dir", self.user, "--seconds", "1")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("native code", result.stderr)
+
+    def test_default_game_txt_is_used(self):
+        game = fake_disc(self.root / "elsewhere")
+        (self.user / "default-game.txt").write_text(str(game) + "\n", encoding="utf-8")
+        result = self.run_host("--user-dir", self.user)
+        self.assertEqual(result.returncode, 3, result.stderr)
+
+    def test_overlay_library_missing_is_exit_3(self):
+        fake_disc(self.user / "Game")
+        modules = self.user / "StaticRecompModules"
+        modules.mkdir()
+        (modules / "gGP7E01_recomp.dll").write_bytes(b"not a module")
+        (modules / "gGP7E01_recomp.so").write_bytes(b"not a module")
+        (modules / "gGP7E01_recomp.dylib").write_bytes(b"not a module")
+        result = self.run_host("--user-dir", self.user)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("overlay library", result.stderr)
+
+    def test_wrong_disc_is_exit_2(self):
+        fake_disc(self.user / "Game", disc_id=b"GALE01")
+        result = self.run_host("--user-dir", self.user)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unsupported disc ID: expected GP7E01, got GALE01", result.stderr)
+
+    def test_rev_0_is_exit_2(self):
+        fake_disc(self.user / "Game", revision=0)
+        result = self.run_host("--user-dir", self.user)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Expected USA Mario Party 7 (GP7E01) Rev 1, found Rev 0", result.stderr)
+
+    def test_folder_without_boot_bin_is_exit_2(self):
+        (self.user / "Game").mkdir()
+        result = self.run_host("--game", self.user / "Game", "--user-dir", self.user)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invalid game", result.stderr)
+
+    def test_manifest_config_ini_parses(self):
+        fake_disc(self.user / "Game")
+        for key in ("new", "ensure"):
+            with self.subTest(key=key):
+                (self.user / "config.ini").write_text(manifest_config_ini(key), encoding="utf-8")
+                result = self.run_host("--user-dir", self.user)
+                self.assertEqual(result.returncode, 3, result.stderr)  # past config.ini
+                self.assertIn("[native] config.ini: backend=Vulkan fullscreen=1 aspect_ratio=auto "
+                              "show_fps_in_title=0 netplay_port=2626", result.stdout)
+
+    def test_config_values_are_read(self):
+        fake_disc(self.user / "Game")
+        text = manifest_config_ini().replace("fullscreen=true", "fullscreen=false") \
+            .replace("backend=Vulkan", "backend=D3D12").replace("aspect_ratio=auto", "aspect_ratio=16:9") \
+            .replace("show_fps_in_title=false", "show_fps_in_title=true").replace("port=2626", "port=2700")
+        (self.user / "config.ini").write_text(text, encoding="utf-8")
+        result = self.run_host("--user-dir", self.user)
+        self.assertIn("backend=D3D12 fullscreen=0 aspect_ratio=16:9 show_fps_in_title=1 netplay_port=2700",
+                      result.stdout)
+
+    def test_bad_config_ini_is_exit_1(self):
+        fake_disc(self.user / "Game")
+        (self.user / "config.ini").write_text("[Video]\nresolution=1280x720\nfullscreen=maybe\n")
+        result = self.run_host("--user-dir", self.user)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid config.ini", result.stderr)
+
+    def test_host_log_has_command_line_output_and_exit_code(self):
+        fake_disc(self.user / "Game")
+        result = self.run_host("--user-dir", self.user, "--mute", "--seconds", "1")
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("native code", result.stderr)  # still reaches the real stderr
+        log = (self.user / "Logs" / "host.log").read_text(encoding="utf-8", errors="replace")
+        self.assertIn("MP7NativeHost log, ", log)
+        self.assertIn("command line: --user-dir", log)
+        self.assertIn("--mute --seconds 1", log)
+        self.assertIn("is missing; run setup again", log)  # the program's own output
+        self.assertTrue(log.rstrip().endswith("host: exit code 3"), log[-200:])
+
+    def test_second_process_on_one_user_folder_gets_its_own_log(self):
+        fake_disc(self.user / "Game")
+        logs = self.user / "Logs"
+        logs.mkdir()
+        if os.name == "nt":
+            held = open(logs / "host.log", "wb")  # Windows: the host's open is denied while this is open
+        else:
+            import fcntl  # POSIX: the host takes flock(LOCK_EX | LOCK_NB) on the file
+            held = open(logs / "host.log", "wb")
+            fcntl.flock(held, fcntl.LOCK_EX)
+        with held:
+            result = self.run_host("--user-dir", self.user)
+        self.assertEqual(result.returncode, 3)
+        others = list(logs.glob("host-*.log"))
+        self.assertEqual(len(others), 1, others)
+        self.assertIn("host: exit code 3", others[0].read_text(encoding="utf-8", errors="replace"))
+
+    def settings(self, *args, config: str = None):
+        """The effective-settings lines of a run that stops at exit 3 (no module)."""
+        fake_disc(self.user / "Game")
+        base = manifest_config_ini()
+        if config is not None:
+            self.fill_config(config)
+        else:
+            (self.user / "config.ini").write_text(base, encoding="utf-8")
+        result = self.run_host("--user-dir", self.user, *args)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        return result.stdout
+
+    def fill_config(self, text: str):
+        (self.user / "config.ini").write_text(text, encoding="utf-8")
+
+    def test_flags_win_over_config_ini(self):
+        text = manifest_config_ini().replace("aspect_ratio=auto", "aspect_ratio=16:9")
+        out = self.settings(config=text)
+        self.assertIn("[native] aspect: 16:9 (config.ini)", out)
+        out = self.settings("--aspect", "4:3", config=text)
+        self.assertIn("[native] aspect: 4:3 (--aspect)", out)
+        # fullscreen=true and port 2626 in the file; flags override them
+        out = self.settings("--no-fullscreen", "--show-fps", "--netplay-port", "2700", config=manifest_config_ini())
+        self.assertIn("fullscreen=0 show_fps=1 netplay_port=2700", out)
+        out = self.settings(config=manifest_config_ini())
+        self.assertIn("fullscreen=1 show_fps=0 netplay_port=2626", out)
+        out = self.settings("--window", "--video", "D3D12", config=manifest_config_ini())
+        self.assertIn("video=D3D12 audio=cubeb", out)
+        out = self.settings("--window", "--mute", config=manifest_config_ini())
+        self.assertIn("audio=none", out)
+        out = self.settings("--window", config=manifest_config_ini())
+        self.assertIn("video=Vulkan audio=cubeb", out)
+
+    def test_netplay_ignores_config_aspect_so_the_handshake_can_not_differ(self):
+        for value in ("auto", "4:3", "16:9", "stretch"):
+            with self.subTest(config=value):
+                text = manifest_config_ini().replace("aspect_ratio=auto", f"aspect_ratio={value}")
+                out = self.settings("--netplay-host", config=text)
+                self.assertIn("[native] aspect: auto (netplay default)", out)
+        # an explicit --aspect still counts (and the handshake compares it)
+        out = self.settings("--netplay-join", "127.0.0.1:2626", "--aspect", "16:9")
+        self.assertIn("[native] aspect: 16:9 (--aspect)", out)
+
+    def test_usage_errors_are_exit_1_not_2(self):
+        fake_disc(self.user / "Game")
+        for extra, text in ((["--seconds", "soon"], "error:"), (["--aspect", "5:4"], "--aspect:"),
+                            (["--start-players", "x"], "error:")):
+            with self.subTest(extra=extra):
+                result = self.run_host("--user-dir", self.user, *extra)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(text, result.stderr)
+
+    def test_netplay_menu_is_not_supported_yet(self):
+        result = self.run_host("--netplay-menu", "--user-dir", self.user)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--netplay-menu is not supported yet", result.stderr)
+        self.assertNotIn("unknown option", result.stderr)
+
+    def test_netplay_ports_must_be_1_to_65535(self):
+        for args in (["--netplay-host", "0"], ["--netplay-host", "70000"], ["--netplay-port", "-1"],
+                     ["--netplay-port", "abc"], ["--netplay-join", "127.0.0.1:99999"],
+                     ["--netplay-join", "127.0.0.1:0"]):
+            with self.subTest(args=args):
+                result = self.run_host(*args, "--user-dir", self.user)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("the port must be a number from 1 to 65535", result.stderr)
+        for args in (["--netplay-host", "65535"], ["--netplay-join", "127.0.0.1:1"]):
+            with self.subTest(args=args):
+                result = self.run_host(*args, "--user-dir", self.user)
+                self.assertNotIn("the port must be", result.stderr)
+
+    def test_empty_module_environment_variable_counts_as_unset(self):
+        fake_disc(self.user / "Game")
+        modules = self.user / "StaticRecompModules"
+        modules.mkdir()
+        name = "gGP7E01_recomp" + (".dll" if os.name == "nt" else ".dylib" if sys.platform == "darwin" else ".so")
+        (modules / name).write_bytes(b"not a module")
+        self.env["STATICRECOMP_MODULE"] = ""
+        result = self.run_host("--user-dir", self.user)
+        # found the module, then stopped at the missing overlay library (not "module missing")
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("overlay library", result.stderr)
+
+    def test_module_lookup_uses_the_program_folder_not_the_working_folder(self):
+        fake_disc(self.user / "Game")
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        # Started with a bare argv[0] from another folder, a module next to the program must
+        # still be found. A copy of the host in a temp folder with a fake module.
+        import shutil
+        program = self.root / "program"
+        program.mkdir()
+        shutil.copy2(HOST, program / HOST.name)
+        name = "gGP7E01_recomp" + (".dll" if os.name == "nt" else ".dylib" if sys.platform == "darwin" else ".so")
+        (program / name).write_bytes(b"not a module")
+        # argv[0] is the bare name, as with a program found through PATH.
+        result = subprocess.run([HOST.name, "--user-dir", str(self.user)], executable=str(program / HOST.name),
+                                capture_output=True, text=True, timeout=60, env=self.env, cwd=elsewhere)
+        self.assertIn("overlay library", result.stderr)  # module found next to the program
+
+
+if __name__ == "__main__":
+    unittest.main()

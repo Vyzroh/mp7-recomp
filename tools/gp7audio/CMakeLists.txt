@@ -5,7 +5,7 @@
 #                    boot ROM's loader and the DSP mailbox
 #   gp7audio_runner  objects for the runner on the emulator core: the
 #                    library-level handlers (audio_hle.cpp), the emulator adapter
-#                    and SDL3 output. Linked into mp7-runner, where they register
+#                    and Cubeb output. Linked into mp7-runner, where they register
 #                    the --native-io parts "audio" and "audio-shadow" (an object
 #                    library, so the registration is not dropped by the linker).
 #                    Nothing is active unless one of the two is named.
@@ -50,13 +50,8 @@ target_include_directories(gp7audio_runner PRIVATE
   "${_gp7audio_root}/lib/ModernGekko/vendor/dolphin/Source/Core"
   "${_gp7audio_root}/lib/ModernGekko/vendor/dolphin/GXRuntime/include")
 target_link_libraries(gp7audio_runner PUBLIC gp7audio_core PRIVATE core)
-if(TARGET SDL3::SDL3)
-  target_link_libraries(gp7audio_runner PRIVATE SDL3::SDL3)
-elseif(TARGET SDL3::SDL3-static)
-  target_link_libraries(gp7audio_runner PRIVATE SDL3::SDL3-static)
-elseif(TARGET SDL3::SDL3-shared)
-  target_link_libraries(gp7audio_runner PRIVATE SDL3::SDL3-shared)
-endif()
+# Sound output (audio_out.cpp) goes through Cubeb: Dolphin's vendored SDL has no audio.
+target_link_libraries(gp7audio_runner PRIVATE cubeb::cubeb)
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
   target_compile_definitions(gp7audio_runner PRIVATE _ARCH_64=1)
 else()

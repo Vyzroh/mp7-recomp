@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -38,7 +39,9 @@ public:
 
   // The main module (gGP7E01_recomp.dll) and the overlay library. False, with a
   // line on stderr, if the module can't be used.
-  bool LoadModule(const std::string &path, const std::string &overlays);
+  // patch_set: a patch set of the overlay library to turn on ("16:9 Widescreen"), or empty.
+  bool LoadModule(const std::string &path, const std::string &overlays,
+                  const std::string &patch_set = {});
   const StaticRecompModuleDesc *Module() const { return m_module; }
 
   CPUState &Cpu() { return m_cpu; }
@@ -70,6 +73,17 @@ public:
     m_field_hook = hook;
     m_field_hook_context = context;
   }
+  // Called on the guest thread before skipping an idle loop (SyncOnSkipIdle).
+  void SetIdleHook(void (*hook)(void *context), void *context) {
+    m_idle_hook = hook;
+    m_idle_hook_context = context;
+  }
+  // True while Run() is pacing guest time to real time (not deterministic, pace enabled).
+  bool Pacing() const { return m_pacing.load(std::memory_order_relaxed); }
+  // The host time at which guest time `cycles` is due, on the same base as the field
+  // pacing (so the renderer presents each frame when its field is due). Any thread.
+  std::chrono::steady_clock::time_point HostTimeForCycles(u64 cycles) const;
+  void ProfileField();
 
   void PrintStats();
 
@@ -151,6 +165,7 @@ private:
   std::vector<Event> m_events;  // a heap by (when, order)
   std::mutex m_posted_mutex;
   std::vector<Event> m_posted;  // from other threads; `when` is relative
+  std::atomic<bool> m_has_posted{false};
 
   u32 m_cause = irq::kResetButtonState | irq::kVi;
   u32 m_mask = 0;
@@ -162,6 +177,15 @@ private:
   const StaticRecompModuleDesc *m_module = nullptr;
   std::vector<u8> m_chunk_state;
   std::vector<u64> m_chunk_hashes;
+  // The chunk of each 32-byte granule of the module's code, so a dispatch needn't
+  // search the chunk table: kNoChunk, kMixedGranule (a chunk edge inside it: search)
+  // or the index. Index 0 is m_granule_base.
+  static constexpr u32 kGranuleShift = 5;
+  static constexpr s16 kNoChunk = -1, kMixedGranule = -2;
+  std::vector<s16> m_chunk_granules;
+  u32 m_granule_base = 0;
+  void BuildChunkGranules();
+  int SearchChunk(u32 address) const;
   StaticRecompOverlays m_overlays;
 
   bool m_stop = false;
@@ -170,8 +194,24 @@ private:
   bool m_pace_started = false;
   std::chrono::steady_clock::time_point m_pace_time;
   u64 m_pace_cycles = 0;
+  mutable std::mutex m_pace_mutex;
+public:
+  // GP7_PROFILE=1: every 5 s, where the guest thread's real time went.
+  struct Profile {
+    bool on = false;
+    double idle_wait = 0, xfb_wait = 0, pace_sleep = 0;  // seconds
+    u64 fields = 0, slow_fields = 0;                     // slow: over 20 ms real
+    double worst_field = 0;
+    std::chrono::steady_clock::time_point start, last_field;
+  };
+  Profile &Prof() { return m_profile; }
+private:
+  Profile m_profile;  // the pacing base, read by the GPU thread
   void (*m_field_hook)(void *, u64) = nullptr;
   void *m_field_hook_context = nullptr;
+  void (*m_idle_hook)(void *) = nullptr;
+  void *m_idle_hook_context = nullptr;
+  std::atomic<bool> m_pacing{false};
   u64 m_last_field_cycles = 0;
   bool m_reported_stuck = false;
   std::unordered_map<u32, u32> m_pc_samples;

@@ -230,7 +230,9 @@ class SetupScriptTest(unittest.TestCase):
         for overlays in (self.folder / "gGP7E01_overlays.dll", None):
             with mock.patch.object(setup, "BUILD_MG", build), \
                     mock.patch.object(setup, "DIST_DIR", dist), redirect_stdout(io.StringIO()):
-                setup.stage_portable_dist(self.folder / "gGP7E01_recomp.dll", self.folder, INI, overlays)
+                # The second pass replaces the first one's folder (stale libraries must go).
+                setup.stage_portable_dist(self.folder / "gGP7E01_recomp.dll", self.folder, INI, overlays,
+                                          stage_to=dist, replace=True, assume_yes=True)
             self.assertTrue((dist / "gGP7E01_recomp.dll").is_file())
             self.assertEqual((dist / "gGP7E01_overlays.dll").is_file(), overlays is not None)
 

@@ -8,6 +8,8 @@ namespace gp7video::detail
 // The host given to Init, or null before Init and after Shutdown.
 VideoHost* Host();
 void SetHost(VideoHost* host);
+void SetStopping(bool stopping);
+bool IsStopping();
 // Marks the calling thread as the guest (CPU) or GPU thread, for Core::IsCPUThread/IsGPUThread.
 void DeclareCpuThread();
 void DeclareGpuThread();

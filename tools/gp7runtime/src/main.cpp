@@ -7,28 +7,57 @@
 //                 [--rtc <seconds since 2000>] [--pace] [--watchdog <seconds>]
 //                 [--video <Null|Vulkan|D3D12|D3D>]  (only with GP7RUNTIME_WITH_GP7VIDEO)
 //                 [--start-at <overlay> [--start-players <people, default 1>]]  (as the runner's)
-//                 [--gpu-thread]  (the GPU on its own thread; not with --deterministic)
+//                 [--gpu-thread | --no-gpu-thread]  (GPU on its own thread: the default,
+//                 except with --deterministic, which always draws on the CPU thread)
 //                 [--window [--unthrottled]]  (needs --video: a window with live input, real time)
 //                 [--automation-dir <folder>]  (status.txt, stop and screenshot commands)
 //                 [--replay <script>]  (its pad lines and end; tests/replay)
-//                 [--audio <none|sdl>]  (with --native-io audio; none mixes without playing)
+//                 [--audio <none|cubeb|sdl>]  (with --native-io audio; none mixes without playing;
+//                 sdl is an alias of cubeb: the sound goes through Cubeb, output only)
+//                 [--netplay-host [<port>] | --netplay-join <address:port>]  (two players in
+//                 lockstep, netplay.hpp; forces --deterministic) [--netplay-delay <fields, 2>]
+//                 [--netplay-check <fields between RAM checks, 60>]
+//
+// As a player's program (RecompLauncher): MP7NativeHost --game <{data}/Game> --user-dir <{data}>
+// --window. With only --user-dir the game, module and overlay library are found as the
+// runner does (default-game.txt or {user}/Game, {user}/StaticRecompModules), config.ini
+// supplies fullscreen, backend, aspect_ratio, show_fps_in_title and the netplay port
+// (command-line flags win), audio is on (--mute turns it off), F11 toggles fullscreen,
+// F12 saves {user}/ScreenShots/<time>.png, and {user}/Logs/host.log tees the output.
+// The runner's flags --allow-interpreter, --no-mic, --auto-controllers, --no-mods and
+// --no-fallback are accepted and ignored (the host has no interpreter, never opens the
+// microphone, and always runs the recompiled code).
 //
 // The same environment variables as the runner give comparable traces, for
 // example MP7_DISC_TRACE=<file> for the disc reads.
+#include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <string>
 #include <string_view>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "audio_gp7.hpp"
 #include "Common/MsgHandler.h"
 #include "boot.hpp"
 #include "core.hpp"
 #include "devices.hpp"
+#include "frontend_config.hpp"
+#include "host_log.hpp"
 #include "mp7_hle.hpp"
 #include "native_host.hpp"
+#include "netplay.hpp"
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
 #include "gp7video/video_core.hpp"
 #include "video_gp7.hpp"
@@ -40,13 +69,32 @@ namespace {
 constexpr std::int64_t kGcEpoch = 0x386D4380;  // 2000-01-01 00:00:00 in Unix time
 constexpr std::uint64_t kDeterministicRtc = 157'766'400;  // 2005-01-01, seconds since 2000
 
+// Thrown instead of std::exit so that main can write the exit-code line to the log.
+struct ExitRequest {
+  int code;
+};
+
+// Exit codes the launcher explains (recomplauncher.json "exit_codes"): 1 = could not
+// start (also every usage error and bad flag value), 2 = the game files are missing or
+// fail validation, 3 = the native code is missing or doesn't load.
+constexpr int kCouldNotStart = 1;
+constexpr int kBadGame = 2;
+constexpr int kNativeCodeMissing = 3;
+
 int Usage() {
   std::fprintf(stderr,
                "usage: MP7NativeHost --game <folder> --module <file> [--native-overlays <file>]\n"
                "       [--native-io <parts>] [--user-dir <folder>] [--seconds <n>]\n"
                "       [--deterministic] [--rtc <seconds since 2000>] [--pace]\n"
-               "       [--watchdog <seconds, 0 = off>] [--audio <none|sdl>]\n");
-  return 2;
+               "       [--watchdog <seconds, 0 = off>] [--audio <none|cubeb|sdl>] [--no-gpu-thread]\n"
+               "       [--aspect <auto|4:3|16:9|stretch>]  (16:9 turns on the library's patch set)\n"
+               "       [--volume <0-100, default 100>]\n"
+               "       [--fps-overlay]  (on-screen FPS and frame times; F10 toggles them in --window)\n"
+               "       [--window] [--video <backend>] [--mute] [--fullscreen | --no-fullscreen]\n"
+               "       [--show-fps | --no-show-fps]  (with --user-dir, config.ini is read)\n"
+               "       [--netplay-host [<port>] | --netplay-join <address:port>]\n"
+               "       [--netplay-delay <fields>] [--netplay-check <fields>]\n");
+  return kCouldNotStart;
 }
 
 // Seconds since 2000 in local time, as the emulator's clock chip.
@@ -102,23 +150,242 @@ void DumpThreads(gp7::Core &core) {
   }
 }
 
+std::string Hex(std::uint64_t value) {
+  char text[17];
+  std::snprintf(text, sizeof(text), "%016llX", static_cast<unsigned long long>(value));
+  return text;
+}
+
+std::uint64_t HashFile(const std::filesystem::path &path) {
+  std::ifstream file(path, std::ios::binary);
+  const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  return gp7::Netplay::HashRam(reinterpret_cast<const std::uint8_t *>(bytes.data()), bytes.size());
+}
+
+// Every file of a folder (relative name, size, contents), sorted; for small folders.
+std::uint64_t HashFolder(const std::filesystem::path &folder, bool contents) {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> files;
+  std::error_code ec;
+  for (auto it = fs::recursive_directory_iterator(folder, ec); !ec && it != fs::end(it); it.increment(ec))
+    if (it->is_regular_file(ec))
+      files.push_back(it->path());
+  std::sort(files.begin(), files.end());
+  std::string all;
+  for (const fs::path &file : files) {
+    all += fs::relative(file, folder, ec).generic_string() + ' ' + std::to_string(fs::file_size(file, ec));
+    if (contents)
+      all += ' ' + Hex(HashFile(file));
+    all += '\n';
+  }
+  return gp7::Netplay::HashRam(reinterpret_cast<const std::uint8_t *>(all.data()), all.size());
+}
+
+// The overlay library's stamp file (<library>.version), as the runner's check.
+std::string OverlayStamp(const std::string &library) {
+  if (library.empty())
+    return "none";
+  std::filesystem::path stamp = library;
+  stamp.replace_extension(".version");
+  std::ifstream in(stamp);
+  std::string line;
+  if (std::getline(in, line) && !line.empty())
+    return line;
+  std::error_code ec;
+  return "unstamped size=" + std::to_string(std::filesystem::file_size(library, ec)) +
+         " hash=" + Hex(HashFile(library));
+}
+
+std::string Printable(std::string text) {
+  for (char &c : text)
+    if (!std::isprint(static_cast<unsigned char>(c)))
+      c = '?';
+  return text;
+}
+
+// The disc ID and revision from sys/boot.bin: only Mario Party 7 (USA) Rev 1 has the
+// recompiled code. Prints the reason and returns kBadGame if not.
+int CheckDisc(const std::filesystem::path &game) {
+  std::ifstream in(game / "sys" / "boot.bin", std::ios::binary);
+  char header[8] = {};
+  if (!in.read(header, sizeof(header))) {
+    std::fprintf(stderr, "invalid game: %s has no sys/boot.bin\n", game.string().c_str());
+    return kBadGame;
+  }
+  const std::string id = Printable(std::string(header, 6));
+  if (id != "GP7E01") {
+    std::fprintf(stderr, "unsupported disc ID: expected GP7E01, got %s\n", id.c_str());
+    return kBadGame;
+  }
+  const int revision = static_cast<unsigned char>(header[7]);
+  if (revision != 1) {
+    std::fprintf(stderr, "unsupported disc revision: Expected USA Mario Party 7 (GP7E01) Rev 1, found Rev %d\n",
+                 revision);
+    return kBadGame;
+  }
+  return 0;
+}
+
+// The runner's default game: the first line of {user}/default-game.txt (relative to the
+// program), else {user}/Game, where the launcher's setup puts the extracted disc.
+std::filesystem::path DefaultGame(const std::filesystem::path &user, const std::filesystem::path &exe_dir) {
+  std::ifstream file(user / "default-game.txt");
+  std::string line;
+  std::getline(file, line);
+  if (!line.empty() && line.back() == '\r')
+    line.pop_back();
+  if (!line.empty()) {
+    std::filesystem::path path(line);
+    return path.is_relative() ? exe_dir / path : path;
+  }
+  std::error_code ec;
+  if (std::filesystem::is_directory(user / "Game", ec))
+    return user / "Game";
+  return {};
+}
+
+// The directory of the running program, not of argv[0] (which is only a name when the
+// program was found through PATH); as tools/mp7_run.cpp's ExecutableDirectory.
+std::filesystem::path ExecutableDirectory(const char *argv0) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+#if defined(_WIN32)
+  wchar_t path[32768];
+  const DWORD length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+  if (length > 0 && length < std::size(path))
+    return fs::path(std::wstring(path, length)).parent_path();
+#elif defined(__linux__)
+  const fs::path proc_exe = fs::read_symlink("/proc/self/exe", ec);
+  if (!ec)
+    return proc_exe.parent_path();
+  ec.clear();
+#endif
+  const fs::path exe = fs::weakly_canonical(argv0, ec);
+  return ec ? fs::current_path() : exe.parent_path();
+}
+
+// A TCP port from the command line; anything but 1..65535 is a usage error.
+int ParsePort(const std::string &text, const char *what) {
+  std::size_t used = 0;
+  long port = 0;
+  try {
+    port = std::stol(text, &used);
+  } catch (const std::exception &) {
+    used = 0;
+  }
+  if (used == 0 || used != text.size() || port < 1 || port > 65535) {
+    std::fprintf(stderr, "%s: the port must be a number from 1 to 65535, not \"%s\"\n", what, text.c_str());
+    throw ExitRequest{Usage()};
+  }
+  return static_cast<int>(port);
+}
+
+const char *LibrarySuffix() {
+#if defined(_WIN32)
+  return ".dll";
+#elif defined(__APPLE__)
+  return ".dylib";
+#else
+  return ".so";
+#endif
+}
+
+// The recompiled module as the runner finds it: STATICRECOMP_MODULE, then next to the
+// program, then {user}/StaticRecompModules.
+std::filesystem::path FindModule(const std::filesystem::path &user, const std::filesystem::path &exe_dir) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (const char *env = std::getenv("STATICRECOMP_MODULE"); env && *env)  // empty counts as unset
+    return fs::is_regular_file(env, ec) ? fs::path(env) : fs::path();
+  const std::string name = std::string("gGP7E01_recomp") + LibrarySuffix();
+  for (const fs::path &folder : {exe_dir, user.empty() ? fs::path() : user / "StaticRecompModules"})
+    if (!folder.empty() && fs::is_regular_file(folder / name, ec))
+      return folder / name;
+  return {};
+}
+
+// The overlay library: {user}/StaticRecompModules, then the module's folder.
+std::filesystem::path FindOverlays(const std::filesystem::path &user, const std::filesystem::path &module) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const std::string name = std::string("gGP7E01_overlays") + LibrarySuffix();
+  for (const fs::path &folder : {user.empty() ? fs::path() : user / "StaticRecompModules", module.parent_path()})
+    if (!folder.empty() && fs::is_regular_file(folder / name, ec))
+      return folder / name;
+  return {};
+}
+
+// config.ini's backend names (frontend_config) as this host's: the renderer has Vulkan,
+// D3D12 and D3D (Windows); the others fall back to Vulkan, as the runner does by platform.
+std::string HostBackend(const std::string &configured) {
+#if defined(_WIN32)
+  if (configured == "Vulkan" || configured == "D3D12" || configured == "D3D")
+    return configured;
+#else
+  if (configured == "Vulkan")
+    return configured;
+#endif
+  std::fprintf(stderr, "[native] graphics backend %s isn't available here; using Vulkan\n", configured.c_str());
+  return "Vulkan";
+}
+
+int Run(int argc, char **argv);
+
 } // namespace
 
 int main(int argc, char **argv) {
+  // The log needs the user folder, so look for it before the real parsing.
+  std::string user_dir, command_line;
+  for (int i = 1; i < argc; ++i) {
+    command_line += std::string(" ") + argv[i];
+    if (std::string_view(argv[i]) == "--user-dir" && i + 1 < argc)
+      user_dir = argv[i + 1];
+  }
+  if (!user_dir.empty()) {
+    std::error_code ec;
+    const std::filesystem::path user = std::filesystem::absolute(user_dir, ec);
+    gp7::HostLog::Get().Start();
+    gp7::HostLog::Get().Open(user / "Logs", command_line);
+  }
+  int code;
+  try {
+    code = Run(argc, argv);
+  } catch (const ExitRequest &request) {
+    code = request.code;
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "error: %s\n", error.what());
+    code = kCouldNotStart;
+  }
+  gp7::HostLog::Get().Finish(code);
+  return code;
+}
+
+namespace {
+
+int Run(int argc, char **argv) {
   Common::RegisterMsgAlertHandler(LogAlert);
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // logs read while it runs
-  std::string automation, start_at, script, shots, game, module, overlays, user, video_backend, audio = "none", parts = "all,audio";
+  // Runs after main's objects are gone: a run that hangs after this line hangs in
+  // library or driver unloading, not in this program's shutdown.
+  std::atexit([] { std::fprintf(stderr, "[native] shutdown done\n"); });
+  std::string aspect = "auto", automation, start_at, script, shots, game, module, overlays, user, video_backend, audio = "none", parts = "all,audio";
+  bool aspect_set = false, audio_set = false, mute = false, netplay_port_set = false;
+  int volume = 100;  // --volume <0-100>
+  bool fps_overlay = false;  // --fps-overlay: on-screen FPS and frame times (F10 toggles)
+  int fullscreen_flag = -1, show_fps_flag = -1;  // -1: config.ini decides
   gp7::RunOptions run;
   int players = 1;
-  bool windowed = false, unthrottled = false, gpu_thread = false;
+  bool windowed = false, unthrottled = false, gpu_thread = true;
   std::uint64_t rtc = 0;
   bool rtc_set = false;
+  bool netplay_on = false;
+  gp7::Netplay::Options netplay_options;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
     const auto value = [&]() -> std::string {
       if (i + 1 >= argc) {
         std::fprintf(stderr, "%s needs a value\n", argv[i]);
-        std::exit(Usage());
+        throw ExitRequest{Usage()};
       }
       return argv[++i];
     };
@@ -133,7 +400,23 @@ int main(int argc, char **argv) {
     else if (arg == "--pace") run.pace = true;
     else if (arg == "--watchdog") run.watchdog_seconds = std::stod(value());
     else if (arg == "--video") video_backend = value();
-    else if (arg == "--audio") audio = value();
+    else if (arg == "--audio") { audio = value(); audio_set = true; }
+    else if (arg == "--mute") mute = true;
+    else if (arg == "--volume") {
+      volume = std::stoi(value());
+      if (volume < 0 || volume > 100) {
+        std::fprintf(stderr, "--volume: 0 to 100\n");
+        return Usage();
+      }
+    }
+    else if (arg == "--fullscreen") fullscreen_flag = 1;
+    else if (arg == "--no-fullscreen") fullscreen_flag = 0;
+    else if (arg == "--show-fps") show_fps_flag = 1;
+    else if (arg == "--fps-overlay") fps_overlay = true;
+    else if (arg == "--no-show-fps") show_fps_flag = 0;
+    // The runner's flags the launcher still passes: nothing to do here.
+    else if (arg == "--allow-interpreter" || arg == "--no-mic" || arg == "--auto-controllers" ||
+             arg == "--no-mods" || arg == "--no-fallback") {}
     else if (arg == "--replay") script = value();
     else if (arg == "--shots") shots = value();
     else if (arg == "--start-at") start_at = value();
@@ -143,13 +426,140 @@ int main(int argc, char **argv) {
     else if (arg == "--window") windowed = true;
     else if (arg == "--unthrottled") unthrottled = true;
     else if (arg == "--gpu-thread") gpu_thread = true;
+    else if (arg == "--no-gpu-thread") gpu_thread = false;
+    else if (arg == "--aspect") { aspect = value(); aspect_set = true; }
+    else if (arg == "--netplay-host") {
+      netplay_on = true;
+      netplay_options.host = true;
+      // The port is optional (the launcher's quick host passes none): then config.ini's, else 2626.
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        netplay_options.port = ParsePort(argv[++i], "--netplay-host");
+        netplay_port_set = true;
+      }
+    } else if (arg == "--netplay-port") {
+      netplay_options.port = ParsePort(value(), "--netplay-port");
+      netplay_port_set = true;
+    } else if (arg == "--netplay-join") {
+      netplay_on = true;
+      netplay_options.host = false;
+      const std::string where = value();
+      const auto colon = where.rfind(':');
+      netplay_options.address = colon == std::string::npos ? where : where.substr(0, colon);
+      if (colon != std::string::npos) {
+        netplay_options.port = ParsePort(where.substr(colon + 1), "--netplay-join");
+        netplay_port_set = true;
+      }
+    }
+    else if (arg == "--netplay-menu") {
+      std::fprintf(stderr, "--netplay-menu is not supported yet: the lobby isn't in MP7NativeHost. "
+                           "Use --netplay-host [<port>] or --netplay-join <address:port>\n");
+      return kCouldNotStart;
+    }
+    else if (arg == "--netplay-delay") netplay_options.delay = std::stoi(value());
+    else if (arg == "--netplay-check") netplay_options.hash_interval = std::stoi(value());
     else {
       std::fprintf(stderr, "unknown option %s\n", argv[i]);
       return Usage();
     }
   }
-  if (game.empty() || module.empty())
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path exe_dir = ExecutableDirectory(argv[0]);
+
+  // config.ini in the user folder (the launcher writes it), read by the runner's reader;
+  // command-line flags win.
+  moderngekko::frontend::ConfigResult config;
+  bool have_config = false;
+  if (!user.empty() && fs::is_regular_file(fs::path(user) / "config.ini", ec)) {
+    config = moderngekko::frontend::LoadConfig(user, false);
+    if (!config) {
+      std::fprintf(stderr, "invalid config.ini: %s\n", config.error.c_str());
+      return 1;
+    }
+    have_config = true;
+    std::printf("[native] config.ini: backend=%s fullscreen=%d aspect_ratio=%s show_fps_in_title=%d netplay_port=%d\n",
+                config.graphics_backend.c_str(), config.fullscreen, config.aspect_ratio.c_str(),
+                config.show_fps_in_title, static_cast<int>(config.netplay_port));
+  }
+
+  // The picture shape: --aspect, else config.ini, else auto (4:3). In netplay config.ini
+  // never counts (16:9 needs the same patched code on both sides), so every config value
+  // is the same effective "auto" and the handshake can't differ because of it.
+  std::string aspect_source = "default";
+  if (aspect_set)
+    aspect_source = "--aspect";
+  else if (have_config) {
+    if (netplay_on) {
+      if (config.aspect_ratio != "auto" && config.aspect_ratio != "4:3")
+        std::fprintf(stderr, "netplay: config.ini's aspect_ratio %s is ignored (4:3 unless --aspect is given on both sides)\n",
+                     config.aspect_ratio.c_str());
+      aspect = "auto";
+    } else {
+      aspect = config.aspect_ratio;
+    }
+    aspect_source = netplay_on ? "netplay default" : "config.ini";
+  }
+  if (aspect != "auto" && aspect != "4:3" && aspect != "16:9" && aspect != "stretch") {
+    std::fprintf(stderr, "--aspect: auto, 4:3, 16:9 or stretch\n");
+    return kCouldNotStart;
+  }
+  std::printf("[native] aspect: %s (%s)\n", aspect.c_str(), aspect_source.c_str());
+
+  if (!netplay_port_set)
+    netplay_options.port = have_config ? config.netplay_port : 2626;
+  const bool fullscreen = fullscreen_flag >= 0 ? fullscreen_flag == 1 : have_config && config.fullscreen;
+  const bool show_fps = show_fps_flag >= 0 ? show_fps_flag == 1 : have_config && config.show_fps_in_title;
+  if (windowed && video_backend.empty())
+    video_backend = HostBackend(have_config ? config.graphics_backend : "Vulkan");
+  // Sound is on in a window, off when headless (a batch), unless --audio says; --mute wins.
+  if (!audio_set && windowed)
+    audio = "cubeb";
+  if (mute)
+    audio = "none";
+  if (audio == "sdl")
+    audio = "cubeb";  // the old name
+  std::printf("[native] settings: video=%s audio=%s fullscreen=%d show_fps=%d netplay_port=%d\n",
+              video_backend.empty() ? "none" : video_backend.c_str(), audio.c_str(), fullscreen, show_fps,
+              netplay_options.port);
+
+  if (game.empty() && !user.empty())
+    game = DefaultGame(user, exe_dir).string();
+  if (game.empty()) {
+    std::fprintf(stderr, "no game configured; use --game, or --user-dir with a Game folder or default-game.txt\n");
     return Usage();
+  }
+  if (const int bad = CheckDisc(game))
+    return bad;
+  // Only --user-dir (no --module): the product's layout, where the module and the overlay
+  // library must both exist. An explicit --module keeps the overlays optional, as before.
+  const bool lookup = module.empty();
+  if (lookup) {
+    module = FindModule(user, exe_dir).string();
+    if (module.empty()) {
+      std::fprintf(stderr, "the game's native code (gGP7E01_recomp%s) is missing; run setup again "
+                           "(or use --module)\n", LibrarySuffix());
+      return kNativeCodeMissing;
+    }
+    if (overlays.empty()) {
+      overlays = FindOverlays(user, module).string();
+      if (overlays.empty()) {
+        std::fprintf(stderr, "the game's native overlay library (gGP7E01_overlays%s) is missing; run setup again\n",
+                     LibrarySuffix());
+        return kNativeCodeMissing;
+      }
+    }
+  }
+  if (netplay_on) {
+    // Lockstep needs the same machine on both sides: one thread, frame-derived
+    // time and a fixed clock chip.
+    if (!run.deterministic)
+      std::fprintf(stderr, "netplay: --deterministic is on (single-threaded GPU, fixed clock)\n");
+    run.deterministic = true;
+    if (netplay_options.delay < 0 || netplay_options.delay > 30 || netplay_options.hash_interval < 0) {
+      std::fprintf(stderr, "--netplay-delay: 0 to 30 fields; --netplay-check: 0 or more\n");
+      return kCouldNotStart;
+    }
+  }
   if (!rtc_set)
     rtc = run.deterministic ? kDeterministicRtc : LocalRtc();
 
@@ -157,7 +567,7 @@ int main(int argc, char **argv) {
   std::string error;
   if (!mp7::hle::ParseSubsystems(parts, &options, &error)) {
     std::fprintf(stderr, "--native-io: %s\n", error.c_str());
-    return 2;
+    return kCouldNotStart;
   }
   if (!options.disc)
     std::fprintf(stderr, "[native] without the disc part there is no drive; the game will wait\n");
@@ -165,38 +575,40 @@ int main(int argc, char **argv) {
   options.user_directory = user;
 
   gp7::Core core;
-  if (!core.LoadModule(module, overlays))
-    return 1;
+  if (!core.LoadModule(module, overlays, aspect == "16:9" ? "16:9 Widescreen" : ""))
+    return kNativeCodeMissing;  // the module or the overlay library doesn't load or doesn't fit
   std::unique_ptr<gp7::Window> window;  // before the renderer, so it goes after it
   std::unique_ptr<gp7::VideoPort> video;
   if (!video_backend.empty() && video_backend != "none") {
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
     if (windowed) {
-      window = gp7::Window::Open("Mario Party 7", 960, 720);
+      const bool wide = aspect == "16:9" || aspect == "stretch";
+      window = gp7::Window::Open("Mario Party 7", wide ? 1280 : 960, 720, fullscreen);
       if (!window)
         return 1;
     }
-    video = gp7::MakeGp7Video(core, video_backend, window.get(), gpu_thread && !run.deterministic);
+    video = gp7::MakeGp7Video(core, video_backend, window.get(), gpu_thread && !run.deterministic, user, aspect,
+                              fps_overlay);
     if (!video)
       return 1;
 #else
     std::fprintf(stderr, "--video: built without the renderer (GP7RUNTIME_WITH_GP7VIDEO)\n");
-    return 2;
+    return kCouldNotStart;
 #endif
   } else {
     video = gp7::MakeNullVideo(core);
   }
   core.SetVideo(video.get());
   const auto devices = gp7::InstallDevices(core, *video);
-  if (audio != "none" && audio != "sdl") {
-    std::fprintf(stderr, "--audio: none or sdl\n");
-    return 2;
+  if (audio != "none" && audio != "cubeb") {
+    std::fprintf(stderr, "--audio: none, cubeb or sdl (= cubeb)\n");
+    return kCouldNotStart;
   }
-  gp7::SetAudioMachine(core, *devices, user, std::filesystem::absolute(argv[0]).parent_path(),
-                       audio == "sdl");
+  gp7::SetAudioMachine(core, *devices, user, exe_dir,
+                       audio == "cubeb", static_cast<float>(volume) / 100.0f);
   // The time base counts 40.5 MHz ticks; the library's clock adds the bias at 0x800030D8.
   if (!gp7::Boot(core, game, rtc * (gp7::Machine::kCyclesPerSecond / 12)))
-    return 1;
+    return kBadGame;  // no sys/fst.bin or main.dol, a section that doesn't fit
   gp7::NativeHost host(core, user);
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
   // Shots of the script go next to it as <shot dir>/<name>.png (--shots <folder>).
@@ -205,20 +617,68 @@ int main(int argc, char **argv) {
 #endif
   if (!script.empty() && !host.LoadScript(script, &error)) {
     std::fprintf(stderr, "--replay: %s\n", error.c_str());
-    return 2;
+    return kCouldNotStart;
   }
   if (window) {
     host.SetWindow(window.get());
+#ifdef GP7RUNTIME_WITH_GP7VIDEO
+    host.SetWindowExtras(user.empty() ? fs::path() : fs::path(user) / "ScreenShots", show_fps,
+                         [] { gp7video::SurfaceResized(); },
+                         [] { gp7video::SetPerformanceOverlay(!gp7video::PerformanceOverlay()); });
+#endif
     run.pace = !unthrottled;  // in a window: real time, unless asked otherwise
   }
   if (!automation.empty())
     host.SetAutomation(automation);
   if (!start_at.empty())
     host.StartAt(start_at, players);
+  const std::string native_io = parts;
   gp7::Install(host, std::move(options));
 
+  std::unique_ptr<gp7::Netplay> netplay;
+  if (netplay_on) {
+    // What both sides must share. Built modules differ between PCs (-march=native),
+    // so the module counts by its folder (a hash of its inputs) and the hashes of
+    // the guest code it covers, not by its bytes.
+    const StaticRecompModuleDesc *desc = core.Module();
+    const std::uint64_t chunks = gp7::Netplay::HashRam(
+        reinterpret_cast<const std::uint8_t *>(desc->chunk_hashes), desc->num_chunk_ranges * sizeof(std::uint64_t));
+    std::string text;
+    text += "protocol=gp7-netplay 1\n";
+    text += "game_id=" + std::string(desc->game_id) + "\n";
+    text += "game_sys=" + Hex(HashFolder(std::filesystem::path(game) / "sys", true)) + "\n";
+    text += "game_files=" + Hex(HashFolder(std::filesystem::path(game) / "files", false)) + "\n";
+    text += "module=" + std::filesystem::path(module).parent_path().filename().string() +
+            " chunks=" + std::to_string(desc->num_chunk_ranges) + " code=" + Hex(chunks) + "\n";
+    text += "overlays=" + OverlayStamp(overlays) + "\n";
+    text += "patch_set=" + std::string(aspect == "16:9" ? "16:9 Widescreen" : "none") + "\n";
+    text += "aspect=" + aspect + "\n";
+    text += "native_io=" + native_io + "\n";
+    text += "video=" + (video_backend.empty() ? std::string("none") : video_backend) + "\n";
+    text += "deterministic=1 rtc=" + std::to_string(rtc) + "\n";
+    text += "input_delay=" + std::to_string(netplay_options.delay) +
+            " ram_check=" + std::to_string(netplay_options.hash_interval) + "\n";
+    text += "start_at=" + (start_at.empty() ? std::string("none") : start_at + " players=" + std::to_string(players)) + "\n";
+    char seconds[32];
+    std::snprintf(seconds, sizeof(seconds), "%.3f", run.seconds);
+    text += "seconds=" + std::string(seconds) + "\n";
+    text += "card=" + (user.empty() ? std::string("none") : Hex(HashFolder(host.GciFolder(), true))) + "\n";
+    std::fprintf(stderr, "netplay: compatibility fingerprint %s\n",
+                 Hex(gp7::Netplay::HashRam(reinterpret_cast<const std::uint8_t *>(text.data()), text.size())).c_str());
+    netplay = std::make_unique<gp7::Netplay>(netplay_options);
+    int code = 0;
+    if (!netplay->Connect(text, &code)) {
+      if (code == gp7::netplay_exit::kMismatch)
+        std::fprintf(stderr, "netplay: refused: not the same game, module, overlays or settings; exit code %d\n", code);
+      else
+        std::fprintf(stderr, "netplay: no connection; exit code %d\n", code);
+      return code;
+    }
+    host.SetNetplay(netplay.get());
+  }
+
   const auto started = std::chrono::steady_clock::now();
-  const int result = core.Run(run);
+  int result = core.Run(run);
   const double real =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   core.PrintStats();
@@ -230,6 +690,13 @@ int main(int argc, char **argv) {
   }
   mp7::host::Registry::PrintStats();
   std::fprintf(stderr, "[native] %.2f s real time\n", real);
+  if (netplay) {
+    const int code = netplay->Finish(core.Fields(), core, result);
+    if (code != result) {
+      std::fprintf(stderr, "netplay: exit code %d\n", code);
+      return code;
+    }
+  }
   if (result == 0 && !host.StartAtReached()) {
     std::fprintf(stderr, "[native] --start-at: the target wasn't reached; exit code 5\n");
     return 5;
@@ -240,3 +707,5 @@ int main(int argc, char **argv) {
   }
   return result;
 }
+
+} // namespace

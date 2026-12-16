@@ -182,6 +182,8 @@
 0x800AEACC VIGetDTVStatus
 
 # Audio and DSP
+0x8009F5E8 __OSInitAudioSystem
+0x8009F7A4 __OSStopAudioSystem
 0x800B1D10 AIRegisterDMACallback
 0x800B1D54 AIInitDMA
 0x800B1DDC AIStartDMA

@@ -111,6 +111,7 @@ public:
     }
   }
 
+  bool EmulatesCardHardware() override { return true; }
   bool SlotAIsGciFolder() override {
     return Config::Get(Config::GetInfoForEXIDevice(ExpansionInterface::Slot::A)) ==
            ExpansionInterface::EXIDeviceType::MemoryCardFolder;

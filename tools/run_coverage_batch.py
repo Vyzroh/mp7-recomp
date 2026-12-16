@@ -45,6 +45,7 @@ def limit_for(entry: str) -> int:
 
 
 NATIVE_HOST = False  # --host native
+VIDEO_CACHE = play_native.FOLDER / "video-cache"  # shader caches copied into each entry
 
 
 def run_entry(base: list, entry: str, seconds: int, aspect: str) -> dict:
@@ -72,6 +73,13 @@ def run_entry(base: list, entry: str, seconds: int, aspect: str) -> dict:
         "[Options]\nVerbosity = 2\nWriteToFile = True\n[Logs]\nMASTER_LOG = True\nMI = True\n"
         "POWERPC = True\nCORE = True\n", encoding="utf-8")
     (user / "Logs").mkdir()
+    # The native host keeps its shader caches in <user>/Cache (as the runner and the
+    # launcher's "Clear Shader Cache"; it was <user>/Video/Cache). A fresh folder
+    # per entry would compile every shader again in all games at once, so each
+    # starts from a copy of VIDEO_CACHE (fill it from any finished run's
+    # user/Cache; nothing is written back).
+    if NATIVE_HOST and VIDEO_CACHE.is_dir():
+        shutil.copytree(VIDEO_CACHE, user / "Cache")
 
     log = FOLDER / f"{entry}.log"
     count = 0
@@ -102,7 +110,7 @@ def run_entry(base: list, entry: str, seconds: int, aspect: str) -> dict:
     with open(log, "w", encoding="utf-8") as output:
         if NATIVE_HOST:
             arguments = [*base, "--user-dir", user, "--start-at", entry, "--start-players", "0",
-                         "--automation-dir", folder / "control"]
+                         "--automation-dir", folder / "control", "--aspect", aspect]
         else:
             arguments = [*base, "--user-dir", user, "--headless", "--audio", "Null", "--no-mic",
                          "--no-fallback", "--start-at", entry, "--start-players", "0",

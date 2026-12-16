@@ -273,14 +273,18 @@ private:
     stream.redirected = true;
     std::promise<void> done;
     stream.done = done.get_future();
-    stream.pump = std::thread([this, &stream, read_fd = fds[0], done = std::move(done)]() mutable {
+    // The thread writes to its own duplicate: Finish() closes stream.original
+    // while the thread may still be copying its last chunk, and a write to a
+    // closed descriptor makes the CRT fail fast (0xC0000409).
+    const int sink = stream.original >= 0 ? OsDup(stream.original) : -1;
+    stream.pump = std::thread([this, &stream, sink, read_fd = fds[0], done = std::move(done)]() mutable {
       char buffer[4096];
       for (;;) {
         const long count = OsRead(read_fd, buffer, sizeof(buffer));
         if (count <= 0)
           break;
-        for (long written = 0; stream.original >= 0 && written < count;) {
-          const long part = OsWrite(stream.original, buffer + written,
+        for (long written = 0; sink >= 0 && written < count;) {
+          const long part = OsWrite(sink, buffer + written,
                                     static_cast<unsigned>(count - written));
           if (part <= 0)
             break;
@@ -289,6 +293,8 @@ private:
         Record(stream, std::string_view(buffer, static_cast<std::size_t>(count)));
       }
       OsClose(read_fd);
+      if (sink >= 0)
+        OsClose(sink);
       done.set_value();
     });
   }

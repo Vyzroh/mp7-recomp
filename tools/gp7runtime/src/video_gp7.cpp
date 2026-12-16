@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <thread>
 
 #include "gp7video/video_core.hpp"
@@ -16,7 +17,7 @@ namespace {
 
 class Gp7VideoHost final : public gp7video::VideoHost {
 public:
-  explicit Gp7VideoHost(Core &core) : m_core(core), m_start(std::chrono::steady_clock::now()) {}
+  explicit Gp7VideoHost(Core &core) : m_core(core) {}
 
   std::uint8_t *GuestRam() override { return m_core.Ram(); }
   std::uint32_t GuestRamSize() override { return m_core.RamSize(); }
@@ -35,10 +36,20 @@ public:
   std::uint64_t GuestTicks() override { return m_core.Cycles(); }
   std::uint32_t TicksPerSecond() override { return Machine::kCyclesPerSecond; }
   TimePoint HostTimeForTicks(std::int64_t ticks) override {
-    return m_start + std::chrono::nanoseconds(ticks * 1000 / (Machine::kCyclesPerSecond / 1'000'000));
+    if (!m_core.Pacing())
+      return std::chrono::steady_clock::now();
+    // The guest runs a whole field in one burst at the start of its slot (the pacing
+    // waits once per field), so a frame is ready only after the time of its ticks.
+    // Presenting it one field later, at the end of the slot it was made in, keeps the
+    // presents evenly spaced, for one field of extra delay.
+    constexpr u64 kOneField = Machine::kCyclesPerSecond * 1001ull / 60000ull;
+    return m_core.HostTimeForCycles(static_cast<u64>(ticks) + kOneField);
   }
   void SleepUntil(TimePoint time) override {
-    if (!m_core.Deterministic())
+    if (!m_core.Pacing())
+      return;
+    const auto now = std::chrono::steady_clock::now();
+    if (time > now && time <= now + std::chrono::milliseconds(100))
       std::this_thread::sleep_until(time);
   }
   float ViAspectRatio() override { return 4.0f / 3.0f; }
@@ -47,19 +58,31 @@ public:
 
 private:
   Core &m_core;
-  TimePoint m_start;
 };
 
 class Gp7VideoPort final : public VideoPort {
 public:
   explicit Gp7VideoPort(Core &core) : m_core(core), m_host(core) {}
   ~Gp7VideoPort() override {
+    m_core.SetIdleHook(nullptr, nullptr);
+    m_core.Cancel(AllowSleep, &m_core);
     if (gp7video::IsInitialized())
       gp7video::Shutdown();
   }
-  bool Init(const std::string &backend, Window *window, bool gpu_thread) {
+  bool Init(const std::string &backend, Window *window, bool gpu_thread, const std::string &user_dir,
+            const std::string &aspect, bool fps_overlay) {
     gp7video::InitOptions options;
+    options.performance_overlay = fps_overlay;
     options.backend = backend;
+    options.aspect = aspect;
+    if (!user_dir.empty()) {
+      // The renderer's user folder is the host's, so its shader caches land in
+      // <user>/Cache/Shaders, where the launcher's "Clear Shader Cache" looks.
+      const std::filesystem::path user = std::filesystem::absolute(user_dir);
+      std::error_code ec;  // the renderer creates only the last folder of its cache path
+      std::filesystem::create_directories(user / "Cache" / "Shaders", ec);
+      options.user_dir = user.generic_string() + "/";
+    }
     if (window) {
       const std::string kind = window->Kind();
       options.window = kind == "win32"   ? gp7video::WindowKind::Win32 :
@@ -73,8 +96,10 @@ public:
     options.dual_core = gpu_thread;
     if (!gp7video::Init(m_host, options))
       return false;
-    if (gpu_thread)  // lets the GPU thread sleep when idle, about 1000 times a second
+    if (gpu_thread) {  // lets the GPU thread sleep when idle, and syncs on idle skip
       m_core.Schedule(Machine::kCyclesPerSecond / 1000, AllowSleep, &m_core, 0);
+      m_core.SetIdleHook(SyncOnIdle, nullptr);
+    }
     return true;
   }
 
@@ -89,11 +114,15 @@ public:
       gp7video::WriteRegister(physical, static_cast<u32>(value), size);
   }
   void OutputXfb(u32 xfb, u32 width, u32 stride, u32 height) override {
+    const auto t0 = std::chrono::steady_clock::now();
     gp7video::OutputXfb(xfb, width, stride, height, m_host.GuestTicks());
+    if (m_core.Prof().on)
+      m_core.Prof().xfb_wait += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   }
   void EndOfField() override { gp7video::EndOfField(); }
 
 private:
+  static void SyncOnIdle(void *) { gp7video::FlushGpu(); }
   static void AllowSleep(void *context, u64, s64 late) {
     gp7video::GpuMaySleep();
     static_cast<Core *>(context)->Schedule(Machine::kCyclesPerSecond / 1000 - late, AllowSleep,
@@ -106,9 +135,11 @@ private:
 } // namespace
 
 std::unique_ptr<VideoPort> MakeGp7Video(Core &core, const std::string &backend, Window *window,
-                                        bool gpu_thread) {
+                                        bool gpu_thread, const std::string &user_dir,
+                                        const std::string &aspect,
+                                        bool fps_overlay) {
   auto port = std::make_unique<Gp7VideoPort>(core);
-  if (!port->Init(backend, window, gpu_thread)) {
+  if (!port->Init(backend, window, gpu_thread, user_dir, aspect, fps_overlay)) {
     std::fprintf(stderr, "[native] the renderer (%s) didn't start\n", backend.c_str());
     return nullptr;
   }

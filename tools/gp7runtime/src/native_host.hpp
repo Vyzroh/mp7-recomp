@@ -1,7 +1,9 @@
 #pragma once
 
+#include <map>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <deque>
 #include <filesystem>
 #include <memory>
@@ -12,6 +14,7 @@
 #include "core.hpp"
 #include "mp7_host.hpp"
 #include "mp7_start_at_core.hpp"
+#include "netplay.hpp"
 #include "window_sdl.hpp"
 
 namespace gp7 {
@@ -33,6 +36,16 @@ public:
   // Live input and the window's events at every VI field; closing the window
   // stops the run.
   void SetWindow(Window *window);
+  // In a window: F12 saves a PNG as <folder>/<date time>.png through SetShot's
+  // callback; the title shows the field rate; `resized` is called after a size or
+  // fullscreen change (the renderer needs to know).
+  void SetWindowExtras(std::filesystem::path screenshot_folder, bool show_fps, void (*resized)(),
+                       void (*toggle_overlay)() = nullptr) {
+    m_screenshot_folder = std::move(screenshot_folder);
+    m_show_fps = show_fps;
+    m_resized = resized;
+    m_toggle_overlay = toggle_overlay;
+  }
   // --automation-dir, the part the batch script uses: status.txt with
   // present_count (VI fields), and commands/*.txt with command=stop or
   // command=screenshot + path=. Handled every 30 fields.
@@ -58,7 +71,11 @@ public:
   void TapResetButton() override;
   void ExecutableReloaded() override;
 
-  bool NetplayActive() override { return false; }
+  // --netplay-host/--netplay-join (netplay.hpp): the pads come from the lockstep
+  // exchange; the pad replacements stay on (no serial-interface model here).
+  void SetNetplay(Netplay *netplay);
+  bool NetplayActive() override { return m_netplay != nullptr; }
+  bool PadsThroughSerialInterface() override { return false; }
   void UpdateInput() override {}
   GCPadStatus PadStatus(u32 port, bool with_replay) override;
   void Rumble(u32, bool) override {}
@@ -106,13 +123,29 @@ private:
   std::vector<std::pair<u64, std::string>> m_shots;
   void (*m_shot)(const std::string &) = nullptr;
   std::string m_shots_folder;
+  std::map<std::string, int> m_empty_command_checks;  // automation files that read as empty
   std::filesystem::path m_automation;
   Window *m_window = nullptr;
+  std::filesystem::path m_screenshot_folder;
+  bool m_show_fps = false;
+  std::string m_last_shot_stem;
+  int m_shot_serial = 0;
+  void (*m_resized)() = nullptr;
+  void (*m_toggle_overlay)() = nullptr;
+  std::chrono::steady_clock::time_point m_fps_start;
+  u64 m_fps_field = 0;
+  void WindowExtras(u64 field);
   void Automate(u64 field);
   std::unique_ptr<mp7::StartAtCore> m_start_at;
   u16 m_start_buttons = 0;  // held by --start-at on port 1
   bool m_start_failed = false;
   static void OnField(void *context, u64 field);
+  // This side's pad at a local port for a field: window, replay script.
+  GCPadStatus LocalPad(u32 port, u64 field);
+  Netplay *m_netplay = nullptr;
+  u64 m_poke_field = 0;  // GP7_NETPLAY_TEST_POKE: change one RAM byte at that field
+  bool m_pace_started = false;
+  std::chrono::steady_clock::time_point m_pace_start;
 };
 
 // Turns on the parts in `options` that the native host has, and attaches them.

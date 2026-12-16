@@ -484,11 +484,26 @@ bool WriteAsync(Host &host, CPUState *cpu) {
   return true;
 }
 
+// The unlock of a card in the mount sequence (0x800BFCAC, called only by the
+// async mount at 0x800C276C). It runs the card's DSP unlock program, which
+// needs a real card. The caller tests the result with `or.`/`blt` and, if it is
+// negative, puts the control block back with that result and returns it, so the
+// answer for a card that isn't there needs no callback of its own.
+bool Unlock(Host &host, CPUState *cpu) {
+  // A host with card hardware runs the library's unlock for a raw memory card.
+  if (host.EmulatesCardHardware())
+    return false;
+  std::cerr << "[hle] __CARDUnlock: no emulated card, returning no card\n";
+  cpu->gpr[3] = static_cast<u32>(kNoCard);
+  return true;
+}
+
 } // namespace
 
 // The other asynchronous functions are only called by those here.
 void AddCard(Functions *functions) {
-  functions->insert(functions->end(), {{0x800C2394, Handler<Check>, "CARDCheck"},
+  functions->insert(functions->end(), {{0x800BFCAC, Unlock, "__CARDUnlock"},
+                                       {0x800C2394, Handler<Check>, "CARDCheck"},
                                        {0x800C24B4, Handler<Probe>, "CARDProbeEx"},
                                        {0x800C2D18, Handler<Mount>, "CARDMount"},
                                        {0x800C2DFC, Handler<Unmount>, "CARDUnmount"},

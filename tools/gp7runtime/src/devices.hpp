@@ -18,6 +18,15 @@ std::shared_ptr<Devices> InstallDevices(Core &core, VideoPort &video);
 // DSP control (0x08 AI DMA, 0x20 ARAM DMA, 0x80 DSP), and the 16 MB of audio RAM.
 void DspRaise(Devices &devices, u16 bit);
 u8 *DspAram(Devices &devices);
+// For the audio part's native init functions (AIInit, ARInit, DSPInit,
+// __OSInitAudioSystem, __OSStopAudioSystem): the register state they leave,
+// without the side effects of a guest access (no DSP start stand-in, no mail).
+// DSP control = (control & ~clear) | set; the interrupt is re-evaluated.
+void DspSetControl(Devices &devices, u16 clear, u16 set);
+void DspSetAramConfig(Devices &devices, u16 value);
+// AI control = `control`; sample counter, volume and interrupt timing 0.
+void AiReset(Devices &devices, u32 control);
+void AiSetInterruptMask(Devices &devices, bool enabled);
 
 // Big-endian access to a byte array of registers, for the simple windows.
 u64 LoadBig(const u8 *p, u32 size);
