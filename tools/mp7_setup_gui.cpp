@@ -54,7 +54,8 @@ namespace
 constexpr wchar_t kWindowClass[] = L"MP7RecompPortableWindow";
 constexpr wchar_t kTitle[] = L"Mario Party 7 Recompiled - Portable Setup";
 constexpr wchar_t kPrepareExe[] = L"MP7RecompPrepare.exe";
-constexpr wchar_t kRunnerExe[] = L"MP7RecompRunner.exe";
+// The game's program: the native host (no emulator core, no JIT).
+constexpr wchar_t kRunnerExe[] = L"MP7NativeHost.exe";
 constexpr wchar_t kShortcutName[] = L"Mario Party 7 Recompiled.lnk";
 
 enum ControlId : int
@@ -517,8 +518,8 @@ bool WritePlayBat(const fs::path& install, std::wstring* error)
     return false;
   }
   bat << "@echo off\r\n"
-         "start \"\" \"%~dp0MP7RecompRunner.exe\" --game \"%~dp0user\\Game\" --user-dir "
-         "\"%~dp0user\" --allow-interpreter %*\r\n";
+         "start \"\" \"%~dp0MP7NativeHost.exe\" --game \"%~dp0user\\Game\" --user-dir "
+         "\"%~dp0user\" --window %*\r\n";
   return static_cast<bool>(bat);
 }
 
@@ -536,7 +537,7 @@ bool CreateDesktopShortcut(const fs::path& install, std::wstring* error)
   const fs::path runner = install / kRunnerExe;
   const std::wstring arguments =
       BuildCommandLine({L"--game", (install / L"user" / L"Game").wstring(), L"--user-dir",
-                        (install / L"user").wstring(), L"--allow-interpreter"});
+                        (install / L"user").wstring(), L"--window"});
 
   IShellLinkW* link = nullptr;
   if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
@@ -702,7 +703,7 @@ void Play()
   const fs::path runner = install / kRunnerExe;
   std::wstring command =
       BuildCommandLine({runner.wstring(), L"--game", (install / L"user" / L"Game").wstring(),
-                        L"--user-dir", (install / L"user").wstring(), L"--allow-interpreter"});
+                        L"--user-dir", (install / L"user").wstring(), L"--window"});
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
   PROCESS_INFORMATION process{};

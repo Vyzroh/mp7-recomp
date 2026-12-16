@@ -46,15 +46,15 @@ class ManifestTest(unittest.TestCase):
     def test_local_schema_check(self):
         package_release.validate_manifest(skip_remote_schema=True)
 
-    def test_every_runner_exit_code_is_explained(self):
+    def test_every_started_program_exit_code_is_explained(self):
+        # The launcher starts MP7NativeHost (the runner is a development tool now), so the
+        # host's table counts: every code but 0 and 9 (headless alert) has a message.
         codes = MANIFEST["exit_codes"]
-        runner = (REPO_ROOT / "tools" / "mp7_run.cpp").read_text(encoding="utf-8")
-        netplay = (REPO_ROOT / "lib" / "ModernGekko" / "tools" / "netplay_session.hpp").read_text(
-            encoding="utf-8")
-        found = {int(n) for n in re.findall(r"constexpr int k\w+ = (\d+);", runner)}
-        found |= {int(n) for n in re.findall(r"^\s*\w+ = (\d+),", netplay, re.MULTILINE)}
-        self.assertTrue({3, 4, 5, 10, 16} <= found, found)
-        for code in found | {1, 2}:
+        self.assertEqual(MANIFEST["start"]["program"][0], "MP7NativeHost.exe")
+        header = (REPO_ROOT / "tools" / "gp7runtime" / "src" / "exit_codes.hpp").read_text(encoding="utf-8")
+        found = {int(n) for n in re.findall(r"\bkExit\w+\s*=\s*(\d+)", header)} - {0, 9}
+        self.assertTrue({1, 2, 3, 4, 5, 10, 17} <= found, found)
+        for code in found:
             self.assertIn(str(code), codes)
             self.assertTrue(codes[str(code)].strip())
 
@@ -88,17 +88,26 @@ class StrictSetupTest(unittest.TestCase):
 
     def prepare(self, program: Path = PREPARE, *args: str, strict: bool = True):
         return run([program, "--data", self.data, f"--game={self.folder / 'game'}", *args],
-                   **({"MP7_STRICT_SETUP": "1"} if strict else {}))
+                   MP7_STRICT_SETUP="1" if strict else "0")
 
     def setup_log(self) -> str:
         return (self.data / "Logs" / "setup.log").read_text(encoding="utf-8")
 
     def test_without_strict_mode_nothing_changes(self):
-        # build/mg has no recomp-sdk, so nothing can be compiled.
+        # MP7_STRICT_SETUP=0 (development only): build/mg has no recomp-sdk, so nothing can be
+        # compiled, and the old JIT fallback still writes setup.ok (but never module.ok).
         result = self.prepare(strict=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.data / "setup.ok").read_text().strip(), "main=jit overlays=jit")
         self.assertFalse((self.data / "Logs" / "setup.log").exists())
+        self.assertFalse((self.data / "StaticRecompModules" / "module.ok").exists())
+
+    def test_strict_is_the_default(self):
+        # The launcher sets no MP7_STRICT_SETUP: the native host has no JIT, so missing tools fail.
+        result = run([PREPARE, "--data", self.data, f"--game={self.folder / 'game'}"])
+        self.assertEqual(result.returncode, 6, result.stderr)
+        self.assertFalse((self.data / "setup.ok").exists())
+        self.assertFalse((self.data / "StaticRecompModules" / "module.ok").exists())
 
     def test_missing_tools_is_exit_6(self):
         result = self.prepare()

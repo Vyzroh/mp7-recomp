@@ -5,6 +5,7 @@ The tests that need the extracted game or the built tools are skipped without th
 The comparison needs 2 GB of disk space and about a minute.
 """
 import io
+import json
 import os
 import re
 import shutil
@@ -127,6 +128,29 @@ class PackageTest(unittest.TestCase):
     def audit(self, *names: str) -> None:
         with redirect_stdout(io.StringIO()):
             package_release.audit_archive_entries(["recomplauncher.json", *names])
+
+    def test_ships_the_native_host_not_the_runner(self):
+        self.assertEqual(package_release.PROGRAMS, ("MP7NativeHost", "MP7RecompPrepare", "dolrecomp"))
+        manifest = json.loads((REPO_ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        self.assertIn(manifest["start"]["program"][-1], package_release.PROGRAMS)
+        self.assertIn(manifest["prepare"]["program"][-1], package_release.PROGRAMS)
+
+    def test_never_writes_into_a_staged_install(self):
+        for folder in package_release.PROTECTED_DIRS:
+            for target in (folder, folder / "sub"):
+                with self.subTest(str(target)), self.assertRaises(RuntimeError):
+                    package_release.check_output_folder(target)
+        package_release.check_output_folder(REPO_ROOT / "work" / "package-test" / "x")
+
+    def test_named_local_dlls_must_be_shipped(self):
+        with tempfile.TemporaryDirectory() as name:
+            program = Path(name) / "MP7NativeHost.exe"
+            program.write_bytes(b"MZ\x00kernel32.dll\x00SDL3.dll\x00")
+            with self.assertRaisesRegex(RuntimeError, "sdl3.dll"):
+                package_release.audit_program_libraries([(program, "MP7NativeHost.exe")])
+            dll = Path(name) / "SDL3.dll"
+            dll.touch()
+            package_release.audit_program_libraries([(program, "MP7NativeHost.exe"), (dll, "SDL3.dll")])
 
     def test_audit_refuses_game_code(self):
         self.audit("zig/zig", "zig/lib/std/std.zig", "recomp-sdk/overlay_patches.txt")

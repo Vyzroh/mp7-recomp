@@ -37,18 +37,19 @@
     "done": [
       "{data}/Game/sys/main.dol",
       "{data}/Game/sys/boot.bin",
-      "{data}/setup.ok"
+      "{data}/setup.ok",
+      "{data}/StaticRecompModules/module.ok"
     ],
     "keeps_copy": true
   },
   "start": {
-    "program": ["MP7RecompRunner.exe", "MP7RecompRunner"],
+    "program": ["MP7NativeHost.exe", "MP7NativeHost"],
     "args": [
       "--game",
       "{data}/Game",
       "--user-dir",
       "{data}",
-      "--allow-interpreter"
+      "--window"
     ]
   },
   "config": [
@@ -124,7 +125,7 @@
       "id": "aspect_ratio",
       "group": "Display",
       "label": "Aspect Ratio",
-      "help": "16:9 Widescreen (Experimental) patches the game to show more of the scene and moves the HUD to the screen edges, with no stretching. It runs at full speed with Recompiled Boards and Minigames on. Without them it costs a lot of CPU time (around 45 FPS in some menus on fast PCs). Netplay always uses 4:3 so both players stay in sync.",
+      "help": "16:9 Widescreen (Experimental) patches the game to show more of the scene and moves the HUD to the screen edges, with no stretching. It runs at full native speed. Netplay always uses 4:3 so both players stay in sync.",
       "choices": [
         { "label": "Original 4:3", "set": { "Video/aspect_ratio": "auto" } },
         { "label": "16:9 Widescreen (Experimental)", "set": { "Video/aspect_ratio": "16:9" } },
@@ -189,7 +190,7 @@
       "id": "backend",
       "group": "Display",
       "label": "Graphics Backend",
-      "help": "Vulkan is recommended for NVIDIA/Linux; Direct3D 12 is recommended for AMD Radeon on Windows 11 (hardware primitive restart and FreeSync/VRR).",
+      "help": "Vulkan is recommended for NVIDIA/Linux; Direct3D 12 is recommended for AMD Radeon on Windows 11 (hardware primitive restart and FreeSync/VRR). OpenGL and Metal aren't available in this version yet; they start on Vulkan.",
       "choices": [
         { "label": "Vulkan (Recommended for NVIDIA / Linux)", "set": { "Video/backend": "Vulkan" } },
         { "label": "Direct3D 12 (Recommended for AMD Radeon / Windows 11)", "set": { "Video/backend": "D3D12" } },
@@ -259,7 +260,7 @@
       "group": "Display",
       "advanced": true,
       "label": "Recompiled Boards and Minigames",
-      "help": "Runs boards, minigames and menus as native code made during setup. Turn it off only if one of them misbehaves: they then run on the just-in-time compiler. Only Rev 1 of the game has them.",
+      "help": "Boards, minigames and menus always run as native code made during setup; this version has no just-in-time compiler, so this setting has no effect. It is kept so that settings from older releases stay valid.",
       "choices": [
         { "label": "On (Recommended)", "set": { "Core/native_overlays": "true" } },
         { "label": "Off", "set": { "Core/native_overlays": "false" } }
@@ -294,7 +295,7 @@
       "id": "play_mode",
       "group": "Multiplayer",
       "label": "Multiplayer Mode",
-      "help": "Local enables all 4 GameCube ports (1-4P and 8-Player Mode). Choose Online Netplay to host or join a party over Direct-IP UDP.",
+      "help": "Local enables all 4 GameCube ports (1-4P and 8-Player Mode). Choose Online Netplay to host or join a party over a direct IP connection (TCP, port 2626 by default; the host forwards that TCP port).",
       "in": "args",
       "choices": [
         { "label": "Local (1-4P / 8-Player)", "args": [] },
@@ -389,12 +390,7 @@
     "4": "The game reached a part that isn't recompiled yet. Please report the newest native-miss file in the Logs folder.",
     "5": "The game was closed before it reached the chosen starting point.",
     "10": "Netplay: the host couldn't be reached. Check the address, the port and the host's firewall.",
-    "11": "Netplay: the host runs a different version of Mario Party 7 Recompiled. Both players need the same release.",
-    "12": "Netplay: your game files, settings or mods differ from the host's. Use the same release, game copy and mods.",
-    "13": "Netplay: the party is full.",
-    "14": "Netplay: the host has already started the game.",
-    "15": "Netplay: the host's server is full.",
-    "16": "Netplay: the host rejected your nickname. Choose another one.",
+    "12": "Netplay: your release, game files, settings or mods differ from the host's. Use the same release, game copy and mods.",
     "17": "Netplay: the players' games went out of sync. Start the game again together.",
     "18": "Netplay: the connection to the other player was lost."
   }
