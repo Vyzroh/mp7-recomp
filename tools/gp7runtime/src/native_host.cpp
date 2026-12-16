@@ -223,6 +223,7 @@ void NativeHost::WindowExtras(u64 field) {
 
 void NativeHost::OnField(void *context, u64 field) {
   auto *self = static_cast<NativeHost *>(context);
+  self->m_achievements.Frame();
   if (self->m_start_at && !self->m_start_failed) {
     const auto press = [self](mp7::StartAtCore::Button button, bool down) {
       const u16 bit = button == mp7::StartAtCore::Button::A ? PAD_BUTTON_A : PAD_BUTTON_START;

@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "achievements.hpp"
 #include "core.hpp"
 #include "mp7_host.hpp"
 #include "mp7_start_at_core.hpp"
@@ -60,6 +61,13 @@ public:
   void StartAt(const std::string &target, int humans);
   // False if --start-at was given and its target wasn't reached.
   bool StartAtReached() const { return !m_start_at || m_start_at->Reached(); }
+
+  // Recomp Achievements (not in netplay; a no-op without RL_SESSION). Call once, before
+  // Run; the library is polled at every VI field and stopped by ShutdownAchievements().
+  bool StartAchievements() {
+    return m_achievements.Start(m_core.Ram(), m_core.RamSize(), m_start_at ? "start-at" : nullptr);
+  }
+  void ShutdownAchievements() { m_achievements.Shutdown(); }
 
   u8 *Ram() override { return m_core.Ram(); }
   u32 RamSize() override { return m_core.RamSize(); }
@@ -152,6 +160,7 @@ private:
   std::unique_ptr<mp7::StartAtCore> m_start_at;
   u16 m_start_buttons = 0;  // held by --start-at on port 1
   bool m_start_failed = false;
+  Achievements m_achievements;
   static void OnField(void *context, u64 field);
   // This side's pad at a local port for a field: window, replay script.
   GCPadStatus LocalPad(u32 port, u64 field);

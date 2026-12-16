@@ -106,6 +106,10 @@ public:
     options.on_gpu_thread_start = [] { PlaceThisThread(ThreadRole::Gpu); };
     if (!gp7video::Init(m_host, options))
       return false;
+    m_core.SetVideoCounter([] {
+      const gp7video::VideoCounts counts = gp7video::GetVideoCounts();
+      return Core::VideoCounts{counts.swaps, counts.presented, static_cast<std::uint64_t>(counts.shaders)};
+    });
     if (gpu_thread) {  // lets the GPU thread sleep when idle, and syncs on idle skip
       m_core.Schedule(Machine::kCyclesPerSecond / 1000, AllowSleep, &m_core, 0);
       m_core.SetIdleHook(SyncOnIdle, nullptr);
@@ -126,8 +130,11 @@ public:
   void OutputXfb(u32 xfb, u32 width, u32 stride, u32 height) override {
     const auto t0 = std::chrono::steady_clock::now();
     gp7video::OutputXfb(xfb, width, stride, height, m_host.GuestTicks());
-    if (m_core.Prof().on)
-      m_core.Prof().xfb_wait += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (m_core.Prof().on) {
+      const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      m_core.Prof().xfb_wait += seconds;
+      m_core.FieldProf().xfb_wait += seconds;
+    }
   }
   void EndOfField() override { gp7video::EndOfField(); }
 

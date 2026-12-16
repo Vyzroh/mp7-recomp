@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include <atomic>
 #include <future>
 #include <memory>
 #include <thread>
@@ -60,6 +61,10 @@ struct State
   bool dual_core = false;
   bool initialized = false;
   Common::EventHook present_hook;  // feeds the FPS and frame-time stats
+  Common::EventHook swap_hook;     // counts every VI swap, duplicates included
+  std::atomic<std::uint64_t> swaps{0}, presented{0};
+  int shaders_at_start = 0;  // loaded from the disk cache or precompiled before the game ran
+  int shaders_at_end = 0;    // before the renderer closed (closing clears the counts)
 };
 
 // GP7VIDEO_PACING=1: at shutdown, how evenly frames were presented (intervals between
@@ -81,6 +86,14 @@ public:
                                                                       m_last).count());
     m_late.push_back(std::chrono::duration<double, std::milli>(info.actual_present_time -
                                                                info.intended_present_time).count());
+    // A long wait for a new frame: when it was (a loading screen the game doesn't redraw).
+    if (m_have_last && info.actual_present_time - m_last > std::chrono::milliseconds(500))
+    {
+      VideoHost* host = detail::Host();
+      std::fprintf(stderr, "[video] pacing: no new frame for %.0f ms, until guest time %.2f s\n",
+                   std::chrono::duration<double, std::milli>(info.actual_present_time - m_last).count(),
+                   host ? static_cast<double>(info.emulated_timestamp) / host->TicksPerSecond() : 0.0);
+    }
     m_last = info.actual_present_time;
     m_have_last = true;
   }
@@ -191,6 +204,11 @@ bool Init(VideoHost& host, const InitOptions& options)
       aspect = AspectMode::Stretch;
     Config::SetBase(Config::GFX_ASPECT_RATIO, aspect);
     Config::SetBase(Config::GFX_WIDESCREEN_HACK, false);  // real 16:9 comes from the patch set
+    // The runner's GameSettings/GP7E01.ini: the UI transitions and minigame effects change
+    // the EFB format, and the safe texture cache / GPU decoding match what it rendered with.
+    Config::SetBase(Config::GFX_HACK_EFB_EMULATE_FORMAT_CHANGES, true);
+    Config::SetBase(Config::GFX_SAFE_TEXTURE_CACHE_COLOR_SAMPLES, 512);
+    Config::SetBase(Config::GFX_ENABLE_GPU_TEXTURE_DECODING, true);
     SetPerformanceOverlay(options.performance_overlay);
     // As the runner (dolphin_runtime.cpp): Dolphin's default compiles each new shader
     // while the frame waits, which stalls every scene change. Ubershaders draw until the
@@ -232,11 +250,15 @@ bool Init(VideoHost& host, const InitOptions& options)
   GetState().present_hook = system.GetVideoEvents().after_present_event.Register(
       [](const PresentInfo& info) {
         auto& metrics = Core::System::GetInstance().GetPerfMetrics();
+        GetState().presented.fetch_add(1, std::memory_order_relaxed);
         metrics.CountFrame();
         PacingStats::Get().Add(info);
         metrics.SetLatestFramePresentationOffset(info.actual_present_time -
                                                  info.intended_present_time);
       });
+
+  GetState().swap_hook = system.GetVideoEvents().before_present_event.Register(
+      [](const PresentInfo&) { GetState().swaps.fetch_add(1, std::memory_order_relaxed); });
 
   SelectBackend(options.backend, wsi);
   if (g_video_backend == nullptr)
@@ -275,6 +297,7 @@ bool Init(VideoHost& host, const InitOptions& options)
         return;
       system.GetFifo().RunGpuLoop();
       std::fprintf(stderr, "[video] shutdown: GPU loop left, closing the renderer\n");
+      GetState().shaders_at_end = g_stats.num_vertex_shaders_created + g_stats.num_pixel_shaders_created;
       OSD::ClearMessages();
       g_video_backend->Shutdown();
     });
@@ -299,6 +322,7 @@ bool Init(VideoHost& host, const InitOptions& options)
   system.GetFifo().Prepare();
   system.GetFifo().EmulatorState(true);
   state.initialized = true;
+  state.shaders_at_start = g_stats.num_vertex_shaders_created + g_stats.num_pixel_shaders_created;
   // What the renderer took, after VerifyValidity (a sample count the backend lacks is back at 1).
   std::printf("[video] settings: backend=%s efb_scale=%d msaa=%u ssaa=%d anisotropy=%d "
               "resampling=%d vsync=%d shader_compilation=%d wait_for_shaders=%d\n",
@@ -332,12 +356,22 @@ void Shutdown()
   }
   else
   {
+    state.shaders_at_end = g_stats.num_vertex_shaders_created + g_stats.num_pixel_shaders_created;
     OSD::ClearMessages();
     g_video_backend->Shutdown();
   }
 
   state.mmio.reset();
   state.present_hook.reset();
+  state.swap_hook.reset();
+  if (std::getenv("GP7_PROFILE") || std::getenv("GP7VIDEO_PACING"))
+  {
+    const int shaders = state.shaders_at_end;
+    std::fprintf(stderr,
+                 "[video] shaders: %d before the game started (disk cache and precompiling), "
+                 "%d more while it ran\n",
+                 state.shaders_at_start, shaders - state.shaders_at_start);
+  }
   PacingStats::Get().Print();
   state.initialized = false;
   detail::SetHost(nullptr);
@@ -481,6 +515,15 @@ void SurfaceResized()
 {
   if (g_presenter)
     g_presenter->ResizeSurface();
+}
+
+VideoCounts GetVideoCounts()
+{
+  VideoCounts counts;
+  counts.swaps = GetState().swaps.load(std::memory_order_relaxed);
+  counts.presented = GetState().presented.load(std::memory_order_relaxed);
+  counts.shaders = g_stats.num_vertex_shaders_created + g_stats.num_pixel_shaders_created;
+  return counts;
 }
 
 void SetPerformanceOverlay(bool on)

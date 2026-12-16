@@ -311,6 +311,39 @@ class NativeHostStartupTest(unittest.TestCase):
         self.assertIn("overlay library", result.stderr)  # module found next to the program
 
 
+class AchievementsWiringTest(unittest.TestCase):
+    """Recomp Achievements in the host (Phase 4 step 10): same calls and memory mapping as
+    tools/mp7_run.cpp, nothing without RL_SESSION, not in netplay. Source checks: a real
+    session needs the launcher, so the no-session and RL_ACH_TEST runs are in the log."""
+
+    SRC = REPO_ROOT / "tools" / "gp7runtime" / "src"
+
+    def text(self, path: Path) -> str:
+        return path.read_text(encoding="utf-8")
+
+    def test_reads_guest_memory_like_the_runner(self):
+        runner = self.text(REPO_ROOT / "tools" / "mp7_run.cpp")
+        host = self.text(self.SRC / "achievements.cpp")
+        for line in ("address & 0x1FFFFFFFu", "phys >= ", "num_bytes > "):
+            self.assertIn(line, runner)
+            self.assertIn(line, host)
+        self.assertIn('rl_ach_init("gc", ReadGuestRam, nullptr)', host)
+        self.assertIn('rl_ach_init("gc", ReadGameCubeRam, nullptr)', runner)
+
+    def test_does_nothing_without_a_session(self):
+        host = self.text(self.SRC / "achievements.cpp")
+        start = host.index("bool Achievements::Start")
+        gate = host.index("return false", start)
+        self.assertLess(gate, host.index("rl_ach_init", start))
+        self.assertIn('getenv("RL_SESSION")', host)
+
+    def test_polled_per_field_and_off_in_netplay(self):
+        self.assertIn("m_achievements.Frame()", self.text(self.SRC / "native_host.cpp"))
+        main = self.text(self.SRC / "main.cpp")
+        self.assertRegex(main, r"if \(!netplay_on\)\s+host\.StartAchievements\(\)")
+        self.assertIn("host.ShutdownAchievements()", main)
+
+
 class ExitCodeTableTest(unittest.TestCase):
     """exit_codes.hpp against recomplauncher.json, so the two can't drift (no host needed)."""
 

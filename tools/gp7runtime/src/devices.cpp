@@ -172,6 +172,7 @@ private:
     self->m_line_start = self->m_core.Cycles() - static_cast<u64>(late);
     self->m_line = (self->m_line + 1) % kLines;
     if (self->m_line == 0) {
+      self->m_core.CountViField();
       self->OutputField();
       self->m_video.EndOfField();
     }

@@ -526,6 +526,29 @@ int Run(int argc, char **argv) {
   const bool show_fps = show_fps_flag >= 0 ? show_fps_flag == 1 : have_config && config.show_fps_in_title;
   if (windowed && video_backend.empty())
     video_backend = HostBackend(have_config ? config.graphics_backend : "Vulkan");
+  // Dolphin's backend names are case-sensitive and an unknown one quietly picks the default
+  // (D3D11 on Windows), so `--video vulkan` used to run on D3D: match without case, else stop.
+  if (!video_backend.empty() && video_backend != "none") {
+    static const char *const kBackends[] = {"Vulkan", "D3D12", "D3D", "Null"};
+    std::string lower = video_backend;
+    for (char &c : lower)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lower == "d3d11")
+      lower = "d3d";
+    std::string found;
+    for (const char *name : kBackends) {
+      std::string candidate = name;
+      for (char &c : candidate)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (candidate == lower)
+        found = name;
+    }
+    if (found.empty()) {
+      std::fprintf(stderr, "--video: Vulkan, D3D12, D3D (D3D11), Null or none, not %s\n", video_backend.c_str());
+      return kCouldNotStart;
+    }
+    video_backend = found;
+  }
   // Sound is on in a window, off when headless (a batch), unless --audio says; --mute wins.
   if (!audio_set && windowed)
     audio = "cubeb";
@@ -700,9 +723,14 @@ int Run(int argc, char **argv) {
     host.SetNetplay(netplay.get());
   }
 
+  // As in the runner, achievements stay off in netplay (and do nothing without RL_SESSION).
+  if (!netplay_on)
+    host.StartAchievements();
+
   const auto started = std::chrono::steady_clock::now();
   gp7::PlaceThisThread(gp7::ThreadRole::Guest);
   int result = core.Run(run);
+  host.ShutdownAchievements();
   if (result == gp7::kExitNativeMiss) {
     const std::string file = gp7::HostLog::Get().WriteMissReport(
         core.MissLine(), "game: " + std::string("GP7E01") + " revision 1\nmodule: " + module + "\noverlays: " +

@@ -35,6 +35,7 @@ add_executable(gp7-native
   src/thread_placement.cpp
   src/mic_cubeb.cpp
   src/precise_sleep.cpp
+  src/achievements.cpp
   src/video_options.cpp
   # config.ini reader shared with the runner (uses only the standard library).
   ${GP7RUNTIME_ROOT}/lib/ModernGekko/tools/frontend_config.cpp
@@ -80,7 +81,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|amd64|AMD64")
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
   target_compile_definitions(gp7-native PRIVATE _M_ARM_64=1)
 endif()
-target_compile_definitions(gp7-native PRIVATE MODERNGEKKO_GAMECUBE_CONTROLLERS=1)
+target_compile_definitions(gp7-native PRIVATE MODERNGEKKO_GAMECUBE_CONTROLLERS=1
+  MP7_RECOMP_VERSION="${MP7_RECOMP_VERSION}")
 if(WIN32)
   target_compile_definitions(gp7-native PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
   if(MSVC)
@@ -90,7 +92,7 @@ if(WIN32)
     target_link_options(gp7-native PRIVATE /DEBUG /OPT:REF /OPT:ICF)
   endif()
 endif()
-target_link_libraries(gp7-native PRIVATE common gp7audio_core cubeb::cubeb)  # cubeb: sound output
+target_link_libraries(gp7-native PRIVATE common gp7audio_core cubeb::cubeb rl_achievements)  # cubeb: sound output
 if(WIN32)
   target_link_libraries(gp7-native PRIVATE ws2_32)  # netplay.cpp
 endif()
