@@ -262,11 +262,60 @@ class NativeHostStartupTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(text, result.stderr)
 
-    def test_netplay_menu_is_not_supported_yet(self):
-        result = self.run_host("--netplay-menu", "--user-dir", self.user)
+    def test_netplay_menu_is_a_known_flag(self):
+        # the lobby needs a window, so only the parsing is checked here: an unknown flag
+        # would exit 1 with "unknown option" before anything else happens
+        result = self.run_host("--netplay-menu", "--netplay-nickname")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("--netplay-menu is not supported yet", result.stderr)
+        self.assertIn("--netplay-nickname needs a value", result.stderr)
         self.assertNotIn("unknown option", result.stderr)
+        self.assertNotIn("not supported yet", result.stderr)
+
+    def netplay_line(self, *args, config: str = None):
+        out = self.settings(*args, config=config)
+        return next(line for line in out.splitlines() if line.startswith("[native] netplay:"))
+
+    def config_with(self, **netplay):
+        text = manifest_config_ini()
+        for key, value in netplay.items():
+            text = text.replace(f"{key}=" + {"nickname": "Player", "address": "127.0.0.1", "port": "2626",
+                                             "buffer": "auto"}[key], f"{key}={value}")
+        return text
+
+    def test_netplay_settings_come_from_config_ini(self):
+        text = self.config_with(nickname="Luigi", address="10.0.0.7", port=2700, buffer=4)
+        self.assertEqual(self.netplay_line("--netplay-join", config=text),
+                         "[native] netplay: join address=10.0.0.7 port=2700 nickname=Luigi delay=4")
+        self.assertEqual(self.netplay_line("--netplay-host", config=text),
+                         "[native] netplay: host address=10.0.0.7 port=2700 nickname=Luigi delay=4")
+        # the manifest's own defaults: buffer auto, nickname Player
+        self.assertEqual(self.netplay_line("--netplay-join", config=manifest_config_ini()),
+                         "[native] netplay: join address=127.0.0.1 port=2626 nickname=Player delay=auto")
+
+    def test_netplay_flags_win_over_config_ini(self):
+        text = self.config_with(nickname="Luigi", address="10.0.0.7", port=2700, buffer=4)
+        line = self.netplay_line("--netplay-join", "192.168.1.5:2800", "--netplay-nickname", "Wario",
+                                 "--netplay-delay", "6", config=text)
+        self.assertEqual(line, "[native] netplay: join address=192.168.1.5 port=2800 nickname=Wario delay=6")
+        line = self.netplay_line("--netplay-host", "2900", "--netplay-delay", "auto", config=text)
+        self.assertEqual(line, "[native] netplay: host address=10.0.0.7 port=2900 nickname=Luigi delay=auto")
+
+    def test_netplay_buffer_range_is_checked_by_config_ini(self):
+        fake_disc(self.user / "Game")
+        for value in ("0", "21", "fast"):
+            with self.subTest(buffer=value):
+                self.fill_config(self.config_with(buffer=value))
+                result = self.run_host("--user-dir", self.user, "--netplay-host")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("buffer", result.stderr)
+
+    def test_netplay_nickname_is_not_in_the_fingerprint_source(self):
+        # the handshake text is built from the description lambda; the nickname must not be in it
+        main = (REPO_ROOT / "tools" / "gp7runtime" / "src" / "main.cpp").read_text(encoding="utf-8")
+        start = main.index("const auto describe = [&](int delay) {")
+        lam = main[start:main.index("return text;", start)]
+        self.assertNotIn("nickname", lam)
+        self.assertNotIn("address", lam)
 
     def test_netplay_ports_must_be_1_to_65535(self):
         for args in (["--netplay-host", "0"], ["--netplay-host", "70000"], ["--netplay-port", "-1"],

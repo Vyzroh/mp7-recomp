@@ -65,9 +65,11 @@
 #include "mp7_hle.hpp"
 #include "native_host.hpp"
 #include "netplay.hpp"
+#include "netplay_config.hpp"
 #include "video_options.hpp"
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
 #include "gp7video/video_core.hpp"
+#include "lobby_sdl.hpp"
 #include "thread_placement.hpp"
 #include "video_gp7.hpp"
 #include "window_sdl.hpp"
@@ -102,8 +104,10 @@ int Usage() {
                "       [--fps-overlay]  (on-screen FPS and frame times; F10 toggles them in --window)\n"
                "       [--window] [--video <backend>] [--mute] [--fullscreen | --no-fullscreen]\n"
                "       [--show-fps | --no-show-fps]  (with --user-dir, config.ini is read)\n"
-               "       [--netplay-host [<port>] | --netplay-join <address:port>]\n"
-               "       [--netplay-delay <fields>] [--netplay-check <fields>]\n");
+               "       [--netplay-menu | --netplay-host [<port>] | --netplay-join [<address:port>]]\n"
+               "       [--netplay-delay <fields|auto>] [--netplay-check <fields>]\n"
+               "       [--netplay-nickname <name>]  (config.ini Netplay/address, port, nickname, buffer\n"
+               "        are the defaults; flags win)\n");
   return kCouldNotStart;
 }
 
@@ -390,8 +394,10 @@ int Run(int argc, char **argv) {
   int pin_threads = -1;  // -1: on with --window (one game on the PC), off for batches
   std::uint64_t rtc = 0;
   bool rtc_set = false;
-  bool netplay_on = false;
+  bool netplay_on = false, netplay_menu = false, netplay_delay_set = false, netplay_address_set = false,
+       netplay_nickname_set = false;
   gp7::Netplay::Options netplay_options;
+  netplay_options.port = 2626;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
     const auto value = [&]() -> std::string {
@@ -458,20 +464,25 @@ int Run(int argc, char **argv) {
     } else if (arg == "--netplay-join") {
       netplay_on = true;
       netplay_options.host = false;
-      const std::string where = value();
-      const auto colon = where.rfind(':');
-      netplay_options.address = colon == std::string::npos ? where : where.substr(0, colon);
-      if (colon != std::string::npos) {
-        netplay_options.port = ParsePort(where.substr(colon + 1), "--netplay-join");
-        netplay_port_set = true;
+      // The address is optional: then config.ini's Netplay/address.
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        const std::string where = argv[++i];
+        const auto colon = where.rfind(':');
+        netplay_options.address = colon == std::string::npos ? where : where.substr(0, colon);
+        netplay_address_set = true;
+        if (colon != std::string::npos) {
+          netplay_options.port = ParsePort(where.substr(colon + 1), "--netplay-join");
+          netplay_port_set = true;
+        }
       }
     }
-    else if (arg == "--netplay-menu") {
-      std::fprintf(stderr, "--netplay-menu is not supported yet: the lobby isn't in MP7NativeHost. "
-                           "Use --netplay-host [<port>] or --netplay-join <address:port>\n");
-      return kCouldNotStart;
+    else if (arg == "--netplay-menu") netplay_menu = true;
+    else if (arg == "--netplay-nickname") { netplay_options.nickname = value(); netplay_nickname_set = true; }
+    else if (arg == "--netplay-delay") {
+      const std::string text = value();
+      netplay_options.delay = text == "auto" ? gp7::kNetplayDelayAuto : std::stoi(text);
+      netplay_delay_set = true;
     }
-    else if (arg == "--netplay-delay") netplay_options.delay = std::stoi(value());
     else if (arg == "--netplay-check") netplay_options.hash_interval = std::stoi(value());
     else {
       std::fprintf(stderr, "unknown option %s\n", argv[i]);
@@ -496,6 +507,74 @@ int Run(int argc, char **argv) {
     std::printf("[native] config.ini: backend=%s fullscreen=%d aspect_ratio=%s show_fps_in_title=%d netplay_port=%d\n",
                 config.graphics_backend.c_str(), config.fullscreen, config.aspect_ratio.c_str(),
                 config.show_fps_in_title, static_cast<int>(config.netplay_port));
+  }
+  // Netplay settings: flags, else config.ini's Netplay/*, else the defaults. The lobby
+  // (--netplay-menu) starts from these and its answer replaces them.
+  std::string netplay_buffer_text = "auto";
+  if (have_config) {
+    if (!netplay_address_set)
+      netplay_options.address = config.netplay_address;
+    if (!netplay_nickname_set)
+      netplay_options.nickname = config.netplay_nickname;
+    if (!netplay_port_set)
+      netplay_options.port = config.netplay_port;
+    netplay_buffer_text = config.netplay_buffer;
+  } else if (!netplay_address_set) {
+    netplay_options.address = "127.0.0.1";
+  }
+  if (netplay_delay_set)
+    netplay_buffer_text = netplay_options.delay == gp7::kNetplayDelayAuto ? "auto" : std::to_string(netplay_options.delay);
+  if (netplay_menu) {
+#ifdef GP7RUNTIME_WITH_GP7VIDEO
+    gp7::LobbyChoice choice;
+    choice.host = netplay_on ? netplay_options.host : false;
+    choice.address = netplay_options.address;
+    choice.port = netplay_options.port;
+    choice.nickname = netplay_options.nickname;
+    choice.buffer = netplay_buffer_text;
+    bool failed = false;
+    if (!gp7::RunLobby(&choice, &failed)) {
+      if (failed) {
+        std::fprintf(stderr, "netplay: can't open the lobby window\n");
+        return kCouldNotStart;
+      }
+      std::printf("[native] netplay lobby: cancelled\n");
+      return 0;
+    }
+    netplay_on = true;
+    netplay_options.host = choice.host;
+    netplay_options.address = choice.address;
+    netplay_options.port = choice.port;
+    netplay_options.nickname = choice.nickname;
+    netplay_port_set = netplay_nickname_set = netplay_address_set = true;
+    netplay_buffer_text = choice.buffer;
+    netplay_delay_set = false;  // the lobby's buffer replaces the flag's and config.ini's
+    std::printf("[native] netplay lobby: %s %s:%d nickname=%s buffer=%s\n", choice.host ? "host" : "join",
+                choice.address.c_str(), choice.port, choice.nickname.c_str(), choice.buffer.c_str());
+    // Remember the choice for next time (config.ini's Netplay/* keys), as the runner's lobby does.
+    if (have_config) {
+      config.netplay_address = choice.address;
+      config.netplay_port = static_cast<std::uint16_t>(choice.port);
+      config.netplay_nickname = choice.nickname;
+      config.netplay_buffer = choice.buffer;
+      std::string save_error;
+      if (!moderngekko::frontend::SaveConfig(user, config, &save_error))
+        std::fprintf(stderr, "netplay: could not save config.ini: %s\n", save_error.c_str());
+    }
+#else
+    std::fprintf(stderr, "--netplay-menu needs the renderer build (GP7RUNTIME_WITH_GP7VIDEO); "
+                         "use --netplay-host or --netplay-join\n");
+    return kCouldNotStart;
+#endif
+  }
+  netplay_options.nickname = gp7::CleanNickname(netplay_options.nickname);
+  if (!netplay_delay_set) {
+    int from_config = gp7::kNetplayDelayAuto;
+    if (!gp7::BufferToDelay(netplay_buffer_text, &from_config)) {
+      std::fprintf(stderr, "netplay: Netplay/buffer %s isn't auto or 1 to %d frames; using auto\n",
+                   netplay_buffer_text.c_str(), gp7::kNetplayBufferMax);
+    }
+    netplay_options.delay = from_config;
   }
   // The other [Video] options (resolution, AA, ...); host-side only, so netplay keeps them.
   [[maybe_unused]] const gp7::VideoOptions graphics = have_config ? gp7::VideoOptionsFromConfig(config) : gp7::VideoOptions{};
@@ -523,8 +602,6 @@ int Run(int argc, char **argv) {
   }
   std::printf("[native] aspect: %s (%s)\n", aspect.c_str(), aspect_source.c_str());
 
-  if (!netplay_port_set)
-    netplay_options.port = have_config ? config.netplay_port : 2626;
   const bool fullscreen = fullscreen_flag >= 0 ? fullscreen_flag == 1 : have_config && config.fullscreen;
   const bool show_fps = show_fps_flag >= 0 ? show_fps_flag == 1 : have_config && config.show_fps_in_title;
   if (windowed && video_backend.empty())
@@ -559,6 +636,10 @@ int Run(int argc, char **argv) {
     audio = "none";
   if (audio == "sdl")
     audio = "cubeb";  // the old name
+  if (netplay_on)
+    std::printf("[native] netplay: %s address=%s port=%d nickname=%s delay=%s\n", netplay_options.host ? "host" : "join",
+                netplay_options.address.c_str(), netplay_options.port, netplay_options.nickname.c_str(),
+                netplay_options.delay == gp7::kNetplayDelayAuto ? "auto" : std::to_string(netplay_options.delay).c_str());
   std::printf("[native] settings: video=%s audio=%s fullscreen=%d show_fps=%d netplay_port=%d\n",
               video_backend.empty() ? "none" : video_backend.c_str(), audio.c_str(), fullscreen, show_fps,
               netplay_options.port);
@@ -596,8 +677,9 @@ int Run(int argc, char **argv) {
     if (!run.deterministic)
       std::fprintf(stderr, "netplay: --deterministic is on (single-threaded GPU, fixed clock)\n");
     run.deterministic = true;
-    if (netplay_options.delay < 0 || netplay_options.delay > 30 || netplay_options.hash_interval < 0) {
-      std::fprintf(stderr, "--netplay-delay: 0 to 30 fields; --netplay-check: 0 or more\n");
+    if (netplay_options.delay < gp7::kNetplayDelayAuto || netplay_options.delay > gp7::kNetplayDelayMax ||
+        netplay_options.hash_interval < 0) {
+      std::fprintf(stderr, "--netplay-delay: auto or 0 to 30 fields; --netplay-check: 0 or more\n");
       return kCouldNotStart;
     }
   }
@@ -692,31 +774,36 @@ int Run(int argc, char **argv) {
     const StaticRecompModuleDesc *desc = core.Module();
     const std::uint64_t chunks = gp7::Netplay::HashRam(
         reinterpret_cast<const std::uint8_t *>(desc->chunk_hashes), desc->num_chunk_ranges * sizeof(std::uint64_t));
-    std::string text;
-    text += "protocol=gp7-netplay 1\n";
-    text += "game_id=" + std::string(desc->game_id) + "\n";
-    text += "game_sys=" + Hex(HashFolder(std::filesystem::path(game) / "sys", true)) + "\n";
-    text += "game_files=" + Hex(HashFolder(std::filesystem::path(game) / "files", false)) + "\n";
-    text += "module=" + std::filesystem::path(module).parent_path().filename().string() +
-            " chunks=" + std::to_string(desc->num_chunk_ranges) + " code=" + Hex(chunks) + "\n";
-    text += "overlays=" + OverlayStamp(overlays) + "\n";
-    text += "patch_set=" + std::string(aspect == "16:9" ? "16:9 Widescreen" : "none") + "\n";
-    text += "aspect=" + aspect + "\n";
-    text += "native_io=" + native_io + "\n";
-    text += "video=" + (video_backend.empty() ? std::string("none") : video_backend) + "\n";
-    text += "deterministic=1 rtc=" + std::to_string(rtc) + "\n";
-    text += "input_delay=" + std::to_string(netplay_options.delay) +
-            " ram_check=" + std::to_string(netplay_options.hash_interval) + "\n";
-    text += "start_at=" + (start_at.empty() ? std::string("none") : start_at + " players=" + std::to_string(players)) + "\n";
-    char seconds[32];
-    std::snprintf(seconds, sizeof(seconds), "%.3f", run.seconds);
-    text += "seconds=" + std::string(seconds) + "\n";
-    text += "card=" + (user.empty() ? std::string("none") : Hex(HashFolder(host.GciFolder(), true))) + "\n";
-    std::fprintf(stderr, "netplay: compatibility fingerprint %s\n",
-                 Hex(gp7::Netplay::HashRam(reinterpret_cast<const std::uint8_t *>(text.data()), text.size())).c_str());
+    // Built once the input delay is settled (it may come from the measured round trip). The
+    // nickname and the address are not in it: they can differ.
+    const auto describe = [&](int delay) {
+      std::string text;
+      text += "protocol=gp7-netplay 1\n";
+      text += "game_id=" + std::string(desc->game_id) + "\n";
+      text += "game_sys=" + Hex(HashFolder(std::filesystem::path(game) / "sys", true)) + "\n";
+      text += "game_files=" + Hex(HashFolder(std::filesystem::path(game) / "files", false)) + "\n";
+      text += "module=" + std::filesystem::path(module).parent_path().filename().string() +
+              " chunks=" + std::to_string(desc->num_chunk_ranges) + " code=" + Hex(chunks) + "\n";
+      text += "overlays=" + OverlayStamp(overlays) + "\n";
+      text += "patch_set=" + std::string(aspect == "16:9" ? "16:9 Widescreen" : "none") + "\n";
+      text += "aspect=" + aspect + "\n";
+      text += "native_io=" + native_io + "\n";
+      text += "video=" + (video_backend.empty() ? std::string("none") : video_backend) + "\n";
+      text += "deterministic=1 rtc=" + std::to_string(rtc) + "\n";
+      text += "input_delay=" + std::to_string(delay) +
+              " ram_check=" + std::to_string(netplay_options.hash_interval) + "\n";
+      text += "start_at=" + (start_at.empty() ? std::string("none") : start_at + " players=" + std::to_string(players)) + "\n";
+      char seconds[32];
+      std::snprintf(seconds, sizeof(seconds), "%.3f", run.seconds);
+      text += "seconds=" + std::string(seconds) + "\n";
+      text += "card=" + (user.empty() ? std::string("none") : Hex(HashFolder(host.GciFolder(), true))) + "\n";
+      std::fprintf(stderr, "netplay: compatibility fingerprint %s\n",
+                   Hex(gp7::Netplay::HashRam(reinterpret_cast<const std::uint8_t *>(text.data()), text.size())).c_str());
+      return text;
+    };
     netplay = std::make_unique<gp7::Netplay>(netplay_options);
     int code = 0;
-    if (!netplay->Connect(text, &code)) {
+    if (!netplay->Connect(describe, &code)) {
       if (code == gp7::netplay_exit::kMismatch)
         std::fprintf(stderr, "netplay: refused: not the same game, module, overlays or settings; exit code %d\n", code);
       else
