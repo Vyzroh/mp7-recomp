@@ -9,6 +9,8 @@
 //                 [--start-at <overlay> [--start-players <people, default 1>]]  (as the runner's)
 //                 [--gpu-thread | --no-gpu-thread]  (GPU on its own thread: the default,
 //                 except with --deterministic, which always draws on the CPU thread)
+//                 [--pin-threads | --no-pin-threads]  (guest and GPU thread on their own
+//                 physical cores: thread_placement.hpp; on by default with --window)
 //                 [--window [--unthrottled]]  (needs --video: a window with live input, real time)
 //                 [--automation-dir <folder>]  (status.txt, stop and screenshot commands)
 //                 [--replay <script>]  (its pad lines and end; tests/replay)
@@ -60,6 +62,7 @@
 #include "netplay.hpp"
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
 #include "gp7video/video_core.hpp"
+#include "thread_placement.hpp"
 #include "video_gp7.hpp"
 #include "window_sdl.hpp"
 #endif
@@ -89,6 +92,8 @@ int Usage() {
                "       [--watchdog <seconds, 0 = off>] [--audio <none|cubeb|sdl>] [--no-gpu-thread]\n"
                "       [--aspect <auto|4:3|16:9|stretch>]  (16:9 turns on the library's patch set)\n"
                "       [--volume <0-100, default 100>]\n"
+               "       [--pin-threads | --no-pin-threads]  (guest and GPU thread on separate cores;\n"
+               "        on by default with --window)\n"
                "       [--fps-overlay]  (on-screen FPS and frame times; F10 toggles them in --window)\n"
                "       [--window] [--video <backend>] [--mute] [--fullscreen | --no-fullscreen]\n"
                "       [--show-fps | --no-show-fps]  (with --user-dir, config.ini is read)\n"
@@ -376,6 +381,7 @@ int Run(int argc, char **argv) {
   gp7::RunOptions run;
   int players = 1;
   bool windowed = false, unthrottled = false, gpu_thread = true;
+  int pin_threads = -1;  // -1: on with --window (one game on the PC), off for batches
   std::uint64_t rtc = 0;
   bool rtc_set = false;
   bool netplay_on = false;
@@ -427,6 +433,8 @@ int Run(int argc, char **argv) {
     else if (arg == "--unthrottled") unthrottled = true;
     else if (arg == "--gpu-thread") gpu_thread = true;
     else if (arg == "--no-gpu-thread") gpu_thread = false;
+    else if (arg == "--pin-threads") pin_threads = 1;
+    else if (arg == "--no-pin-threads") pin_threads = 0;
     else if (arg == "--aspect") { aspect = value(); aspect_set = true; }
     else if (arg == "--netplay-host") {
       netplay_on = true;
@@ -579,6 +587,7 @@ int Run(int argc, char **argv) {
     return kNativeCodeMissing;  // the module or the overlay library doesn't load or doesn't fit
   std::unique_ptr<gp7::Window> window;  // before the renderer, so it goes after it
   std::unique_ptr<gp7::VideoPort> video;
+  gp7::SetThreadPlacement(pin_threads < 0 ? windowed : pin_threads == 1);
   if (!video_backend.empty() && video_backend != "none") {
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
     if (windowed) {
@@ -678,6 +687,7 @@ int Run(int argc, char **argv) {
   }
 
   const auto started = std::chrono::steady_clock::now();
+  gp7::PlaceThisThread(gp7::ThreadRole::Guest);
   int result = core.Run(run);
   const double real =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();

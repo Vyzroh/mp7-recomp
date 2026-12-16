@@ -10,6 +10,7 @@
 
 #include "gp7video/video_core.hpp"
 #include "gp7video/video_host.hpp"
+#include "thread_placement.hpp"
 #include "window_sdl.hpp"
 
 namespace gp7 {
@@ -94,6 +95,7 @@ public:
       options.render_surface = window->NativeHandle();
     }
     options.dual_core = gpu_thread;
+    options.on_gpu_thread_start = [] { PlaceThisThread(ThreadRole::Gpu); };
     if (!gp7video::Init(m_host, options))
       return false;
     if (gpu_thread) {  // lets the GPU thread sleep when idle, and syncs on idle skip
