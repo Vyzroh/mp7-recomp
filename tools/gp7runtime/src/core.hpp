@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -30,6 +31,9 @@ struct RunOptions {
   // Guest seconds without a VI interrupt being handled before the watchdog reports.
   double watchdog_seconds = 2;
   u32 idle_pc = 0x800A5248;
+  // Skip whole iterations of the game's disc poll loops while they wait for a
+  // read (core.cpp, "poll skip"). Guest state stays exactly as without it.
+  bool poll_skip = true;
 };
 
 class Core final : public Machine {
@@ -127,6 +131,26 @@ private:
   void VerifyChunk(u32 index);
   void Watchdog();
   void ReportStuck(const char *why);
+
+  // Poll skip (core.cpp): called when a dispatch would start in a disc status function.
+  void PollSkip(u64 limit);
+  bool PollLoopWaiting();
+  bool ReadGuest32(u32 ea, u32 &value);
+  // The CPU registers an iteration of the loop could change (not the clock).
+  struct PollRegs {
+    u8 core[offsetof(CPUState, timebase)];  // gpr .. hid2
+    u8 rest[offsetof(CPUState, tlb_last_vps) - offsetof(CPUState, sr)];  // sr .. program_exception
+    u32 reserve_addr;
+    bool reserve_valid;
+  };
+  void SavePollRegs(PollRegs &regs) const;
+  struct PollState {
+    bool valid = false;
+    u64 cycles = 0, marks = 0, dispatches = 0;
+    PollRegs regs{};
+  } m_poll;
+  u64 m_event_runs = 0;  // events run and posted batches taken: with m_interrupts, the poll skip's marks
+  u64 m_poll_skips = 0, m_poll_skipped_cycles = 0;
 
   // Physical address of an effective one, or ~0 for none. Handles the BAT
   // setup of the console library (0x8/0xC cached/uncached) and real mode.
@@ -245,6 +269,7 @@ private:
   VideoCounts (*m_video_counter)() = nullptr;
   double m_on_field_seconds = 0;
   std::unordered_map<u32, u32> m_window_pc_samples;  // GP7_PROFILE: over its 5 s window
+  u64 m_window_poll_skips = 0, m_window_poll_cycles = 0;
   u64 m_window_dispatches = 0, m_window_cycles = 0;  // at the window's start  // OnField's own time (it runs inside a VI register write)
   VideoCounts m_last_video_counts;
   FieldProfile m_field_profile;

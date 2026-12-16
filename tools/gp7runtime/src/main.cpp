@@ -5,6 +5,7 @@
 //                 [--native-overlays <overlay library>] [--native-io <parts>]
 //                 [--user-dir <folder>] [--seconds <guest seconds>] [--deterministic]
 //                 [--rtc <seconds since 2000>] [--pace] [--watchdog <seconds>]
+//                 [--no-poll-skip]  (no skip of the disc poll loops: core.cpp)
 //                 [--video <Null|Vulkan|D3D12|D3D>]  (only with GP7RUNTIME_WITH_GP7VIDEO)
 //                 [--start-at <overlay> [--start-players <people, default 1>]]  (as the runner's)
 //                 [--gpu-thread | --no-gpu-thread]  (GPU on its own thread: the default,
@@ -93,6 +94,7 @@ int Usage() {
                "       [--native-io <parts>] [--user-dir <folder>] [--seconds <n>]\n"
                "       [--deterministic] [--rtc <seconds since 2000>] [--pace]\n"
                "       [--watchdog <seconds, 0 = off>] [--audio <none|cubeb|sdl>] [--no-gpu-thread]\n"
+               "       [--no-poll-skip]  (run every iteration of the disc poll loops)\n"
                "       [--aspect <auto|4:3|16:9|stretch>]  (16:9 turns on the library's patch set)\n"
                "       [--volume <0-100, default 100>]\n"
                "       [--pin-threads | --no-pin-threads]  (guest and GPU thread on separate cores;\n"
@@ -409,6 +411,7 @@ int Run(int argc, char **argv) {
     else if (arg == "--rtc") { rtc = std::stoull(value()); rtc_set = true; }
     else if (arg == "--pace") run.pace = true;
     else if (arg == "--watchdog") run.watchdog_seconds = std::stod(value());
+    else if (arg == "--no-poll-skip") run.poll_skip = false;
     else if (arg == "--video") video_backend = value();
     else if (arg == "--audio") { audio = value(); audio_set = true; }
     else if (arg == "--mute") mute = true;
