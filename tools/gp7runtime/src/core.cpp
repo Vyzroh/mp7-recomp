@@ -1,5 +1,6 @@
 #include "core.hpp"
 #include "devices.hpp"
+#include "exit_codes.hpp"
 #include "precise_sleep.hpp"
 #include "sampler.hpp"
 
@@ -692,9 +693,25 @@ int Core::Run(const RunOptions &options) {
     if ((m_dispatches & 255) == 0)
       ++m_pc_samples[pc];
     if (!Dispatch(pc)) {
-      std::fprintf(stderr, "[native] no native code at 0x%08X (lr 0x%08X msr 0x%08X)\n", pc,
-                   m_cpu.lr, m_cpu.msr);
-      result = 3;
+      // main() puts this line in Logs/native-miss-<time>.txt (HostLog::WriteMissReport).
+      const int chunk = pc >= 0x80000000u ? ChunkIndex(pc) : -1;
+      const char *where = "outside the main DOL and every recompiled REL";
+      if (chunk >= 0)
+        where = m_chunk_state[chunk] == kVerified ? "the main DOL (no function there)"
+                                                  : "the main DOL (its code differs from the recompiled one)";
+      else if (m_overlays.IsLoaded()) {
+        const auto lookup = m_overlays.Find(pc, m_cpu.msr, Ram(), RamSize());
+        if (lookup == StaticRecompOverlays::Lookup::Mismatch)
+          where = "a REL (its code differs from the recompiled one)";
+        else if (lookup == StaticRecompOverlays::Lookup::Dispatchable)
+          where = "a recompiled REL (no function there)";
+      }
+      char line[256];
+      std::snprintf(line, sizeof(line), "[native] no native code at 0x%08X (lr 0x%08X msr 0x%08X), in %s; exit code %d",
+                    pc, m_cpu.lr, m_cpu.msr, where, kExitNativeMiss);
+      m_miss_line = line;
+      std::fprintf(stderr, "%s\n", line);
+      result = kExitNativeMiss;
       break;
     }
     ++m_dispatches;

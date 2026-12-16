@@ -56,6 +56,7 @@
 #include "audio_gp7.hpp"
 #include "Common/MsgHandler.h"
 #include "boot.hpp"
+#include "exit_codes.hpp"
 #include "core.hpp"
 #include "devices.hpp"
 #include "frontend_config.hpp"
@@ -63,6 +64,7 @@
 #include "mp7_hle.hpp"
 #include "native_host.hpp"
 #include "netplay.hpp"
+#include "video_options.hpp"
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
 #include "gp7video/video_core.hpp"
 #include "thread_placement.hpp"
@@ -80,12 +82,10 @@ struct ExitRequest {
   int code;
 };
 
-// Exit codes the launcher explains (recomplauncher.json "exit_codes"): 1 = could not
-// start (also every usage error and bad flag value), 2 = the game files are missing or
-// fail validation, 3 = the native code is missing or doesn't load.
-constexpr int kCouldNotStart = 1;
-constexpr int kBadGame = 2;
-constexpr int kNativeCodeMissing = 3;
+// The exit codes are in exit_codes.hpp (the launcher's recomplauncher.json "exit_codes").
+constexpr int kCouldNotStart = gp7::kExitCouldNotStart;
+constexpr int kBadGame = gp7::kExitBadGame;
+constexpr int kNativeCodeMissing = gp7::kExitNativeCodeMissing;
 
 int Usage() {
   std::fprintf(stderr,
@@ -487,13 +487,15 @@ int Run(int argc, char **argv) {
     config = moderngekko::frontend::LoadConfig(user, false);
     if (!config) {
       std::fprintf(stderr, "invalid config.ini: %s\n", config.error.c_str());
-      return 1;
+      return kCouldNotStart;
     }
     have_config = true;
     std::printf("[native] config.ini: backend=%s fullscreen=%d aspect_ratio=%s show_fps_in_title=%d netplay_port=%d\n",
                 config.graphics_backend.c_str(), config.fullscreen, config.aspect_ratio.c_str(),
                 config.show_fps_in_title, static_cast<int>(config.netplay_port));
   }
+  // The other [Video] options (resolution, AA, ...); host-side only, so netplay keeps them.
+  [[maybe_unused]] const gp7::VideoOptions graphics = have_config ? gp7::VideoOptionsFromConfig(config) : gp7::VideoOptions{};
 
   // The picture shape: --aspect, else config.ini, else auto (4:3). In netplay config.ini
   // never counts (16:9 needs the same patched code on both sides), so every config value
@@ -599,12 +601,12 @@ int Run(int argc, char **argv) {
       const bool wide = aspect == "16:9" || aspect == "stretch";
       window = gp7::Window::Open("Mario Party 7", wide ? 1280 : 960, 720, fullscreen);
       if (!window)
-        return 1;
+        return kCouldNotStart;
     }
     video = gp7::MakeGp7Video(core, video_backend, window.get(), gpu_thread && !run.deterministic, user, aspect,
-                              fps_overlay);
+                              fps_overlay, graphics);
     if (!video)
-      return 1;
+      return kCouldNotStart;
 #else
     std::fprintf(stderr, "--video: built without the renderer (GP7RUNTIME_WITH_GP7VIDEO)\n");
     return kCouldNotStart;
@@ -701,6 +703,13 @@ int Run(int argc, char **argv) {
   const auto started = std::chrono::steady_clock::now();
   gp7::PlaceThisThread(gp7::ThreadRole::Guest);
   int result = core.Run(run);
+  if (result == gp7::kExitNativeMiss) {
+    const std::string file = gp7::HostLog::Get().WriteMissReport(
+        core.MissLine(), "game: " + std::string("GP7E01") + " revision 1\nmodule: " + module + "\noverlays: " +
+                             (overlays.empty() ? std::string("none") : overlays) + "\n");
+    if (!file.empty())
+      std::fprintf(stderr, "[native] wrote Logs/%s\n", file.c_str());
+  }
   const double real =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   core.PrintStats();
@@ -720,12 +729,12 @@ int Run(int argc, char **argv) {
     }
   }
   if (result == 0 && !host.StartAtReached()) {
-    std::fprintf(stderr, "[native] --start-at: the target wasn't reached; exit code 5\n");
-    return 5;
+    std::fprintf(stderr, "[native] --start-at: the target wasn't reached; exit code %d\n", gp7::kExitStartAtNotReached);
+    return gp7::kExitStartAtNotReached;
   }
   if (s_alerted && result == 0) {
-    std::fprintf(stderr, "[native] an alert was raised (see [alert] lines); exit code 9\n");
-    return 9;
+    std::fprintf(stderr, "[native] an alert was raised (see [alert] lines); exit code %d\n", gp7::kExitAlert);
+    return gp7::kExitAlert;
   }
   return result;
 }

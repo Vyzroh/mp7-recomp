@@ -38,6 +38,24 @@ struct InitOptions
   std::string aspect = "auto";
   // Dolphin's on-screen stats: FPS, frame times with their graph, and speed.
   bool performance_overlay = false;
+  // config.ini [Video] options, as the runner sets them (dolphin_runtime.cpp). None of them
+  // changes what the guest sees: EFB peeks are off and EFB/XFB copies stay on the GPU.
+  // Internal resolution as a multiple of 640x528 (GFX_EFB_SCALE); 0 = fit the window.
+  int efb_scale = 1;
+  // Anti-aliasing samples, 1 (off), 2, 4 or 8 (GFX_MSAA); `ssaa` supersamples them (GFX_SSAA).
+  // A count the backend can't do falls back to 1 (VideoConfig::VerifyValidity).
+  unsigned int msaa = 1;
+  bool ssaa = false;
+  // Forced anisotropy as log2, 0 (1x) to 4 (16x); -1 is the game's own (GFX_ENHANCE_MAX_ANISOTROPY).
+  int anisotropy_log2 = -1;
+  // Output scaling (GFX_ENHANCE_OUTPUT_RESAMPLING): "default", "bilinear", "bicubic",
+  // "sharp_bilinear" or "area".
+  std::string scaling_filter = "default";
+  bool vsync = false;  // GFX_VSYNC
+  // GFX_SHADER_COMPILATION_MODE: "hybrid" draws with ubershaders until the specialised shader is
+  // ready (and, with a window, builds the cache before the game starts); "async_skip" skips
+  // drawing what has no shader yet.
+  std::string shader_mode = "hybrid";
   // Runs first on the GPU thread (dual-core only), e.g. to choose its CPU core.
   std::function<void()> on_gpu_thread_start;
 };

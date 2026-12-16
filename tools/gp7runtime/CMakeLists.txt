@@ -35,6 +35,7 @@ add_executable(gp7-native
   src/thread_placement.cpp
   src/mic_cubeb.cpp
   src/precise_sleep.cpp
+  src/video_options.cpp
   # config.ini reader shared with the runner (uses only the standard library).
   ${GP7RUNTIME_ROOT}/lib/ModernGekko/tools/frontend_config.cpp
   src/audio_gp7.cpp

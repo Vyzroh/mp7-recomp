@@ -72,11 +72,18 @@ public:
       gp7video::Shutdown();
   }
   bool Init(const std::string &backend, Window *window, bool gpu_thread, const std::string &user_dir,
-            const std::string &aspect, bool fps_overlay) {
+            const std::string &aspect, bool fps_overlay, const VideoOptions &graphics) {
     gp7video::InitOptions options;
     options.performance_overlay = fps_overlay;
     options.backend = backend;
     options.aspect = aspect;
+    options.efb_scale = graphics.efb_scale;
+    options.msaa = graphics.msaa;
+    options.ssaa = graphics.ssaa;
+    options.anisotropy_log2 = graphics.anisotropy_log2;
+    options.scaling_filter = graphics.scaling_filter;
+    options.vsync = graphics.vsync;
+    options.shader_mode = graphics.shader_mode;
     if (!user_dir.empty()) {
       // The renderer's user folder is the host's, so its shader caches land in
       // <user>/Cache/Shaders, where the launcher's "Clear Shader Cache" looks.
@@ -140,9 +147,9 @@ private:
 std::unique_ptr<VideoPort> MakeGp7Video(Core &core, const std::string &backend, Window *window,
                                         bool gpu_thread, const std::string &user_dir,
                                         const std::string &aspect,
-                                        bool fps_overlay) {
+                                        bool fps_overlay, const VideoOptions &graphics) {
   auto port = std::make_unique<Gp7VideoPort>(core);
-  if (!port->Init(backend, window, gpu_thread, user_dir, aspect, fps_overlay)) {
+  if (!port->Init(backend, window, gpu_thread, user_dir, aspect, fps_overlay, graphics)) {
     std::fprintf(stderr, "[native] the renderer (%s) didn't start\n", backend.c_str());
     return nullptr;
   }
