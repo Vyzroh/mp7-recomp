@@ -241,8 +241,10 @@ bool Init(VideoHost& host, const InitOptions& options)
   {
     std::promise<bool> started;
     std::future<bool> started_future = started.get_future();
-    state.gpu_thread = std::thread([&system, wsi, &started] {
+    state.gpu_thread = std::thread([&system, wsi, &started, start = options.on_gpu_thread_start] {
       Common::SetCurrentThreadName("Video thread");
+      if (start)
+        start();
       detail::DeclareGpuThread();
       const bool is_init = g_video_backend->Initialize(wsi);
       started.set_value(is_init);

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 #include "gp7video/video_host.hpp"
@@ -37,6 +38,8 @@ struct InitOptions
   std::string aspect = "auto";
   // Dolphin's on-screen stats: FPS, frame times with their graph, and speed.
   bool performance_overlay = false;
+  // Runs first on the GPU thread (dual-core only), e.g. to choose its CPU core.
+  std::function<void()> on_gpu_thread_start;
 };
 
 // Starts the renderer. In dual-core mode this spawns the GPU thread and returns once the
