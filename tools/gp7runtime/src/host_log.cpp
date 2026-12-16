@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <mutex>
@@ -111,6 +112,8 @@ constexpr std::size_t kPendingLimit = 4u << 20;
 } // namespace
 
 struct HostLog::State {
+  std::filesystem::path logs;
+  std::string command_line;
   struct Stream {
     int fd = -1;
     int original = -1;
@@ -224,6 +227,8 @@ void HostLog::Open(const std::filesystem::path &logs, std::string_view command_l
   const std::lock_guard lock(s.mutex);
   if (s.file)
     return;
+  s.logs = logs;
+  s.command_line = std::string(command_line);
   // A second game with the same user folder (a netplay test on one PC) gets its
   // own file instead of overwriting the first one's.
   s.name = "host.log";
@@ -238,6 +243,25 @@ void HostLog::Open(const std::filesystem::path &logs, std::string_view command_l
           std::string(command_line) + "\n\n");
   s.Write(s.pending);
   s.pending.clear();
+}
+
+std::string HostLog::WriteMissReport(std::string_view miss_line, std::string_view details) {
+  State &s = S();
+  if (s.logs.empty())
+    return {};
+  const std::string stem = "native-miss-" + LocalTime("%Y-%m-%d_%H%M%S");
+  std::filesystem::path path = s.logs / (stem + ".txt");
+  if (std::error_code ec; std::filesystem::exists(path, ec))
+    path = s.logs / (stem + "-" + std::to_string(ProcessId()) + ".txt");
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out)
+    return {};
+  out << "The game reached code that isn't recompiled, so it was stopped (exit code 4).\n"
+         "Please report this file. The whole output is in "
+      << s.name << ".\n\n"
+      << miss_line << "\n\n"
+      << details << "\ncommand line:" << s.command_line << "\n";
+  return path.filename().string();
 }
 
 void HostLog::Finish(std::optional<int> exit_code) {

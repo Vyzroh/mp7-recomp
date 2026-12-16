@@ -138,6 +138,42 @@ class NativeHostStartupTest(unittest.TestCase):
         self.assertIn("backend=D3D12 fullscreen=0 aspect_ratio=16:9 show_fps_in_title=1 netplay_port=2700",
                       result.stdout)
 
+    def test_graphics_options_map_to_dolphin_settings(self):
+        """Every [Video] graphics choice of recomplauncher.json reaches the renderer's settings."""
+        fake_disc(self.user / "Game")
+        cases = [
+            ({}, ["resolution=1280x720 -> GFX_EFB_SCALE=2", "antialiasing=none -> GFX_MSAA=1 GFX_SSAA=0",
+                  "anisotropic_filtering=default -> GFX_ENHANCE_MAX_ANISOTROPY=-1",
+                  "scaling_filter=default -> GFX_ENHANCE_OUTPUT_RESAMPLING=Default", "vsync=false -> GFX_VSYNC=0",
+                  "shader_mode=hybrid -> GFX_SHADER_COMPILATION_MODE=AsynchronousUberShaders"]),
+            ({"resolution": "auto", "antialiasing": "ssaa8", "anisotropic_filtering": "16x",
+              "scaling_filter": "sharp_bilinear", "vsync": "true", "shader_mode": "async_skip"},
+             ["resolution=auto -> GFX_EFB_SCALE=0", "antialiasing=ssaa8 -> GFX_MSAA=8 GFX_SSAA=1",
+              "anisotropic_filtering=16x -> GFX_ENHANCE_MAX_ANISOTROPY=4",
+              "scaling_filter=sharp_bilinear -> GFX_ENHANCE_OUTPUT_RESAMPLING=SharpBilinear",
+              "vsync=true -> GFX_VSYNC=1",
+              "shader_mode=async_skip -> GFX_SHADER_COMPILATION_MODE=AsynchronousSkipRendering"]),
+            ({"resolution": "5120x2880", "antialiasing": "msaa4", "anisotropic_filtering": "2x",
+              "scaling_filter": "area"},
+             ["resolution=5120x2880 -> GFX_EFB_SCALE=8", "antialiasing=msaa4 -> GFX_MSAA=4 GFX_SSAA=0",
+              "anisotropic_filtering=2x -> GFX_ENHANCE_MAX_ANISOTROPY=1",
+              "scaling_filter=area -> GFX_ENHANCE_OUTPUT_RESAMPLING=AreaSampling"]),
+            ({"resolution": "640x528", "scaling_filter": "bicubic"},
+             ["resolution=640x528 -> GFX_EFB_SCALE=1", "scaling_filter=bicubic -> GFX_ENHANCE_OUTPUT_RESAMPLING=CatmullRom"]),
+        ]
+        for changes, expected in cases:
+            with self.subTest(changes=changes):
+                text = manifest_config_ini()
+                for key, value in changes.items():
+                    default = json.loads(MANIFEST.read_text(encoding="utf-8"))["config"][0]["new"][f"Video/{key}"]
+                    text = text.replace(f"{key}={default}\n", f"{key}={value}\n")
+                (self.user / "config.ini").write_text(text, encoding="utf-8")
+                result = self.run_host("--user-dir", self.user)
+                self.assertEqual(result.returncode, 3, result.stderr)  # past config.ini
+                for line in expected:
+                    self.assertIn(f"[native] video: {line}", result.stdout)
+                self.assertNotIn("not supported", result.stdout)
+
     def test_bad_config_ini_is_exit_1(self):
         fake_disc(self.user / "Game")
         (self.user / "config.ini").write_text("[Video]\nresolution=1280x720\nfullscreen=maybe\n")
@@ -273,6 +309,45 @@ class NativeHostStartupTest(unittest.TestCase):
         result = subprocess.run([HOST.name, "--user-dir", str(self.user)], executable=str(program / HOST.name),
                                 capture_output=True, text=True, timeout=60, env=self.env, cwd=elsewhere)
         self.assertIn("overlay library", result.stderr)  # module found next to the program
+
+
+class ExitCodeTableTest(unittest.TestCase):
+    """exit_codes.hpp against recomplauncher.json, so the two can't drift (no host needed)."""
+
+    SRC = REPO_ROOT / "tools" / "gp7runtime" / "src"
+    # name in exit_codes.hpp -> code, for every code the launcher explains.
+    LAUNCHER_CODES = {"kExitCouldNotStart": 1, "kExitBadGame": 2, "kExitNativeCodeMissing": 3,
+                      "kExitNativeMiss": 4, "kExitStartAtNotReached": 5, "kExitNetUnreachable": 10,
+                      "kExitNetMismatch": 12, "kExitNetDesync": 17, "kExitNetConnection": 18}
+    HOST_ONLY = {"kExitOk": 0, "kExitAlert": 9}  # no launcher message
+
+    def header_codes(self) -> dict:
+        import re
+        text = (self.SRC / "exit_codes.hpp").read_text(encoding="utf-8")
+        return {m[0]: int(m[1]) for m in re.findall(r"\b(kExit\w+)\s*=\s*(\d+)", text)}
+
+    def test_table_matches_the_manifest(self):
+        header = self.header_codes()
+        manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))["exit_codes"]
+        self.assertEqual(header, {**self.LAUNCHER_CODES, **self.HOST_ONLY})
+        for name, code in self.LAUNCHER_CODES.items():
+            self.assertIn(str(code), manifest, name)
+        for code in self.HOST_ONLY.values():
+            if code:
+                self.assertNotIn(str(code), manifest)
+        # the native-miss message is the one about reporting the native-miss file
+        self.assertIn("native-miss", manifest["4"])
+
+    def test_host_sources_use_the_names_not_numbers(self):
+        import re
+        for name in ("main.cpp", "core.cpp", "native_host.cpp", "netplay.cpp"):
+            text = (self.SRC / name).read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"\b(result|code|\*exit_code|m_exit)\s*=\s*[1-9]\d*;", name)
+            if name != "native_host.cpp":  # (its returns are not exit codes)
+                self.assertNotRegex(text, r"\breturn\s+[1-9]\d*;", name)
+        netplay = (self.SRC / "netplay.hpp").read_text(encoding="utf-8")
+        for m in re.findall(r"constexpr int k\w+ = (.+?);", netplay):
+            self.assertTrue(m.startswith("kExit"), m)
 
 
 if __name__ == "__main__":

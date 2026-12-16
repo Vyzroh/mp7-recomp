@@ -196,13 +196,36 @@ bool Init(VideoHost& host, const InitOptions& options)
     // while the frame waits, which stalls every scene change. Ubershaders draw until the
     // specialised shader is ready; with a window the cache is built before the game
     // starts (the progress screen needs a window).
+    // "async_skip" (the launcher's handheld choice) skips drawing instead and doesn't wait.
+    const bool skip = options.shader_mode == "async_skip";
     Config::SetBase(Config::GFX_SHADER_CACHE, true);
     Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE,
-                    ShaderCompilationMode::AsynchronousUberShaders);
+                    skip ? ShaderCompilationMode::AsynchronousSkipRendering :
+                           ShaderCompilationMode::AsynchronousUberShaders);
     Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING,
-                    options.window != WindowKind::Headless);
+                    !skip && options.window != WindowKind::Headless);
     Config::SetBase(Config::GFX_SHADER_COMPILER_THREADS, -1);
     Config::SetBase(Config::GFX_SHADER_PRECOMPILER_THREADS, -1);
+
+    // The rest of config.ini's [Video] section, mapped as dolphin_runtime.cpp does.
+    Config::SetBase(Config::GFX_EFB_SCALE, std::clamp(options.efb_scale, 0, 12));
+    Config::SetBase(Config::GFX_MSAA, std::clamp(options.msaa, 1u, 8u));
+    Config::SetBase(Config::GFX_SSAA, options.ssaa && options.msaa > 1);
+    Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY,
+                    options.anisotropy_log2 < 0 ?
+                        AnisotropicFilteringMode::Default :
+                        static_cast<AnisotropicFilteringMode>(std::min(options.anisotropy_log2, 4)));
+    OutputResamplingMode resampling = OutputResamplingMode::Default;
+    if (options.scaling_filter == "bilinear")
+      resampling = OutputResamplingMode::Bilinear;
+    else if (options.scaling_filter == "bicubic")
+      resampling = OutputResamplingMode::CatmullRom;
+    else if (options.scaling_filter == "sharp_bilinear")
+      resampling = OutputResamplingMode::SharpBilinear;
+    else if (options.scaling_filter == "area")
+      resampling = OutputResamplingMode::AreaSampling;
+    Config::SetBase(Config::GFX_ENHANCE_OUTPUT_RESAMPLING, resampling);
+    Config::SetBase(Config::GFX_VSYNC, options.vsync);
   }
   // Dolphin's core counts presented frames for the stats; there is no core here.
   system.GetPerfMetrics().Reset();
@@ -276,6 +299,15 @@ bool Init(VideoHost& host, const InitOptions& options)
   system.GetFifo().Prepare();
   system.GetFifo().EmulatorState(true);
   state.initialized = true;
+  // What the renderer took, after VerifyValidity (a sample count the backend lacks is back at 1).
+  std::printf("[video] settings: backend=%s efb_scale=%d msaa=%u ssaa=%d anisotropy=%d "
+              "resampling=%d vsync=%d shader_compilation=%d wait_for_shaders=%d\n",
+              g_video_backend->GetConfigName().c_str(), g_Config.iEFBScale, g_Config.iMultisamples,
+              g_Config.bSSAA, static_cast<int>(g_Config.iMaxAnisotropy),
+              static_cast<int>(g_Config.output_resampling_mode), g_Config.bVSync,
+              static_cast<int>(g_Config.iShaderCompilationMode),
+              g_Config.bWaitForShadersBeforeStarting);
+  std::fflush(stdout);
   return true;
 }
 

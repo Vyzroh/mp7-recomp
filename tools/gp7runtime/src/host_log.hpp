@@ -25,6 +25,10 @@ public:
   void Finish(std::optional<int> exit_code);
 
   const std::string &FileName() const;
+  // Writes <logs>/native-miss-<local time>.txt (what exit code 4 asks the player to report)
+  // with the miss line, the command line given to Open() and `details`. Needs Open().
+  // Returns the file's name, empty if it couldn't be written.
+  std::string WriteMissReport(std::string_view miss_line, std::string_view details);
 
 private:
   HostLog() = default;

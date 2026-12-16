@@ -79,6 +79,8 @@ public:
     m_idle_hook_context = context;
   }
   // True while Run() is pacing guest time to real time (not deterministic, pace enabled).
+  // The "no native code at" line of the run that ended with exit code 4, else empty.
+  const std::string &MissLine() const { return m_miss_line; }
   bool Pacing() const { return m_pacing.load(std::memory_order_relaxed); }
   // The host time at which guest time `cycles` is due, on the same base as the field
   // pacing (so the renderer presents each frame when its field is due). Any thread.
@@ -190,6 +192,7 @@ private:
 
   bool m_stop = false;
   const char *m_note = nullptr;
+  std::string m_miss_line;  // set when Run() stops at code that isn't recompiled
   u64 m_fields = 0;
   bool m_pace_started = false;
   std::chrono::steady_clock::time_point m_pace_time;

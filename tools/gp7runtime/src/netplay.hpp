@@ -15,6 +15,8 @@
 // 3, 4), the joining player port 2 (from its local port 1).
 #pragma once
 
+#include "exit_codes.hpp"
+
 #include <array>
 #include <cstdint>
 #include <map>
@@ -28,11 +30,10 @@ namespace gp7 {
 class Core;
 
 namespace netplay_exit {
-// The same numbers as the launcher's exit_codes in recomplauncher.json.
-constexpr int kUnreachable = 10;  // couldn't connect, or the handshake didn't come
-constexpr int kMismatch = 12;  // the other side's game, module, overlays or settings differ
-constexpr int kDesync = 17;    // guest RAM differs (netplay: desync at field N)
-constexpr int kConnection = 18;  // the other side left or stopped answering during the game
+constexpr int kUnreachable = kExitNetUnreachable;
+constexpr int kMismatch = kExitNetMismatch;
+constexpr int kDesync = kExitNetDesync;
+constexpr int kConnection = kExitNetConnection;
 } // namespace netplay_exit
 
 class Netplay {
