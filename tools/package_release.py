@@ -26,6 +26,7 @@ import argparse
 import hashlib
 import re
 import json
+import os
 import platform
 import stat
 import subprocess
@@ -62,6 +63,13 @@ PROGRAMS = ("MP7NativeHost", "MP7RecompPrepare", "dolrecomp")
 # next to it. Today's build links all of them statically (MP7NativeHost names none).
 LOCAL_DLLS = (b"sdl3.dll", b"cubeb.dll", b"rl_achievements.dll", b"gp7video.dll",
               b"gp7audio.dll", b"zlib1.dll", b"libzstd.dll")
+# The Microsoft C++ runtime the MSVC build imports. Windows doesn't always have it, so
+# the archive carries the ones the programs name, copied app-local from Visual Studio's
+# redistributable folder (Microsoft.VC14x.CRT). The UCRT (api-ms-win-crt-*) is part of
+# Windows 10 and later and isn't shipped.
+MSVC_RUNTIME_DLLS = (b"vcruntime140.dll", b"vcruntime140_1.dll", b"msvcp140.dll",
+                     b"msvcp140_1.dll", b"msvcp140_2.dll", b"msvcp140_atomic_wait.dll",
+                     b"msvcp140_codecvt_ids.dll", b"concrt140.dll")
 ZIG_VERSION = "0.14.0"  # what MP7RecompPrepare expects
 # Zig's own license and those of the parts it brings along. All have to stay in the archive.
 ZIG_LICENSES = (
@@ -160,9 +168,60 @@ def audit_program_libraries(files: list[tuple[Path, str]]) -> None:
             continue
         names = imported_dlls(src.read_bytes())
         missing = sorted(name for name in names
-                         if name.encode() in LOCAL_DLLS and name not in shipped)
+                         if name.encode() in LOCAL_DLLS + MSVC_RUNTIME_DLLS and name not in shipped)
         if missing:
             raise RuntimeError(f"{arc} needs {', '.join(missing)}, which the archive doesn't ship")
+
+
+def find_msvc_redist(override: Path | None = None) -> Path:
+    """Visual Studio's x64 Microsoft.VC14x.CRT folder (the newest one installed)."""
+    if override is not None:
+        if not (override / "vcruntime140.dll").is_file():
+            raise FileNotFoundError(f"{override} has no vcruntime140.dll")
+        return override
+    candidates: list[Path] = []
+    redist_env = os.environ.get("VCToolsRedistDir")
+    if redist_env:
+        candidates += sorted((Path(redist_env) / "x64").glob("Microsoft.VC14*.CRT"))
+    if not candidates:
+        roots: list[Path] = []
+        vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
+            "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        if vswhere.is_file():
+            out = subprocess.run([str(vswhere), "-latest", "-products", "*", "-property",
+                                  "installationPath"], capture_output=True, text=True).stdout
+            roots += [Path(line.strip()) for line in out.splitlines() if line.strip()]
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+            if base:
+                roots += sorted((Path(base) / "Microsoft Visual Studio").glob("*/*"))
+        for root in roots:
+            candidates += (root / "VC" / "Redist" / "MSVC").glob("*/x64/Microsoft.VC14*.CRT")
+    candidates = [c for c in candidates if (c / "vcruntime140.dll").is_file()]
+    if not candidates:
+        raise FileNotFoundError("Visual Studio's x64 C++ runtime (VC/Redist/MSVC/<ver>/x64/"
+                                "Microsoft.VC14x.CRT) wasn't found; pass --msvc-redist <folder>")
+    # Newest redist version: the folder two levels up is named like 14.44.35112.
+    def version(c: Path) -> tuple[int, ...]:
+        try:
+            return tuple(int(x) for x in c.parent.parent.name.split("."))
+        except ValueError:
+            return ()
+    return max(candidates, key=version)
+
+
+def collect_msvc_runtime(files: list[tuple[Path, str]], redist: Path) -> list[tuple[Path, str]]:
+    """The runtime DLLs the shipped programs import, from `redist`, for the archive's top level."""
+    needed: set[str] = set()
+    for src, arc in files:
+        if arc.lower().endswith(".exe") and "/" not in arc:
+            needed |= imported_dlls(src.read_bytes()) & {d.decode() for d in MSVC_RUNTIME_DLLS}
+    out = []
+    for name in sorted(needed):
+        p = next((f for f in redist.iterdir() if f.name.lower() == name), None)
+        if p is None:
+            raise FileNotFoundError(f"{redist} has no {name}")
+        out.append((p, p.name))
+    return out
 
 
 def check_output_folder(out_dir: Path) -> Path:
@@ -257,6 +316,9 @@ def main() -> int:
     ap.add_argument("--skip-schema", action="store_true", help="Skip online JSON schema check")
     ap.add_argument("--out-dir", type=Path, metavar="FOLDER",
                     help="where the archive goes (default dist/; never a staged install in dist/)")
+    ap.add_argument("--msvc-redist", type=Path, metavar="FOLDER",
+                    help="Windows: the x64 Microsoft.VC14x.CRT folder to take the C++ runtime from "
+                         "(default: the newest Visual Studio install)")
     args = ap.parse_args()
 
     print("==> Validating recomplauncher.json")
@@ -265,6 +327,11 @@ def main() -> int:
     files = collect_release_files()
     if args.zig:
         files += collect_zig_files(args.zig)
+    if platform.system() == "Windows":
+        redist = find_msvc_redist(args.msvc_redist)
+        runtime = collect_msvc_runtime(files, redist)
+        print(f"  C++ runtime : {', '.join(arc for _, arc in runtime)} from {redist}")
+        files += runtime
     audit_archive_entries([arc for _, arc in files])
     audit_windows_binaries(files)
     audit_program_libraries(files)

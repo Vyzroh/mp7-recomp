@@ -152,6 +152,26 @@ class PackageTest(unittest.TestCase):
             dll.touch()
             package_release.audit_program_libraries([(program, "MP7NativeHost.exe"), (dll, "SDL3.dll")])
 
+    def test_msvc_runtime_is_shipped(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            program = folder / "MP7NativeHost.exe"
+            program.write_bytes(b"MZ\0KERNEL32.dll\0VCRUNTIME140.dll\0MSVCP140.dll\0"
+                                b"api-ms-win-crt-heap-l1-1-0.dll\0")
+            with self.assertRaisesRegex(RuntimeError, "vcruntime140.dll"):
+                package_release.audit_program_libraries([(program, "MP7NativeHost.exe")])
+            redist = folder / "Microsoft.VC143.CRT"
+            redist.mkdir()
+            for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "concrt140.dll"):
+                (redist / dll).touch()
+            self.assertEqual(package_release.find_msvc_redist(redist), redist)
+            with self.assertRaises(FileNotFoundError):
+                package_release.find_msvc_redist(folder)
+            files = [(program, "MP7NativeHost.exe")]
+            runtime = package_release.collect_msvc_runtime(files, redist)
+            self.assertEqual([arc for _, arc in runtime], ["msvcp140.dll", "vcruntime140.dll"])
+            package_release.audit_program_libraries(files + runtime)
+
     def test_audit_refuses_game_code(self):
         self.audit("zig/zig", "zig/lib/std/std.zig", "recomp-sdk/overlay_patches.txt")
         for name in ("gGP7E01_overlays.dll", "a/gGP7E01_overlays.so", "gGP7E01_overlays.version",
