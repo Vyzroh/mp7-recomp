@@ -109,7 +109,7 @@ endif()
 # Off by default: it builds all of VideoCommon.
 option(GP7RUNTIME_WITH_GP7VIDEO "Native host draws through tools/gp7video" OFF)
 if(GP7RUNTIME_WITH_GP7VIDEO)
-  target_sources(gp7-native PRIVATE src/video_gp7.cpp src/window_sdl.cpp)
+  target_sources(gp7-native PRIVATE src/video_gp7.cpp src/window_sdl.cpp src/lobby_sdl.cpp)
   target_compile_definitions(gp7-native PRIVATE GP7RUNTIME_WITH_GP7VIDEO=1)
   target_link_libraries(gp7-native PRIVATE gp7video)
 endif()

@@ -1,6 +1,7 @@
 // Netplay on the native host (netplay.hpp): lockstep input over one TCP connection.
 #include "netplay.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -23,6 +24,7 @@ using SocketLength = socklen_t;
 #endif
 
 #include "core.hpp"
+#include "netplay_config.hpp"
 
 namespace gp7 {
 namespace {
@@ -158,7 +160,7 @@ std::uint64_t Netplay::HashRam(const std::uint8_t *ram, std::size_t size) {
   return h ^ h >> 32;
 }
 
-bool Netplay::Connect(const std::string &description, int *exit_code) {
+bool Netplay::Connect(const std::function<std::string(int delay)> &describe, int *exit_code) {
   *exit_code = netplay_exit::kUnreachable;
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::duration<double>(m_options.timeout_seconds);
@@ -234,10 +236,69 @@ bool Netplay::Connect(const std::string &description, int *exit_code) {
   NoDelay(m_socket);
   SetTimeout(m_socket, m_options.timeout_seconds);
 
-  if (!Send(kHello, std::vector<std::uint8_t>(description.begin(), description.end())))
-    return false;
+  // Before the hello: nicknames, the round trip, the delay. None of it is in the
+  // description, and the guest doesn't run yet, so determinism is not touched.
   Type type;
   std::vector<std::uint8_t> payload;
+  {
+    const std::string mine = "nick=" + CleanNickname(m_options.nickname) + "\ndelay=" +
+                             std::to_string(m_options.delay) + "\n";
+    if (!Send(kTune, std::vector<std::uint8_t>(mine.begin(), mine.end())))
+      return false;
+    if (!Receive(&type, &payload) || type != kTune) {
+      std::fprintf(stderr, "netplay: no answer to the handshake (is the other side the same version?)\n");
+      return false;
+    }
+    const std::string theirs(payload.begin(), payload.end());
+    int peer_delay = kNetplayDelayAuto;
+    for (const std::string &line : Lines(theirs)) {
+      if (line.rfind("nick=", 0) == 0)
+        m_peer_nickname = CleanNickname(line.substr(5));
+      else if (line.rfind("delay=", 0) == 0)
+        peer_delay = std::atoi(line.c_str() + 6);
+    }
+    constexpr int kPings = 5;
+    const std::vector<std::uint8_t> ping(8, 0);
+    if (m_options.host) {
+      for (int i = 0; i < kPings; ++i) {
+        if (!Receive(&type, &payload) || type != kPing || !Send(kPong, payload))
+          return false;
+      }
+      if (!Receive(&type, &payload) || type != kDelay || payload.size() != 4) {
+        std::fprintf(stderr, "netplay: no answer to the handshake\n");
+        return false;
+      }
+      const int decided = static_cast<int>(payload[0] | payload[1] << 8 | payload[2] << 16 |
+                                           std::uint32_t{payload[3]} << 24);
+      if (m_options.delay == kNetplayDelayAuto)
+        m_options.delay = decided;
+    } else {
+      double best = 1e9;
+      for (int i = 0; i < kPings; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        if (!Send(kPing, ping) || !Receive(&type, &payload) || type != kPong)
+          return false;
+        best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+      }
+      m_rtt = best;
+      int decided = m_options.delay != kNetplayDelayAuto ? m_options.delay
+                    : peer_delay != kNetplayDelayAuto    ? peer_delay
+                                                         : DelayFromRtt(m_rtt);
+      std::vector<std::uint8_t> out;
+      for (int i = 0; i < 4; ++i)
+        out.push_back(static_cast<std::uint8_t>(static_cast<std::uint32_t>(decided) >> (8 * i)));
+      if (!Send(kDelay, out))
+        return false;
+      m_options.delay = decided;
+    }
+    std::fprintf(stderr, "netplay: %s is \"%s\", input delay %d fields\n",
+                 m_options.host ? "the player who joined" : "the host", m_peer_nickname.c_str(), m_options.delay);
+    if (!m_options.host)
+      std::fprintf(stderr, "netplay: round trip %.1f ms\n", m_rtt * 1000);
+  }
+  const std::string description = describe(m_options.delay);
+  if (!Send(kHello, std::vector<std::uint8_t>(description.begin(), description.end())))
+    return false;
   if (!Receive(&type, &payload) || type != kHello) {
     std::fprintf(stderr, "netplay: no answer to the handshake\n");
     return false;

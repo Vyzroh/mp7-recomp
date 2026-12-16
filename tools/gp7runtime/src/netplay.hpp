@@ -3,6 +3,8 @@
 // devices, movie and savestates).
 //
 // Protocol (version 1), one TCP connection, messages [type u8][length u32 LE][payload]:
+//   tune   before the hello: nickname and delay setting (text), ping/pong round trips
+//          (the joiner measures), the joiner's delay decision.
 //   hello  the compatibility description (text, one key=value per line); both
 //          sides send theirs and compare; a mismatch is refused (exit 12).
 //   input  field u64 + 4 pads: the sender's ports' state for that VI field.
@@ -19,6 +21,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -42,7 +45,8 @@ public:
     bool host = false;
     std::string address;  // join: the host's address
     int port = 2626;
-    int delay = 2;  // fields of input delay
+    int delay = -1;  // fields of input delay; -1 (kNetplayDelayAuto): from the measured round trip
+    std::string nickname = "Player";  // told to the other side (log only; not in the fingerprint)
     int hash_interval = 60;  // fields between RAM checks
     double timeout_seconds = 120;
   };
@@ -50,9 +54,15 @@ public:
   explicit Netplay(Options options);
   ~Netplay();
 
-  // Connects (host: waits for one player) and exchanges the descriptions. False,
-  // with the exit code in *exit_code and a line on stderr, if it fails.
-  bool Connect(const std::string &description, int *exit_code);
+  // Connects (host: waits for one player), swaps nicknames, measures the round trip,
+  // settles the input delay, then exchanges the descriptions (`describe(delay)` builds
+  // ours once the delay is known). False, with the exit code in *exit_code and a line
+  // on stderr, if it fails. The delay: an explicit one on either side wins (two
+  // different explicit ones fail the comparison); with both on auto the joiner picks
+  // it from the round trip (netplay_config.hpp). The nickname never enters the
+  // description, so it can't make two sides incompatible.
+  bool Connect(const std::function<std::string(int delay)> &describe, int *exit_code);
+  int Delay() const { return m_options.delay; }
   bool IsHost() const { return m_options.host; }
 
   // At each VI field, before the guest runs it: sends `local` (this side's ports)
@@ -75,7 +85,8 @@ public:
   static std::uint64_t HashRam(const std::uint8_t *ram, std::size_t size);
 
 private:
-  enum Type : std::uint8_t { kHello = 1, kInput = 2, kHash = 3, kEnd = 4, kDesyncFound = 5 };
+  enum Type : std::uint8_t { kHello = 1, kInput = 2, kHash = 3, kEnd = 4, kDesyncFound = 5,
+              kTune = 6, kPing = 7, kPong = 8, kDelay = 9 };
   bool Send(Type type, const std::vector<std::uint8_t> &payload);
   // Reads one message; false on a closed connection or timeout.
   bool Receive(Type *type, std::vector<std::uint8_t> *payload);
@@ -95,6 +106,8 @@ private:
   bool m_peer_ended = false;
   std::uint64_t m_peer_end_field = 0, m_peer_end_hash = 0;
   std::uint64_t m_checks = 0;
+  std::string m_peer_nickname;
+  double m_rtt = 0;  // seconds, joiner only
 };
 
 } // namespace gp7
