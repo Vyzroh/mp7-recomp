@@ -10,6 +10,7 @@
 
 #include "gp7video/video_core.hpp"
 #include "gp7video/video_host.hpp"
+#include "precise_sleep.hpp"
 #include "thread_placement.hpp"
 #include "window_sdl.hpp"
 
@@ -51,7 +52,7 @@ public:
       return;
     const auto now = std::chrono::steady_clock::now();
     if (time > now && time <= now + std::chrono::milliseconds(100))
-      std::this_thread::sleep_until(time);
+      PreciseSleepUntil(time);
   }
   float ViAspectRatio() override { return 4.0f / 3.0f; }
   std::uint32_t ViRefreshNumerator() override { return 60000; }
