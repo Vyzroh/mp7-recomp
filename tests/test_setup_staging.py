@@ -31,8 +31,14 @@ class StagingTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         self.mg = self.root / "build_mg"
-        for name in ("MP7Recomp", "MP7RecompRunner", "MP7RecompPrepare", "dolrecomp", "moderngekko-port"):
-            write(self.mg / (name + EXE), "new " + name)
+        for name in ("MP7NativeHost", "MP7RecompPrepare", "dolrecomp"):
+            write(self.mg / (name + EXE), "new " + name + ("\0vcruntime140.dll\0" if name == "MP7NativeHost" else ""))
+        self.redist = self.root / "redist"
+        for name in ("vcruntime140.dll", "msvcp140.dll"):
+            write(self.redist / name, "crt " + name)
+        patcher = mock.patch.object(setup, "MSVC_REDIST", self.redist)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         write(self.mg / "Sys" / "GC" / "dsp_coef.bin", "coef")
         write(self.mg / "Sys" / "GameSettings" / "x.ini", "x")
         self.module = write(self.root / "mod" / "gGP7E01_recomp.dll", "module")
@@ -78,6 +84,17 @@ class StagingTest(unittest.TestCase):
         self.assertEqual(second.name, "MP7Recomp-native-2026-12-15-2")
         self.assertEqual(sorted(p.name for p in self.dist.iterdir() if p.name.startswith(".")), [])
 
+    @unittest.skipUnless(os.name == "nt", "Windows staging")
+    def test_stage_has_host_play_bat_and_no_runner(self):
+        stage = self.stage()
+        self.assertTrue((stage / "MP7NativeHost.exe").is_file())
+        self.assertFalse(any(stage.glob("MP7RecompRunner*")))
+        self.assertEqual((stage / "vcruntime140.dll").read_text(), "crt vcruntime140.dll")
+        bat = (stage / "Play.bat").read_bytes().decode()
+        self.assertIn("MP7NativeHost.exe", bat)
+        self.assertIn("--window", bat)
+        self.assertIn("user\\Game", bat)
+
     def test_refuses_existing_folder_without_replace(self):
         install = self.make_install()
         before = self.user_snapshot(install)
@@ -106,7 +123,8 @@ class StagingTest(unittest.TestCase):
         before = self.user_snapshot(install)
         self.stage(stage_to=install, replace=True, ask=lambda _: "y")
         self.assertEqual((install / "gGP7E01_recomp.dll").read_text(), "module")
-        self.assertEqual((install / ("MP7RecompRunner" + EXE)).read_text(), "new MP7RecompRunner")
+        self.assertEqual((install / ("MP7NativeHost" + EXE)).read_text().split("\0")[0], "new MP7NativeHost")
+        self.assertFalse((install / ("MP7RecompRunner" + EXE)).exists())
         self.assertFalse((install / "Sys" / "old.txt").exists())
         self.assertTrue((install / "Sys" / "GC" / "dsp_coef.bin").is_file())
         self.assertTrue((install / "staged-by.txt").is_file())
