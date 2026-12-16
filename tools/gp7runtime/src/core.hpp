@@ -203,12 +203,51 @@ public:
   struct Profile {
     bool on = false;
     double idle_wait = 0, xfb_wait = 0, pace_sleep = 0;  // seconds
+    double hle = 0, events = 0, icache = 0, overlay_find = 0, verify = 0, mmio = 0;  // seconds
     u64 fields = 0, slow_fields = 0;                     // slow: over 20 ms real
+    u64 vi_fields = 0;                                   // fields the VI put out
+    u64 disc_reads = 0, disc_bytes = 0;                  // DVDLowRead calls
     double worst_field = 0;
     std::chrono::steady_clock::time_point start, last_field;
   };
+  // The same, for the time since the last counted field: a field that took longer
+  // than GP7_PROFILE_SLOW_MS (default 30) gets a line of its own.
+  struct FieldProfile {
+    double idle_wait = 0, xfb_wait = 0, pace_sleep = 0, hle = 0, events = 0, icache = 0,
+           overlay_find = 0, verify = 0, mmio = 0;
+    double worst_hle = 0, worst_event = 0;
+    u32 worst_hle_address = 0;
+    const void *worst_event_callback = nullptr;
+    u64 vi_fields = 0, cycles = 0;  // cycles: the guest clock at the field before
+  };
   Profile &Prof() { return m_profile; }
+  FieldProfile &FieldProf() { return m_field_profile; }
+  // Counts the VI's output fields for GP7_PROFILE (devices.cpp).
+  void CountViField() {
+    if (m_profile.on) {
+      ++m_profile.vi_fields;
+      ++m_field_profile.vi_fields;
+    }
+  }
+  // For GP7_PROFILE: the renderer's counts of VI swaps, of frames it presented
+  // (a swap of the frame already shown isn't presented again) and of shaders made.
+  struct VideoCounts {
+    std::uint64_t swaps = 0, presented = 0, shaders = 0;
+  };
+  void SetVideoCounter(VideoCounts (*counter)()) { m_video_counter = counter; }
 private:
+  void AddProfileTime(double Profile::*total, double FieldProfile::*field, double seconds) {
+    m_profile.*total += seconds;
+    m_field_profile.*field += seconds;
+  }
+  static int TimedHle(CPUState *cpu, u32 address);
+  int (*m_hle_hook)(CPUState *, u32) = nullptr;
+  VideoCounts (*m_video_counter)() = nullptr;
+  double m_on_field_seconds = 0;
+  std::unordered_map<u32, u32> m_window_pc_samples;  // GP7_PROFILE: over its 5 s window
+  u64 m_window_dispatches = 0, m_window_cycles = 0;  // at the window's start  // OnField's own time (it runs inside a VI register write)
+  VideoCounts m_last_video_counts;
+  FieldProfile m_field_profile;
   Profile m_profile;  // the pacing base, read by the GPU thread
   void (*m_field_hook)(void *, u64) = nullptr;
   void *m_field_hook_context = nullptr;

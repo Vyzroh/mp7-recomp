@@ -102,4 +102,15 @@ void SetPerformanceOverlay(bool on);
 bool PerformanceOverlay();
 // Tells the backend the window was resized or changed fullscreen mode.
 void SurfaceResized();
+
+// For profiling, since Init: VI swaps the renderer was given, the frames it presented
+// (a swap that shows the frame already on screen isn't presented again) and the
+// shaders it created (from the disk cache, precompiled or compiled while running).
+// Any thread.
+struct VideoCounts
+{
+  std::uint64_t swaps = 0, presented = 0;
+  int shaders = 0;
+};
+VideoCounts GetVideoCounts();
 }  // namespace gp7video

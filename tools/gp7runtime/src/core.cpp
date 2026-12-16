@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -142,8 +143,31 @@ bool Core::LoadModule(const std::string &path, const std::string &overlays,
   return true;
 }
 
+int Core::TimedHle(CPUState *cpu, u32 address) {
+  Core &core = Of(cpu);
+  if (!core.m_profile.on)
+    return core.m_hle_hook(cpu, address);
+  if (address == 0x800A8BBCu) {  // DVDLowRead(address, length, offset, callback)
+    ++core.m_profile.disc_reads;
+    core.m_profile.disc_bytes += cpu->gpr[4];
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  const int handled = core.m_hle_hook(cpu, address);
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  core.AddProfileTime(&Profile::hle, &FieldProfile::hle, seconds);
+  if (seconds > core.m_field_profile.worst_hle) {
+    core.m_field_profile.worst_hle = seconds;
+    core.m_field_profile.worst_hle_address = address;
+  }
+  return handled;
+}
+
 void Core::AttachHleHook(int (*hook)(CPUState *cpu, u32 address)) {
   using SetHook = void (*)(int (*)(CPUState *, u32));
+  // GP7_PROFILE times every replaced call (TimedHle forwards).
+  m_hle_hook = hook;
+  if (hook && std::getenv("GP7_PROFILE"))
+    hook = TimedHle;
   const auto attach = [hook](void *symbol, const char *what) {
     if (symbol)
       reinterpret_cast<SetHook>(symbol)(hook);
@@ -237,7 +261,18 @@ void Core::RunDueEvents() {
     std::pop_heap(m_events.begin(), m_events.end(), [](auto &a, auto &b) { return Earlier(a, b); });
     const Event e = m_events.back();
     m_events.pop_back();
+    if (!m_profile.on) {
+      e.callback(e.context, e.userdata, static_cast<s64>(m_cycles - e.when));
+      continue;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
     e.callback(e.context, e.userdata, static_cast<s64>(m_cycles - e.when));
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    AddProfileTime(&Profile::events, &FieldProfile::events, seconds);
+    if (seconds > m_field_profile.worst_event) {
+      m_field_profile.worst_event = seconds;
+      m_field_profile.worst_event_callback = reinterpret_cast<const void *>(e.callback);
+    }
   }
 }
 
@@ -312,7 +347,13 @@ u64 Core::ReadPhysical(u32 ea, u32 size) {
     return LoadBig(p, size);
   if (RegisterWindow *window = WindowAt(physical)) {
     Flush();
-    return window->Read(physical, size);
+    if (!m_profile.on)
+      return window->Read(physical, size);
+    const auto t0 = std::chrono::steady_clock::now();
+    const u64 value = window->Read(physical, size);
+    AddProfileTime(&Profile::mmio, &FieldProfile::mmio,
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    return value;
   }
   std::fprintf(stderr, "[native] read of %u bytes at 0x%08X (pc 0x%08X lr 0x%08X): nothing there\n",
                size, ea, m_cpu.pc, m_cpu.lr);
@@ -335,7 +376,16 @@ void Core::WritePhysical(u32 ea, u64 value, u32 size) {
   }
   if (RegisterWindow *window = WindowAt(physical)) {
     Flush();
+    if (!m_profile.on) {
+      window->Write(physical, value, size);
+      return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const double in_field = m_on_field_seconds;
     window->Write(physical, value, size);
+    AddProfileTime(&Profile::mmio, &FieldProfile::mmio,
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() -
+                       (m_on_field_seconds - in_field));
     return;
   }
   std::fprintf(stderr,
@@ -437,8 +487,13 @@ void Core::HookSprWrite(CPUState *cpu, u16 spr, u32 value, u32 cia) {
 void Core::HookCache(CPUState *cpu, u8 operation, u32 ea, u32) {
   if (operation == PPC_CACHE_ICBI) {
     Core &core = Of(cpu);
+    const bool timed = core.m_profile.on;
+    const auto t0 = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     core.m_overlays.OnICacheInvalidate(ea & ~31u, 32);
     core.InvalidateCode(ea & ~31u, 32);
+    if (timed)
+      core.AddProfileTime(&Profile::icache, &FieldProfile::icache,
+                          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
   }
 }
 
@@ -547,14 +602,28 @@ void Core::VerifyChunk(u32 index) {
 bool Core::Dispatch(u32 pc) {
   const int index = pc >= 0x80000000u ? ChunkIndex(pc) : -1;
   if (index >= 0) {
-    if (m_chunk_state[index] == kUnverified)
+    if (m_chunk_state[index] == kUnverified) {
+      const auto t0 = m_profile.on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
       VerifyChunk(static_cast<u32>(index));
+      if (m_profile.on)
+        AddProfileTime(&Profile::verify, &FieldProfile::verify,
+                       std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
     if (m_chunk_state[index] == kVerified)
       return m_module->dispatch(&m_cpu, pc) != 0;
   }
-  if (m_overlays.IsLoaded() &&
-      m_overlays.Find(pc, m_cpu.msr, Ram(), RamSize()) == StaticRecompOverlays::Lookup::Dispatchable &&
-      m_overlays.Dispatch(&m_cpu, pc)) {
+  if (!m_overlays.IsLoaded())
+    return false;
+  StaticRecompOverlays::Lookup lookup;
+  if (m_profile.on) {
+    const auto t0 = std::chrono::steady_clock::now();
+    lookup = m_overlays.Find(pc, m_cpu.msr, Ram(), RamSize());
+    AddProfileTime(&Profile::overlay_find, &FieldProfile::overlay_find,
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+  } else {
+    lookup = m_overlays.Find(pc, m_cpu.msr, Ram(), RamSize());
+  }
+  if (lookup == StaticRecompOverlays::Lookup::Dispatchable && m_overlays.Dispatch(&m_cpu, pc)) {
     ++m_overlay_dispatches;
     return true;
   }
@@ -562,6 +631,16 @@ bool Core::Dispatch(u32 pc) {
 }
 
 void Core::OnField() {
+  const auto entered = m_profile.on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  struct Leave {
+    Core &core;
+    std::chrono::steady_clock::time_point entered;
+    ~Leave() {
+      if (core.m_profile.on && entered.time_since_epoch().count() != 0)
+        core.m_on_field_seconds +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - entered).count();
+    }
+  } leave{*this, entered};
   ++m_fields;
   m_last_field_cycles = m_cycles;
   if (m_field_hook)
@@ -593,7 +672,8 @@ void Core::OnField() {
       m_pace_cycles = m_cycles;
     } else {
       if (m_profile.on && due > now)
-        m_profile.pace_sleep += std::chrono::duration<double>(due - now).count();
+        AddProfileTime(&Profile::pace_sleep, &FieldProfile::pace_sleep,
+                       std::chrono::duration<double>(due - now).count());
       PreciseSleepUntil(due);
     }
   }
@@ -609,6 +689,10 @@ std::chrono::steady_clock::time_point Core::HostTimeForCycles(u64 cycles) const 
 
 void Core::ProfileField() {
   static const bool on = std::getenv("GP7_PROFILE") != nullptr;
+  static const double slow_limit = [] {
+    const char *ms = std::getenv("GP7_PROFILE_SLOW_MS");
+    return (ms && *ms ? std::atof(ms) : 30.0) / 1000.0;
+  }();
   Profile &p = m_profile;
   p.on = on;
   if (!on)
@@ -617,6 +701,8 @@ void Core::ProfileField() {
   if (p.fields == 0) {
     p.start = p.last_field = now;
     p.fields = 1;
+    m_field_profile = FieldProfile{};
+    m_field_profile.cycles = m_cycles;
     return;
   }
   const double field = std::chrono::duration<double>(now - p.last_field).count();
@@ -627,17 +713,72 @@ void Core::ProfileField() {
   if (field > 0.020)
     ++p.slow_fields;
   p.worst_field = std::max(p.worst_field, field);
+  {
+    // One line for a slow field: where its real time went. "guest code" is the rest.
+    FieldProfile &f = m_field_profile;
+    if (field - f.pace_sleep > slow_limit) {
+      const double ms = 1000.0;
+      const double rest = field - f.pace_sleep - f.idle_wait - f.xfb_wait - f.hle - f.events -
+                          f.icache - f.overlay_find - f.verify - f.mmio;
+      std::fprintf(stderr,
+                   "[profile] slow field %llu at %.2f guest s: %.1f ms (%.1f guest ms, %llu VI "
+                   "fields): pacing sleep %.1f, wait GPU at idle %.1f, wait GPU at frame %.1f, "
+                   "replaced calls %.1f (worst %.1f at 0x%08X), events %.1f (worst %.1f, %p), "
+                   "icbi %.1f, overlay lookup %.1f, code check %.1f, registers %.1f, guest code and the "
+                   "rest %.1f\n",
+                   static_cast<unsigned long long>(m_fields),
+                   static_cast<double>(m_cycles) / kCyclesPerSecond, field * ms,
+                   static_cast<double>(m_cycles - f.cycles) * ms / kCyclesPerSecond,
+                   static_cast<unsigned long long>(f.vi_fields), f.pace_sleep * ms,
+                   f.idle_wait * ms, f.xfb_wait * ms, f.hle * ms, f.worst_hle * ms,
+                   f.worst_hle_address, f.events * ms, f.worst_event * ms,
+                   f.worst_event_callback, f.icache * ms, f.overlay_find * ms, f.verify * ms,
+                   f.mmio * ms, rest * ms);
+    }
+    f = FieldProfile{};
+    f.cycles = m_cycles;
+  }
   const double total = std::chrono::duration<double>(now - p.start).count();
   if (total >= 5.0) {
-    const double run = total - p.idle_wait - p.xfb_wait - p.pace_sleep;
+    const double run = total - p.idle_wait - p.xfb_wait - p.pace_sleep - p.hle - p.events -
+                       p.icache - p.overlay_find - p.verify - p.mmio;
+    const VideoCounts video = m_video_counter ? m_video_counter() : VideoCounts{};
     std::fprintf(stderr,
                  "[profile] %.1f s at %.2f guest s: %.1f fields/s; guest code %.0f%%, wait GPU at idle "
-                 "%.0f%%, wait GPU at frame %.0f%%, pacing sleep %.0f%%; fields over 20 ms %llu, "
-                 "worst %.1f ms\n",
+                 "%.0f%%, wait GPU at frame %.0f%%, pacing sleep %.0f%%, replaced calls %.1f%%, "
+                 "events %.1f%%, icbi %.1f%%, overlay lookup %.1f%%, code check %.1f%%, registers %.1f%%; "
+                 "fields over 20 ms %llu, "
+                 "worst %.1f ms; VI fields %llu, swaps %llu, new frames presented %llu, shaders made %llu; "
+                 "disc reads %llu, %.2f MB\n",
                  total, static_cast<double>(m_cycles) / kCyclesPerSecond, (p.fields - 1) / total,
                  100 * run / total, 100 * p.idle_wait / total, 100 * p.xfb_wait / total,
-                 100 * p.pace_sleep / total, static_cast<unsigned long long>(p.slow_fields),
-                 p.worst_field * 1000);
+                 100 * p.pace_sleep / total, 100 * p.hle / total, 100 * p.events / total,
+                 100 * p.icache / total, 100 * p.overlay_find / total, 100 * p.verify / total,
+                 100 * p.mmio / total,
+                 static_cast<unsigned long long>(p.slow_fields), p.worst_field * 1000,
+                 static_cast<unsigned long long>(p.vi_fields),
+                 static_cast<unsigned long long>(video.swaps - m_last_video_counts.swaps),
+                 static_cast<unsigned long long>(video.presented - m_last_video_counts.presented),
+                 static_cast<unsigned long long>(video.shaders - m_last_video_counts.shaders),
+                 static_cast<unsigned long long>(p.disc_reads), p.disc_bytes / 1048576.0);
+    m_last_video_counts = video;
+    {
+      std::vector<std::pair<u32, u32>> top(m_window_pc_samples.begin(), m_window_pc_samples.end());
+      std::sort(top.begin(), top.end(), [](auto &a, auto &b) { return a.second > b.second; });
+      u64 samples = 0;
+      for (const auto &[pc, count] : top)
+        samples += count;
+      std::fprintf(stderr, "[profile]   %.2f M dispatches/s, %.0f guest cycles each; most sampled guest pcs:",
+                   (m_dispatches - m_window_dispatches) / total / 1e6,
+                   static_cast<double>(m_cycles - m_window_cycles) /
+                       static_cast<double>(std::max<u64>(m_dispatches - m_window_dispatches, 1)));
+      m_window_dispatches = m_dispatches;
+      m_window_cycles = m_cycles;
+      for (std::size_t i = 0; i < top.size() && i < 4; ++i)
+        std::fprintf(stderr, " 0x%08X %.0f%%", top[i].first, 100.0 * top[i].second / std::max<u64>(samples, 1));
+      std::fprintf(stderr, "\n");
+      m_window_pc_samples.clear();
+    }
     p = Profile{};
     p.on = true;
     p.start = p.last_field = now;
@@ -690,8 +831,11 @@ int Core::Run(const RunOptions &options) {
       }
     }
     const u32 pc = m_cpu.pc;
-    if ((m_dispatches & 255) == 0)
+    if ((m_dispatches & 255) == 0) {
       ++m_pc_samples[pc];
+      if (m_profile.on)
+        ++m_window_pc_samples[pc];
+    }
     if (!Dispatch(pc)) {
       // main() puts this line in Logs/native-miss-<time>.txt (HostLog::WriteMissReport).
       const int chunk = pc >= 0x80000000u ? ChunkIndex(pc) : -1;
@@ -724,7 +868,8 @@ int Core::Run(const RunOptions &options) {
         const auto t0 = std::chrono::steady_clock::now();
         m_idle_hook(m_idle_hook_context);
         if (m_profile.on)
-          m_profile.idle_wait += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+          AddProfileTime(&Profile::idle_wait, &FieldProfile::idle_wait,
+                         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
       }
       // The GPU thread may have posted an interrupt event (PE finish/token, CP) while
       // flushing; if so, deliver it at the current cycle instead of skipping ahead.
