@@ -71,7 +71,7 @@ public:
     const float gain = Config::Get(Config::MAIN_AUDIO_MUTED) ?
                            0.0f :
                            static_cast<float>(Config::Get(Config::MAIN_AUDIO_VOLUME)) / 100.0f;
-    return MakeSdlSink(rate, gain);
+    return MakeCubebSink(rate, gain);
   }
 
 private:

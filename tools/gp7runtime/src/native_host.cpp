@@ -4,7 +4,10 @@
 #include "native_host.hpp"
 
 #include <cstdio>
+#include <cstdlib>
+#include <thread>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <sstream>
 
@@ -100,6 +103,13 @@ bool NativeHost::LoadScript(const std::filesystem::path &script, std::string *er
   return true;
 }
 
+void NativeHost::SetNetplay(Netplay *netplay) {
+  m_netplay = netplay;
+  if (const char *poke = std::getenv("GP7_NETPLAY_TEST_POKE"))
+    m_poke_field = std::strtoull(poke, nullptr, 10);
+  m_core.SetFieldHook(OnField, this);
+}
+
 void NativeHost::SetWindow(Window *window) {
   m_window = window;
   m_core.SetFieldHook(OnField, this);
@@ -136,6 +146,19 @@ void NativeHost::Automate(u64 field) {
         target = line.substr(5);
     }
     file.close();
+    // A file another program (a virus scanner) still holds reads as empty: leave it
+    // for the next check instead of losing the command, and keep the later ones
+    // behind it in order. Senders never write an empty command.
+    // After 10 checks (300 fields) an empty file is treated as broken and set aside.
+    if (command.empty() && ++m_empty_command_checks[path.filename().string()] < 10)
+      break;
+    m_empty_command_checks.erase(path.filename().string());
+    if (command.empty()) {
+      std::fprintf(stderr, "[native] automation: %s has no command; skipped\n",
+                   path.filename().string().c_str());
+      fs::rename(path, m_automation / "processed" / path.filename(), ec);
+      continue;
+    }
     std::fprintf(stderr, "[native] automation: %s %s\n", command.c_str(), target.c_str());
     if (command == "stop")
       m_core.RequestStop();
@@ -148,6 +171,53 @@ void NativeHost::Automate(u64 field) {
 void NativeHost::StartAt(const std::string &target, int humans) {
   m_start_at = std::make_unique<mp7::StartAtCore>(target, humans);
   m_core.SetFieldHook(OnField, this);
+}
+
+// F12 screenshot, resize notice and the field rate in the title (once a second).
+void NativeHost::WindowExtras(u64 field) {
+  if (m_window->TakeResized() && m_resized)
+    m_resized();
+  if (m_window->TakeOverlayToggle() && m_toggle_overlay)
+    m_toggle_overlay();
+  if (m_window->TakeScreenshotRequest() && m_shot && !m_screenshot_folder.empty()) {
+    std::error_code ec;
+    std::filesystem::create_directories(m_screenshot_folder, ec);
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    char name[48];
+    std::strftime(name, sizeof(name), "%Y-%m-%d_%H-%M-%S", &local);
+    // A PNG is written a frame later, so the file can't show yet that a second F12 in the
+    // same second took the name: count them here as well.
+    std::string stem = name;
+    m_shot_serial = stem == m_last_shot_stem ? m_shot_serial + 1 : 1;
+    m_last_shot_stem = stem;
+    if (m_shot_serial > 1)
+      stem += "-" + std::to_string(m_shot_serial);
+    std::filesystem::path path = m_screenshot_folder / (stem + ".png");
+    for (int n = 2; std::filesystem::exists(path, ec); ++n)
+      path = m_screenshot_folder / (stem + "-" + std::to_string(n) + ".png");
+    std::printf("[native] screenshot: %s\n", path.string().c_str());
+    m_shot(path.string());
+  }
+  if (m_show_fps) {
+    const auto now = std::chrono::steady_clock::now();
+    if (m_fps_start.time_since_epoch().count() == 0) {
+      m_fps_start = now;
+      m_fps_field = field;
+    } else if (now - m_fps_start >= std::chrono::seconds(1)) {
+      const double seconds = std::chrono::duration<double>(now - m_fps_start).count();
+      char title[64];
+      std::snprintf(title, sizeof(title), "Mario Party 7 - %.1f FPS", static_cast<double>(field - m_fps_field) / seconds);
+      m_window->SetTitle(title);
+      m_fps_start = now;
+      m_fps_field = field;
+    }
+  }
 }
 
 void NativeHost::OnField(void *context, u64 field) {
@@ -167,6 +237,8 @@ void NativeHost::OnField(void *context, u64 field) {
     std::fprintf(stderr, "[native] the window was closed\n");
     self->m_core.RequestStop();
   }
+  if (self->m_window)
+    self->WindowExtras(field);
   if (!self->m_automation.empty() && field % 30 == 0)
     self->Automate(field);
   if (self->m_shot)
@@ -177,24 +249,56 @@ void NativeHost::OnField(void *context, u64 field) {
     std::fprintf(stderr, "replay: finished at field %llu\n", static_cast<unsigned long long>(field));
     self->m_core.RequestStop();
   }
+  if (self->m_netplay) {
+    if (self->m_poke_field && field == self->m_poke_field) {
+      self->m_core.Ram()[0x01700000] ^= 0xFF;  // test only: makes this side's RAM differ
+      std::fprintf(stderr, "netplay: test poke of RAM 0x81700000 at field %llu\n",
+                   static_cast<unsigned long long>(field));
+    }
+    std::array<GCPadStatus, 4> local;
+    for (u32 port = 0; port < 4; ++port)
+      local[port] = self->LocalPad(port, field);
+    if (!self->m_netplay->OnField(field, local, self->m_core))
+      self->m_core.RequestStop();
+    // Deterministic mode doesn't pace; in a window, netplay paces itself to 59.94 fields/s.
+    if (self->m_window) {
+      const auto now = std::chrono::steady_clock::now();
+      if (!self->m_pace_started) {
+        self->m_pace_started = true;
+        self->m_pace_start = now;
+      }
+      const auto due = self->m_pace_start + std::chrono::nanoseconds(field * 1'001'000'000ull / 60);
+      if (now > due + std::chrono::milliseconds(100))
+        self->m_pace_start = now - std::chrono::nanoseconds(field * 1'001'000'000ull / 60);
+      else
+        std::this_thread::sleep_until(due);
+    }
+  }
 }
 
 GCPadStatus NativeHost::PadStatus(u32 port, bool) {
-  GCPadStatus status{};  // neutral
-  status.isConnected = port == 0;
-  if (m_window)
-    status = m_window->Pad(static_cast<int>(port));
   const u64 field = m_core.Fields();
-  // A stick value from -1 to 1, as the runner's input override takes it.
-  const auto axis = [](double value) {
-    const double scaled = 128.0 + value * 127.0;
-    return static_cast<u8>(scaled < 0 ? 0 : scaled > 255 ? 255 : scaled);
-  };
+  GCPadStatus status = m_netplay ? m_netplay->Pad(port, field) : LocalPad(port, field);
+  // --start-at presses on both netplay sides alike (it reads guest RAM), so it
+  // isn't part of the exchanged input.
   if (port == 0 && m_start_buttons) {
     status.button |= m_start_buttons;
     if (m_start_buttons & PAD_BUTTON_A)
       status.analogA = 0xFF;
   }
+  return status;
+}
+
+GCPadStatus NativeHost::LocalPad(u32 port, u64 field) {
+  GCPadStatus status{};  // neutral
+  status.isConnected = port == 0;
+  if (m_window)
+    status = m_window->Pad(static_cast<int>(port));
+  // A stick value from -1 to 1, as the runner's input override takes it.
+  const auto axis = [](double value) {
+    const double scaled = 128.0 + value * 127.0;
+    return static_cast<u8>(scaled < 0 ? 0 : scaled > 255 ? 255 : scaled);
+  };
   for (const Press &press : m_presses) {
     if (press.port != port || field < press.begin || field >= press.end)
       continue;

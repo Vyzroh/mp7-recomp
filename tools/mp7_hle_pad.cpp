@@ -2,8 +2,9 @@
 //
 // This replaces the part of the PAD library that talks to the serial interface.
 // PADInit, PADSetSpec and PADClampCircle only work in memory and stay recompiled
-// code. A netplay session keeps the serial interface, because its input delay is
-// counted in polls of it.
+// code. The emulator's netplay session keeps the serial interface, because its
+// input delay is counted in polls of it (Host::PadsThroughSerialInterface; the
+// native host's netplay feeds the pads here instead).
 #include "mp7_hle.hpp"
 
 #include <algorithm>
@@ -45,7 +46,7 @@ std::array<Controller, kPorts> s_controllers;
 
 u32 PortBit(u32 port) { return 0x80000000u >> port; }
 
-bool UseSerialInterface() { return host::Current().NetplayActive(); }
+bool UseSerialInterface() { return host::Current().PadsThroughSerialInterface(); }
 
 // Waits until it's really time for this moment of the game, so that the input
 // is as new as possible.

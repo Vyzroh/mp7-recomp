@@ -5,6 +5,10 @@
 #include "gp7video/video_core.hpp"
 
 #include <cstdio>
+#include <vector>
+#include <cmath>
+#include <chrono>
+#include <algorithm>
 #include <cstdlib>
 
 #include <future>
@@ -16,6 +20,9 @@
 #include "Common/Logging/LogManager.h"
 #include "Common/Thread.h"
 #include "Common/WindowSystemInfo.h"
+#include "Common/Config/Config.h"
+#include "Common/Config/Layer.h"
+#include "Core/Config/GraphicsSettings.h"
 
 #include "Core/HW/GPFifo.h"
 #include "VideoCommon/Statistics.h"
@@ -29,7 +36,9 @@
 #include "VideoCommon/Fifo.h"
 #include "VideoCommon/FrameDumper.h"
 #include "VideoCommon/OnScreenDisplay.h"
+#include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/PixelEngine.h"
+#include "VideoCommon/Present.h"
 #include "VideoCommon/VideoBackendBase.h"
 #include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/VideoEvents.h"
@@ -50,6 +59,61 @@ struct State
   std::thread gpu_thread;
   bool dual_core = false;
   bool initialized = false;
+  Common::EventHook present_hook;  // feeds the FPS and frame-time stats
+};
+
+// GP7VIDEO_PACING=1: at shutdown, how evenly frames were presented (intervals between
+// presents of new frames, and how late each was against its intended time).
+class PacingStats
+{
+public:
+  static PacingStats& Get()
+  {
+    static PacingStats stats;
+    return stats;
+  }
+  void Add(const PresentInfo& info)
+  {
+    if (!m_on)
+      return;
+    if (m_have_last)
+      m_intervals.push_back(std::chrono::duration<double, std::milli>(info.actual_present_time -
+                                                                      m_last).count());
+    m_late.push_back(std::chrono::duration<double, std::milli>(info.actual_present_time -
+                                                               info.intended_present_time).count());
+    m_last = info.actual_present_time;
+    m_have_last = true;
+  }
+  void Print()
+  {
+    if (!m_on || m_intervals.size() < 10)
+      return;
+    auto summary = [](std::vector<double> v, const char* what) {
+      std::sort(v.begin(), v.end());
+      double sum = 0, sq = 0;
+      for (double x : v)
+        sum += x, sq += x * x;
+      const double mean = sum / v.size();
+      const auto at = [&v](double q) { return v[static_cast<size_t>(q * (v.size() - 1))]; };
+      std::fprintf(stderr,
+                   "[video] pacing %s: n=%zu mean %.2f ms, sd %.2f, p1 %.2f p50 %.2f p99 %.2f max %.2f\n",
+                   what, v.size(), mean, std::sqrt(std::max(0.0, sq / v.size() - mean * mean)),
+                   at(0.01), at(0.5), at(0.99), v.back());
+    };
+    summary(m_intervals, "interval");
+    summary(m_late, "late");
+    int buckets[6] = {};  // <12, 12-15, 15-18, 18-25, 25-40, >40 ms
+    for (double x : m_intervals)
+      ++buckets[x < 12 ? 0 : x < 15 ? 1 : x < 18 ? 2 : x < 25 ? 3 : x < 40 ? 4 : 5];
+    std::fprintf(stderr, "[video] pacing intervals: <12 %d, 12-15 %d, 15-18 %d, 18-25 %d, 25-40 %d, >40 %d\n",
+                 buckets[0], buckets[1], buckets[2], buckets[3], buckets[4], buckets[5]);
+  }
+
+private:
+  bool m_on = std::getenv("GP7VIDEO_PACING") != nullptr;
+  bool m_have_last = false;
+  decltype(PresentInfo::actual_present_time) m_last{};
+  std::vector<double> m_intervals, m_late;
 };
 
 State& GetState()
@@ -107,10 +171,55 @@ bool Init(VideoHost& host, const InitOptions& options)
                        options.render_window, options.render_surface);
   wsi.render_surface_scale = options.render_surface_scale;
 
+  {
+    // Nothing loads Dolphin's ini files here, so there is no base layer to set values in yet.
+    class EmptyBaseLayer final : public Config::ConfigLayerLoader
+    {
+    public:
+      EmptyBaseLayer() : ConfigLayerLoader(Config::LayerType::Base) {}
+      void Load(Config::Layer*) override {}
+      void Save(Config::Layer*) override {}
+    };
+    if (!Config::GetLayer(Config::LayerType::Base))
+      Config::AddLayer(std::make_unique<EmptyBaseLayer>());
+    AspectMode aspect = AspectMode::Auto;
+    if (options.aspect == "4:3")
+      aspect = AspectMode::ForceStandard;
+    else if (options.aspect == "16:9")
+      aspect = AspectMode::ForceWide;
+    else if (options.aspect == "stretch")
+      aspect = AspectMode::Stretch;
+    Config::SetBase(Config::GFX_ASPECT_RATIO, aspect);
+    Config::SetBase(Config::GFX_WIDESCREEN_HACK, false);  // real 16:9 comes from the patch set
+    SetPerformanceOverlay(options.performance_overlay);
+    // As the runner (dolphin_runtime.cpp): Dolphin's default compiles each new shader
+    // while the frame waits, which stalls every scene change. Ubershaders draw until the
+    // specialised shader is ready; with a window the cache is built before the game
+    // starts (the progress screen needs a window).
+    Config::SetBase(Config::GFX_SHADER_CACHE, true);
+    Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE,
+                    ShaderCompilationMode::AsynchronousUberShaders);
+    Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING,
+                    options.window != WindowKind::Headless);
+    Config::SetBase(Config::GFX_SHADER_COMPILER_THREADS, -1);
+    Config::SetBase(Config::GFX_SHADER_PRECOMPILER_THREADS, -1);
+  }
+  // Dolphin's core counts presented frames for the stats; there is no core here.
+  system.GetPerfMetrics().Reset();
+  GetState().present_hook = system.GetVideoEvents().after_present_event.Register(
+      [](const PresentInfo& info) {
+        auto& metrics = Core::System::GetInstance().GetPerfMetrics();
+        metrics.CountFrame();
+        PacingStats::Get().Add(info);
+        metrics.SetLatestFramePresentationOffset(info.actual_present_time -
+                                                 info.intended_present_time);
+      });
+
   SelectBackend(options.backend, wsi);
   if (g_video_backend == nullptr)
     return false;
 
+  detail::SetStopping(false);
   detail::SetHost(&host);
   detail::DeclareCpuThread();
   system.SetDualCoreMode(options.dual_core);
@@ -140,6 +249,7 @@ bool Init(VideoHost& host, const InitOptions& options)
       if (!is_init)
         return;
       system.GetFifo().RunGpuLoop();
+      std::fprintf(stderr, "[video] shutdown: GPU loop left, closing the renderer\n");
       OSD::ClearMessages();
       g_video_backend->Shutdown();
     });
@@ -174,12 +284,17 @@ void Shutdown()
     return;
   auto& system = Core::System::GetInstance();
 
+  // Each step is printed, so a run that hangs on the way out shows where.
+  std::fprintf(stderr, "[video] shutdown: stopping\n");
+  detail::SetStopping(true);
   system.GetFifo().EmulatorState(false);
   if (state.dual_core)
   {
     system.GetFifo().ExitGpuLoop();
+    std::fprintf(stderr, "[video] shutdown: GPU loop told to exit\n");
     if (state.gpu_thread.joinable())
       state.gpu_thread.join();
+    std::fprintf(stderr, "[video] shutdown: GPU thread joined\n");
   }
   else
   {
@@ -188,8 +303,11 @@ void Shutdown()
   }
 
   state.mmio.reset();
+  state.present_hook.reset();
+  PacingStats::Get().Print();
   state.initialized = false;
   detail::SetHost(nullptr);
+  detail::SetStopping(false);
 }
 
 bool IsInitialized()
@@ -292,11 +410,21 @@ void OutputXfb(std::uint32_t xfb_address, std::uint32_t width, std::uint32_t str
                  g_stats.this_frame.num_draw_calls, g_stats.this_frame.num_bp_loads,
                  g_stats.this_frame.num_triangles_drawn);
   if (g_video_backend != nullptr && xfb_address != 0)
+  {
+    if (GetState().dual_core)
+    {
+      // Keep at most one VI field in AsyncRequests so an unthrottled CPU can't flood
+      // PullEvents() faster than the GPU drains it (which starves PE_DONE and stalls shutdown).
+      Core::System::GetInstance().GetFifo().RunGpu();
+      AsyncRequests::GetInstance()->WaitForEmptyQueue();
+    }
     g_video_backend->Video_OutputXFB(xfb_address, width, stride, height, ticks);
+  }
 }
 
 void EndOfField()
 {
+  Core::System::GetInstance().GetPerfMetrics().CountVBlank();
   Core::System::GetInstance().GetVideoEvents().vi_end_field_event.Trigger();
 }
 
@@ -313,6 +441,26 @@ void FlushGpu()
 void GpuMaySleep()
 {
   Core::System::GetInstance().GetFifo().GpuMaySleep();
+}
+
+void SurfaceResized()
+{
+  if (g_presenter)
+    g_presenter->ResizeSurface();
+}
+
+void SetPerformanceOverlay(bool on)
+{
+  Config::SetBase(Config::GFX_SHOW_FPS, on);
+  Config::SetBase(Config::GFX_SHOW_FTIMES, on);
+  Config::SetBase(Config::GFX_SHOW_VPS, on);
+  Config::SetBase(Config::GFX_SHOW_GRAPHS, on);
+  Config::SetBase(Config::GFX_SHOW_SPEED, on);
+}
+
+bool PerformanceOverlay()
+{
+  return Config::Get(Config::GFX_SHOW_FPS);
 }
 
 void SaveScreenshot(const std::string& path)

@@ -29,6 +29,11 @@ add_executable(gp7-native
   src/video_null.cpp
   src/boot.cpp
   src/native_host.cpp
+  src/netplay.cpp
+  src/host_log.cpp
+  src/sampler.cpp
+  # config.ini reader shared with the runner (uses only the standard library).
+  ${GP7RUNTIME_ROOT}/lib/ModernGekko/tools/frontend_config.cpp
   src/audio_gp7.cpp
   # The audio part's library-level handlers and output (tools/gp7audio).
   ${GP7RUNTIME_ROOT}/tools/gp7audio/audio_hle.cpp
@@ -60,6 +65,7 @@ set_target_properties(gp7-native PROPERTIES
 target_include_directories(gp7-native PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${GP7RUNTIME_ROOT}/tools"
+  "${GP7RUNTIME_ROOT}/lib/ModernGekko/tools"
   "${GP7RUNTIME_DOLPHIN}/Source/Core"
   "${GP7RUNTIME_DOLPHIN}/GXRuntime/include")
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -70,13 +76,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|amd64|AMD64")
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
   target_compile_definitions(gp7-native PRIVATE _M_ARM_64=1)
 endif()
+target_compile_definitions(gp7-native PRIVATE MODERNGEKKO_GAMECUBE_CONTROLLERS=1)
 if(WIN32)
   target_compile_definitions(gp7-native PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
   if(MSVC)
     target_compile_options(gp7-native PRIVATE /Zc:preprocessor)
+    # Symbols for profilers (GP7_SAMPLE, src/sampler.cpp); the code is the same.
+    target_compile_options(gp7-native PRIVATE /Z7)
+    target_link_options(gp7-native PRIVATE /DEBUG /OPT:REF /OPT:ICF)
   endif()
 endif()
-target_link_libraries(gp7-native PRIVATE common gp7audio_core)
+target_link_libraries(gp7-native PRIVATE common gp7audio_core cubeb::cubeb)  # cubeb: sound output
+if(WIN32)
+  target_link_libraries(gp7-native PRIVATE ws2_32)  # netplay.cpp
+endif()
 target_include_directories(gp7-native PRIVATE "${GP7RUNTIME_ROOT}/tools/gp7audio")
 if(TARGET SDL3::SDL3)
   target_link_libraries(gp7-native PRIVATE SDL3::SDL3)

@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 namespace gp7 {
@@ -28,12 +29,13 @@ public:
     SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
   }
 
-  bool Start(const std::string &title, int width, int height) {
+  bool Start(const std::string &title, int width, int height, bool fullscreen) {
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
       std::fprintf(stderr, "[window] SDL: %s\n", SDL_GetError());
       return false;
     }
-    m_window = SDL_CreateWindow(title.c_str(), width, height, SDL_WINDOW_RESIZABLE);
+    m_window = SDL_CreateWindow(title.c_str(), width, height,
+                              SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
     if (!m_window) {
       std::fprintf(stderr, "[window] %s\n", SDL_GetError());
       return false;
@@ -76,6 +78,22 @@ public:
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         m_open = false;
         break;
+      case SDL_EVENT_KEY_DOWN:
+        if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F11) {
+          SDL_SetWindowFullscreen(m_window, !(SDL_GetWindowFlags(m_window) & SDL_WINDOW_FULLSCREEN));
+          m_resized = true;
+        } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F12) {
+          m_screenshot = true;
+        } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F10) {
+          m_overlay_toggle = true;
+        }
+        break;
+      case SDL_EVENT_WINDOW_RESIZED:
+      case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+      case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+      case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+        m_resized = true;
+        break;
       case SDL_EVENT_GAMEPAD_ADDED:
         if (m_pads.size() < 4)
           if (SDL_Gamepad *pad = SDL_OpenGamepad(event.gdevice.which))
@@ -97,6 +115,11 @@ public:
     }
     return m_open;
   }
+
+  void SetTitle(const std::string &title) override { SDL_SetWindowTitle(m_window, title.c_str()); }
+  bool TakeScreenshotRequest() override { return std::exchange(m_screenshot, false); }
+  bool TakeOverlayToggle() override { return std::exchange(m_overlay_toggle, false); }
+  bool TakeResized() override { return std::exchange(m_resized, false); }
 
   GCPadStatus Pad(int port) override {
     GCPadStatus status{};
@@ -171,14 +194,18 @@ private:
   void *m_display = nullptr;
   std::string m_kind;
   bool m_open = true;
+  bool m_screenshot = false;
+  bool m_overlay_toggle = false;
+  bool m_resized = false;
   std::vector<SDL_Gamepad *> m_pads;
 };
 
 } // namespace
 
-std::unique_ptr<Window> Window::Open(const std::string &title, int width, int height) {
+std::unique_ptr<Window> Window::Open(const std::string &title, int width, int height,
+                                       bool fullscreen) {
   auto window = std::make_unique<SdlWindow>();
-  if (!window->Start(title, width, height))
+  if (!window->Start(title, width, height, fullscreen))
     return nullptr;
   return window;
 }

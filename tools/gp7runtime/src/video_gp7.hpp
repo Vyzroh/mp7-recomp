@@ -12,8 +12,11 @@ namespace gp7 {
 // `window` (may be null: headless) is the surface to draw into.
 class Window;
 // `gpu_thread`: the GPU runs on its own thread, as the runner's dual-core mode
-// (faster, not deterministic); otherwise on the guest thread.
+// (faster, not deterministic); otherwise on the guest thread. `user_dir`, when
+// set, holds the renderer's shader caches (one per run instead of the working folder).
 std::unique_ptr<VideoPort> MakeGp7Video(Core &core, const std::string &backend, Window *window,
-                                        bool gpu_thread);
+                                        bool gpu_thread, const std::string &user_dir = {},
+                                        const std::string &aspect = "auto",
+                                        bool fps_overlay = false);
 
 } // namespace gp7

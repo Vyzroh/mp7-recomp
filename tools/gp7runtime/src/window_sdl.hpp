@@ -13,7 +13,8 @@ namespace gp7 {
 class Window {
 public:
   // Nullptr, with a line on stderr, if SDL or the window can't start.
-  static std::unique_ptr<Window> Open(const std::string &title, int width, int height);
+  static std::unique_ptr<Window> Open(const std::string &title, int width, int height,
+                                      bool fullscreen = false);
   virtual ~Window() = default;
 
   // The native handle for the renderer (an HWND on Windows), and its kind:
@@ -27,6 +28,12 @@ public:
   virtual bool Pump() = 0;
   // The state of a GameCube controller on `port` (0-3), from the last Pump.
   virtual GCPadStatus Pad(int port) = 0;
+  // F11 (handled inside Pump) toggles fullscreen; F12 asks for a screenshot; F10
+  // toggles the FPS and frame-pacing overlay.
+  virtual void SetTitle(const std::string &title) = 0;
+  virtual bool TakeScreenshotRequest() = 0;  // true once per F12 press
+  virtual bool TakeOverlayToggle() = 0;      // true once per F10 press
+  virtual bool TakeResized() = 0;            // true once after a size or fullscreen change
 };
 
 } // namespace gp7

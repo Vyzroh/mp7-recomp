@@ -21,6 +21,8 @@ class AudioSink {
 public:
   virtual ~AudioSink() = default;
   virtual void Push(const s16 *left_right, u32 frames) = 0;
+  // At shutdown, with GP7AUDIO_LOG: print what the device did.
+  virtual void Report() {}
 };
 
 class AudioHost {
@@ -43,6 +45,25 @@ public:
   virtual std::vector<std::string> CoefficientPaths() = 0;
   // The output for the native mode; nullptr for none.
   virtual std::unique_ptr<AudioSink> MakeSink(u32 rate) = 0;
+
+  // True if the library's init and stop functions (__OSInitAudioSystem,
+  // __OSStopAudioSystem, AIInit, ARInit, DSPInit) are host code as well. The host
+  // then keeps the register state they leave behind through the calls below.
+  // False (the runner): they stay guest code and the emulator's devices see
+  // their register accesses.
+  virtual bool NativeInit() { return false; }
+  // DSP control (0xCC00500A) = (value & ~clear) | set, as stored bits: clearing a
+  // status bit here is an acknowledgement, and nothing is started or reset.
+  virtual void SetDspControl(u16 clear, u16 set) { (void)clear, (void)set; }
+  // The ARAM size setting (0xCC005012).
+  virtual void SetAramConfig(u16 value) { (void)value; }
+  // The AI as AIInit leaves it: control word `control`, sample counter, volume
+  // and interrupt timing 0.
+  virtual void ResetAi(u32 control) { (void)control; }
+  // The AI interface's own interrupt mask bit (AI control 0x04).
+  virtual void SetAiInterruptMask(bool enabled) { (void)enabled; }
+  // Takes back every Raise with a delay that hasn't happened yet.
+  virtual void CancelRaises() {}
 };
 
 // The handlers' entry for the host's events.

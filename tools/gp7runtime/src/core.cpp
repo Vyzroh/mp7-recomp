@@ -1,5 +1,6 @@
 #include "core.hpp"
 #include "devices.hpp"
+#include "sampler.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -82,7 +83,8 @@ Core::Core() : m_ram(kRamSize) {
 
 Core::~Core() = default;
 
-bool Core::LoadModule(const std::string &path, const std::string &overlays) {
+bool Core::LoadModule(const std::string &path, const std::string &overlays,
+                      const std::string &patch_set) {
   if (!m_library.Open(path.c_str())) {
     std::fprintf(stderr, "[native] can't open the module %s\n", path.c_str());
     return false;
@@ -106,14 +108,31 @@ bool Core::LoadModule(const std::string &path, const std::string &overlays) {
     std::fprintf(stderr, "[native] can't use the module %s: %s\n", path.c_str(), why);
     return false;
   }
+  if (!patch_set.empty() && overlays.empty()) {
+    std::fprintf(stderr, "[native] patch set \"%s\" needs --native-overlays\n", patch_set.c_str());
+    return false;
+  }
   m_module = desc;
   m_chunk_state.assign(desc->num_chunk_ranges, kUnverified);
   m_chunk_hashes.assign(desc->chunk_hashes, desc->chunk_hashes + desc->num_chunk_ranges);
+  BuildChunkGranules();
   std::fprintf(stderr, "[native] module loaded: %s entry=0x%08X\n", path.c_str(),
                desc->entry_point);
   if (!overlays.empty()) {
     StaticRecompOverlays::Configure(overlays);
-    m_overlays.Load(desc->game_id);
+    if (!patch_set.empty()) {
+      if (!StaticRecompOverlays::EnablePatchSet(patch_set)) {
+        std::fprintf(stderr, "[native] the overlay library %s has no patch set \"%s\"\n",
+                     overlays.c_str(), patch_set.c_str());
+        return false;
+      }
+      std::fprintf(stderr, "[native] patch set on: %s\n", patch_set.c_str());
+    }
+    if (!m_overlays.Load(desc->game_id) && !patch_set.empty()) {
+      std::fprintf(stderr, "[native] patch set \"%s\" needs the overlay library, which didn't load\n",
+                   patch_set.c_str());
+      return false;
+    }
     m_overlays.SetWriteCallback([this](u32 address, u32 length) {
       InvalidateCode(address, length);
     });
@@ -189,6 +208,7 @@ void Core::Schedule(s64 cycles, Callback callback, void *context, u64 userdata) 
 void Core::Post(s64 cycles, Callback callback, void *context, u64 userdata) {
   const std::lock_guard lock(m_posted_mutex);
   m_posted.push_back({static_cast<u64>(std::max<s64>(cycles, 0)), 0, callback, context, userdata});
+  m_has_posted.store(true, std::memory_order_release);
 }
 
 void Core::Cancel(Callback callback, void *context) {
@@ -201,11 +221,12 @@ void Core::Cancel(Callback callback, void *context) {
 }
 
 void Core::RunDueEvents() {
-  if (!m_posted.empty()) {
+  if (m_has_posted.load(std::memory_order_acquire)) {
     std::vector<Event> posted;
     {
       const std::lock_guard lock(m_posted_mutex);
       posted.swap(m_posted);
+      m_has_posted.store(false, std::memory_order_relaxed);
     }
     for (const Event &e : posted)
       Schedule(static_cast<s64>(e.when), e.callback, e.context, e.userdata);
@@ -449,7 +470,53 @@ void Core::HookFallback(CPUState *cpu, u32 raw, u32 cia) {
 
 // ---- dispatcher -------------------------------------------------------------
 
+void Core::BuildChunkGranules() {
+  m_chunk_granules.clear();
+  const u32 count = m_module->num_chunk_ranges;
+  if (count == 0 || count > 0x7FFF)
+    return;
+  const StaticRecompRange *chunks = m_module->chunk_ranges;
+  u32 low = ~0u, high = 0;
+  for (u32 i = 0; i < count; ++i) {
+    low = std::min(low, chunks[i].start);
+    high = std::max(high, chunks[i].end);
+  }
+  if (high <= low || high - low > 64u << 20)
+    return;  // not the layout this expects; ChunkIndex searches
+  m_granule_base = low & ~((1u << kGranuleShift) - 1);
+  const u32 granules = ((high - m_granule_base) >> kGranuleShift) + 1;
+  m_chunk_granules.assign(granules, kNoChunk);
+  // Every granule takes the chunk of its first and last byte; when those differ
+  // (or only part of it is code) it is searched.
+  for (u32 g = 0; g < granules; ++g) {
+    const u32 first = m_granule_base + (g << kGranuleShift);
+    const u32 last = first + (1u << kGranuleShift) - 4;
+    const int a = SearchChunk(first), b = SearchChunk(last);
+    m_chunk_granules[g] = a == b ? static_cast<s16>(a) : kMixedGranule;
+  }
+  // A chunk edge in the middle of a granule (also a chunk smaller than one).
+  constexpr u32 mask = (1u << kGranuleShift) - 1;
+  for (u32 i = 0; i < count; ++i) {
+    if (chunks[i].start & mask)
+      m_chunk_granules[(chunks[i].start - m_granule_base) >> kGranuleShift] = kMixedGranule;
+    if (chunks[i].end & mask)
+      m_chunk_granules[(chunks[i].end - m_granule_base) >> kGranuleShift] = kMixedGranule;
+  }
+}
+
 int Core::ChunkIndex(u32 address) const {
+  const u32 granule = (address - m_granule_base) >> kGranuleShift;
+  if (granule < m_chunk_granules.size()) {
+    const s16 index = m_chunk_granules[granule];
+    if (index != kMixedGranule)
+      return index;
+  } else if (!m_chunk_granules.empty()) {
+    return -1;  // outside every chunk
+  }
+  return SearchChunk(address);
+}
+
+int Core::SearchChunk(u32 address) const {
   const StaticRecompRange *chunks = m_module->chunk_ranges;
   const StaticRecompRange *end = chunks + m_module->num_chunk_ranges;
   const StaticRecompRange *chunk = std::upper_bound(
@@ -504,12 +571,14 @@ void Core::OnField() {
   }
   m_pc_samples.clear();
   m_note = nullptr;
+  ProfileField();
   if (m_options.pace && !m_options.deterministic) {
     // Guest time against the host clock from a base point. After a stall of the
     // host (more than 100 ms behind), the base moves to now instead of running
     // fast to catch up.
     const auto now = std::chrono::steady_clock::now();
     if (!m_pace_started) {
+      std::lock_guard lock(m_pace_mutex);
       m_pace_started = true;
       m_pace_time = now;
       m_pace_cycles = m_cycles;
@@ -517,11 +586,60 @@ void Core::OnField() {
     const auto due = m_pace_time + std::chrono::nanoseconds(
                                        (m_cycles - m_pace_cycles) * 1000 / (kCyclesPerSecond / 1'000'000));
     if (now > due + std::chrono::milliseconds(100)) {
+      std::lock_guard lock(m_pace_mutex);
       m_pace_time = now;
       m_pace_cycles = m_cycles;
     } else {
+      if (m_profile.on && due > now)
+        m_profile.pace_sleep += std::chrono::duration<double>(due - now).count();
       std::this_thread::sleep_until(due);
     }
+  }
+}
+
+std::chrono::steady_clock::time_point Core::HostTimeForCycles(u64 cycles) const {
+  std::lock_guard lock(m_pace_mutex);
+  if (!m_pace_started)
+    return std::chrono::steady_clock::now();
+  const s64 delta = static_cast<s64>(cycles - m_pace_cycles);
+  return m_pace_time + std::chrono::nanoseconds(delta * 1000 / (kCyclesPerSecond / 1'000'000));
+}
+
+void Core::ProfileField() {
+  static const bool on = std::getenv("GP7_PROFILE") != nullptr;
+  Profile &p = m_profile;
+  p.on = on;
+  if (!on)
+    return;
+  const auto now = std::chrono::steady_clock::now();
+  if (p.fields == 0) {
+    p.start = p.last_field = now;
+    p.fields = 1;
+    return;
+  }
+  const double field = std::chrono::duration<double>(now - p.last_field).count();
+  p.last_field = now;
+  ++p.fields;
+  // Pacing sleeps after this point, so a field's time here is its work plus the
+  // previous field's sleep; count work only.
+  if (field > 0.020)
+    ++p.slow_fields;
+  p.worst_field = std::max(p.worst_field, field);
+  const double total = std::chrono::duration<double>(now - p.start).count();
+  if (total >= 5.0) {
+    const double run = total - p.idle_wait - p.xfb_wait - p.pace_sleep;
+    std::fprintf(stderr,
+                 "[profile] %.1f s at %.2f guest s: %.1f fields/s; guest code %.0f%%, wait GPU at idle "
+                 "%.0f%%, wait GPU at frame %.0f%%, pacing sleep %.0f%%; fields over 20 ms %llu, "
+                 "worst %.1f ms\n",
+                 total, static_cast<double>(m_cycles) / kCyclesPerSecond, (p.fields - 1) / total,
+                 100 * run / total, 100 * p.idle_wait / total, 100 * p.xfb_wait / total,
+                 100 * p.pace_sleep / total, static_cast<unsigned long long>(p.slow_fields),
+                 p.worst_field * 1000);
+    p = Profile{};
+    p.on = true;
+    p.start = p.last_field = now;
+    p.fields = 1;
   }
 }
 
@@ -549,10 +667,14 @@ void Core::Watchdog() {
 
 int Core::Run(const RunOptions &options) {
   m_options = options;
+  m_pacing.store(options.pace && !options.deterministic, std::memory_order_relaxed);
   const u64 limit = options.seconds > 0
                         ? static_cast<u64>(options.seconds * kCyclesPerSecond)
                         : ~u64{0};
   m_overlays.PatchMain(Ram(), RamSize());
+  std::unique_ptr<Sampler> sampler;
+  if (const char *path = std::getenv("GP7_SAMPLE"); path && *path)
+    sampler = Sampler::StartForThisThread(path, &m_cpu.pc);
   if (m_module->on_state_loaded)
     m_module->on_state_loaded(&m_cpu);
   int result = 0;
@@ -579,12 +701,24 @@ int Core::Run(const RunOptions &options) {
     m_cpu.program_exception = 0;
     EndDispatch();
     if (m_cpu.pc == m_options.idle_pc && !m_events.empty() && m_events.front().when > m_cycles &&
-        m_posted.empty()) {
-      m_cycles = std::min(m_events.front().when, limit);
-      m_cpu.timebase = m_tb_start + m_cycles / kTimerRatio;
-      ++m_idle_skips;
+        !m_has_posted.load(std::memory_order_acquire)) {
+      if (m_idle_hook) {
+        const auto t0 = std::chrono::steady_clock::now();
+        m_idle_hook(m_idle_hook_context);
+        if (m_profile.on)
+          m_profile.idle_wait += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      }
+      // The GPU thread may have posted an interrupt event (PE finish/token, CP) while
+      // flushing; if so, deliver it at the current cycle instead of skipping ahead.
+      if (!m_has_posted.load(std::memory_order_acquire)) {
+        m_cycles = std::min(m_events.front().when, limit);
+        m_cpu.timebase = m_tb_start + m_cycles / kTimerRatio;
+        ++m_idle_skips;
+      }
     }
-    RunDueEvents();
+    if ((!m_events.empty() && m_events.front().when <= m_cycles) ||
+        m_has_posted.load(std::memory_order_acquire))
+      RunDueEvents();
     if ((m_dispatches & 0xFFFF) == 0)
       Watchdog();
   }

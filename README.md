@@ -31,10 +31,10 @@ This section walks a Windows 10/11 player from nothing to a working portable ins
 | Folder | What it is | Needed to play? | Safe to delete after setup? |
 | --- | --- | --- | --- |
 | Your disc image (e.g. `E:\Mario Party 7 (USA).iso`) | Your own legally dumped `.iso` / `.rvz`. Setup only **reads** it; it is never modified, moved, or deleted. | Only during setup | Yes, it's your file to keep or not |
-| Install folder (e.g. `D:\Games\Roms\PC\Mario Party 7\`) | The unzipped release, or the copied `dist\MP7Recomp\` build: `MP7Recomp.exe`, `MP7RecompRunner.exe`, `MP7RecompPrepare.exe`, `Sys\`, `recomplauncher.json`. | **Yes** | No |
+| Install folder (e.g. `D:\Games\Roms\PC\Mario Party 7\`) | The unzipped release, or the copied staged `dist\MP7Recomp-native-<date>\` build: `MP7Recomp.exe`, `MP7RecompRunner.exe`, `MP7RecompPrepare.exe`, `Sys\`, `recomplauncher.json`. | **Yes** | No |
 | User data folder (`user\` inside the install folder in the portable setup below) | Settings (`config.ini`, `Config\`), saves (`GC\`), save states, shader cache (`Cache\`), logs (`Logs\`), the extracted game (`Game\`), and the compiled `gGP7E01_recomp.dll` (`StaticRecompModules\`). | **Yes** | No (this is your saves) |
 | Source folder (e.g. `C:\Users\you\mp7-recomp\`) | The cloned Git repository, only used when building from source (Option C). | No | Yes, once your install folder works |
-| Build folders inside the source folder (`build\`, `work\`, `dist\`) | CMake output, your extracted game used by the build, and the staged portable build. | No (after you copy `dist\MP7Recomp\` out) | Yes, together with the source folder |
+| Build folders inside the source folder (`build\`, `work\`, `dist\`) | CMake output, your extracted game used by the build, and the staged portable build. | No (after you copy the staged `dist\MP7Recomp-native-<date>\` out) | Yes, together with the source folder |
 
 > **Where data goes if you just double-click `MP7Recomp.exe`:** the built-in GUI launcher stores settings, saves, and its extracted copy of the game in `%LOCALAPPDATA%\MP7Recomp\` (type that into the Explorer address bar to open it). To keep **everything** inside your install folder, set up and start the game with `MP7RecompPortable.exe` (or the `Play.bat` it writes) as described below, which passes `--user-dir` so all writable data stays in `user\`.
 
@@ -101,13 +101,13 @@ D:\Games\Roms\PC\Mario Party 7\
    cd mp7-recomp
    python setup.py --disc "E:\Mario Party 7 (USA).iso"
    ```
-   **Expected result:** the script ends with `Mario Party 7 Recompiled is ready!`. The playable build is the folder **`dist\MP7Recomp\`** inside the source folder, and nothing else in the source folder is needed to play.
+   **Expected result:** the script ends with `Mario Party 7 Recompiled is ready!`. The playable build is a **new** folder `dist\MP7Recomp-native-<date>\` inside the source folder (a second run the same day makes `…-2`), and nothing else in the source folder is needed to play. Setup never merges into or overwrites an existing folder. `--no-stage` builds without staging. To replace an existing install, run `python setup.py --skip-extract --stage-to dist\MP7Recomp --replace`: it asks `[y/N]` (add `--yes` without a terminal), first copies the old programs, libraries and `Sys\` to `dist\MP7Recomp.bak-<date>\`, and never touches `user\` (saves and settings). Each staged folder has a `staged-by.txt` with the commit and module hash.
 2. Copy the playable build to its final location. This `robocopy` command prints only errors and a short summary instead of every file:
    ```bat
-   robocopy "C:\Users\you\mp7-recomp\dist\MP7Recomp" "D:\Games\Roms\PC\Mario Party 7" /E /NFL /NDL /NP /NJH
+   robocopy "C:\Users\you\mp7-recomp\dist\MP7Recomp-native-<date>" "D:\Games\Roms\PC\Mario Party 7" /E /NFL /NDL /NP /NJH
    ```
    `robocopy` uses unusual exit codes: **0 to 7 mean success** (for example `1` means "files were copied"), and **8 or higher means something failed**. In the summary table, `FAILED` should be `0`. Run `echo %ERRORLEVEL%` right after the copy to check.
-3. Nothing else needs copying: `setup.py` places your extracted game in `dist\MP7Recomp\user\Game\` (hard-linked from `work\game\`, so it takes no extra disk space) and writes the **relative** path `user/Game` into `default-game.txt`, so the copied build keeps working after the source folder is deleted.
+3. Nothing else needs copying: `setup.py` places your extracted game in `<staged folder>\user\Game\` (hard-linked from `work\game\`, so it takes no extra disk space) and writes the **relative** path `user/Game` into `default-game.txt`, so the copied build keeps working after the source folder is deleted.
 4. Double-click `MP7RecompPortable.exe` in the new folder and click **Play**, or create the same `Play.bat` as in Option B and double-click it. The compiled `gGP7E01_recomp.dll` from your build is already in the install folder and is picked up automatically.
 
 ### First Launch and Selecting Your Game
@@ -178,7 +178,7 @@ brew install cmake ninja pkg-config python
    ```bash
    python setup.py --disc "path/to/Mario Party 7 (USA).iso"
    ```
-   This builds the runtime and recompiler, extracts your disc locally into `work/game/`, recompiles `main.dol` into `gGP7E01_recomp.dll` and the overlays into `gGP7E01_overlays.dll`, and stages a self-contained portable folder in `dist/MP7Recomp/`. The overlays take about 20 minutes on a fast PC; `--no-overlays` skips them.
+   This builds the runtime and recompiler, extracts your disc locally into `work/game/`, recompiles `main.dol` into `gGP7E01_recomp.dll` and the overlays into `gGP7E01_overlays.dll`, and stages a self-contained portable folder in a new `dist/MP7Recomp-native-<date>/` (never over an existing one; see Option C for `--no-stage` and `--replace`). The overlays take about 20 minutes on a fast PC; `--no-overlays` skips them.
 
 3. Play:
    ```bash

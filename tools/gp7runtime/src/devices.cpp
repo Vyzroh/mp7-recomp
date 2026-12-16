@@ -296,6 +296,7 @@ public:
   static constexpr u32 kPlay = 0x1, kAis48k = 0x2, kAiInt = 0x8, kReset = 0x20;
   explicit Ai(Core &core) : Plain(0x0C006C00), m_core(core) {}
   u64 Read(u32 physical, u32 size) override {
+    ++m_accesses;
     if ((physical & 0x1F) == 0x08) {
       const u64 streamed = (m_control & kPlay) ? m_core.Cycles() - m_last : m_last;
       Set32(0x08, m_counter + static_cast<u32>(streamed / CyclesPerSample()));
@@ -305,6 +306,7 @@ public:
     return Plain::Read(physical, size);
   }
   void Write(u32 physical, u64 value, u32 size) override {
+    ++m_accesses;
     const u32 at = physical & 0x1F;
     Plain::Write(physical, value, size);
     if (at == 0x00 && size == 4) {
@@ -322,7 +324,24 @@ public:
     }
   }
 
+  // The audio part's AIInit (no guest access).
+  void Reset(u32 control) {
+    m_control = control & ~(kReset | kAiInt);
+    m_counter = 0;
+    m_last = m_core.Cycles();
+    Set32(0x00, m_control);
+    Set32(0x04, 0);  // volume
+    Set32(0x08, 0);
+    Set32(0x0C, 0);  // interrupt timing
+  }
+  void SetInterruptMask(bool enabled) {
+    m_control = enabled ? m_control | kAiIntMask : m_control & ~kAiIntMask;
+    Set32(0x00, m_control);
+  }
+  u64 Accesses() const { return m_accesses; }
+
 private:
+  static constexpr u32 kAiIntMask = 0x4;
   u64 CyclesPerSample() const {
     return Machine::kCyclesPerSecond / (m_control & kAis48k ? 48000 : 32000);
   }
@@ -330,6 +349,7 @@ private:
   u32 m_control = 0;
   u32 m_counter = 0;
   u64 m_last = 0;
+  u64 m_accesses = 0;
 };
 
 // ---- DSP interface: control bits, AI DMA timing, ARAM copies ---------------
@@ -347,6 +367,8 @@ public:
 
   u64 Read(u32 physical, u32 size) override {
     const u32 at = physical & 0x1FF;
+    if (at != 0x0A && at != 0x08)
+      ++m_other_accesses;
     if (at == 0x04 || at == 0x06) {
       if (++m_mail_reads == 100000)
         m_core.Note("the guest waits for DSP mail; there is no DSP mixer without the audio part");
@@ -365,6 +387,8 @@ public:
 
   void Write(u32 physical, u64 value, u32 size) override {
     const u32 at = physical & 0x1FF;
+    if (at != 0x0A && at != 0x08)
+      ++m_other_accesses;
     if (at == 0x0A || (at == 0x08 && size == 4)) {
       if (size == 4)
         Set16(0x08, static_cast<u16>(value >> 16));
@@ -394,6 +418,15 @@ public:
     Set16(0x0A, Get16(0x0A) | bit);
     Update();
   }
+
+  // The audio part's init functions (no guest access, so no start stand-in).
+  void SetControl(u16 clear, u16 set) {
+    Set16(0x0A, static_cast<u16>((Get16(0x0A) & ~clear) | set));
+    Update();
+  }
+  void SetRegister16(u32 at, u16 value) { Set16(at, value); }
+  // Guest accesses to anything but DSP control (mailboxes, ARAM and AI DMA).
+  u64 OtherAccesses() const { return m_other_accesses; }
 
 private:
   // The DSP runs after a reset. The first time it is the OS's small start-up
@@ -477,6 +510,7 @@ private:
   u64 m_ai_started = 0;
   u64 m_mail_reads = 0;
   u32 m_starts = 0;
+  u64 m_other_accesses = 0;
 };
 
 } // namespace
@@ -491,6 +525,21 @@ struct Devices {
   std::unique_ptr<Ai> ai;
   std::unique_ptr<Dsp> dsp;
   std::unique_ptr<RegisterWindow> video;
+
+  // With GP7_DSP_LOG or GP7AUDIO_LOG: how much of the audio register stand-ins
+  // the guest used. With the audio part's native init functions both stay 0
+  // (DSP control itself is modelled on purpose: handlers and the interrupt
+  // dispatcher use it).
+  ~Devices() {
+    const char *dsp_log = std::getenv("GP7_DSP_LOG"), *audio_log = std::getenv("GP7AUDIO_LOG");
+    if ((dsp_log && *dsp_log) || (audio_log && *audio_log && *audio_log != '0')) {
+      std::fprintf(stderr,
+                   "[native] audio registers: %llu guest accesses besides DSP control, %llu to "
+                   "the AI\n",
+                   static_cast<unsigned long long>(dsp ? dsp->OtherAccesses() : 0),
+                   static_cast<unsigned long long>(ai ? ai->Accesses() : 0));
+    }
+  }
 };
 
 namespace {
@@ -507,6 +556,10 @@ private:
 
 void DspRaise(Devices &devices, u16 bit) { devices.dsp->Raise(bit); }
 u8 *DspAram(Devices &devices) { return devices.dsp->Aram(); }
+void DspSetControl(Devices &devices, u16 clear, u16 set) { devices.dsp->SetControl(clear, set); }
+void DspSetAramConfig(Devices &devices, u16 value) { devices.dsp->SetRegister16(0x12, value); }
+void AiReset(Devices &devices, u32 control) { devices.ai->Reset(control); }
+void AiSetInterruptMask(Devices &devices, bool enabled) { devices.ai->SetInterruptMask(enabled); }
 
 std::shared_ptr<Devices> InstallDevices(Core &core, VideoPort &video) {
   auto d = std::make_shared<Devices>();

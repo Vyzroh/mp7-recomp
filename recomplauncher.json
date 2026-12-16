@@ -394,6 +394,8 @@
     "13": "Netplay: the party is full.",
     "14": "Netplay: the host has already started the game.",
     "15": "Netplay: the host's server is full.",
-    "16": "Netplay: the host rejected your nickname. Choose another one."
+    "16": "Netplay: the host rejected your nickname. Choose another one.",
+    "17": "Netplay: the players' games went out of sync. Start the game again together.",
+    "18": "Netplay: the connection to the other player was lost."
   }
 }

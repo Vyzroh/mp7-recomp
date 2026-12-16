@@ -58,6 +58,10 @@ public:
 
   // Controllers.
   virtual bool NetplayActive() = 0;
+  // Whether the pad library must keep its serial-interface code (the emulator's
+  // netplay counts its input delay in polls of it). A host whose netplay feeds
+  // the pads itself (the native host) answers false.
+  virtual bool PadsThroughSerialInterface() { return NetplayActive(); }
   virtual void UpdateInput() = 0;
   // With_replay applies a recorded input movie, if one plays.
   virtual GCPadStatus PadStatus(u32 port, bool with_replay) = 0;
@@ -74,6 +78,9 @@ public:
 
   // Memory card in slot A.
   virtual bool SlotAIsGciFolder() = 0;
+  // True if the host emulates the card hardware (EXI, DSP card ucode), so the
+  // library's own unlock works for a card that is not a folder.
+  virtual bool EmulatesCardHardware() { return false; }
   virtual std::string GciFolder() = 0;  // ends with a slash
   virtual int MemoryCardSizeSetting() = 0;  // 0..4, anything else is the largest
   virtual bool SaveDataWritable() = 0;

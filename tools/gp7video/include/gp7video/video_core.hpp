@@ -32,6 +32,11 @@ struct InitOptions
   float render_surface_scale = 1.0f;
   // Folder for the shader cache and other user files. Empty leaves Dolphin's user paths alone.
   std::string user_dir;
+  // Output shape: "auto", "4:3", "16:9" or "stretch" (Dolphin's aspect modes). The game's own
+  // 16:9 comes from a patch set; this only shapes the picture.
+  std::string aspect = "auto";
+  // Dolphin's on-screen stats: FPS, frame times with their graph, and speed.
+  bool performance_overlay = false;
 };
 
 // Starts the renderer. In dual-core mode this spawns the GPU thread and returns once the
@@ -71,4 +76,9 @@ void GpuMaySleep();                     // call about 1000 times a second in dua
 
 // Asks the backend to save the next presented frame as a PNG.
 void SaveScreenshot(const std::string& path);
+// Shows or hides the on-screen FPS and frame-pacing stats. Any thread.
+void SetPerformanceOverlay(bool on);
+bool PerformanceOverlay();
+// Tells the backend the window was resized or changed fullscreen mode.
+void SurfaceResized();
 }  // namespace gp7video

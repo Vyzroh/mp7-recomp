@@ -44,6 +44,7 @@ namespace gp7video::detail
 namespace
 {
 std::atomic<VideoHost*> s_host{nullptr};
+std::atomic<bool> s_stopping{false};
 thread_local bool t_is_cpu_thread = false;
 thread_local bool t_is_gpu_thread = false;
 }  // namespace
@@ -55,6 +56,14 @@ VideoHost* Host()
 void SetHost(VideoHost* host)
 {
   s_host.store(host, std::memory_order_release);
+}
+void SetStopping(bool stopping)
+{
+  s_stopping.store(stopping, std::memory_order_release);
+}
+bool IsStopping()
+{
+  return s_stopping.load(std::memory_order_acquire);
 }
 void DeclareCpuThread()
 {
@@ -96,6 +105,8 @@ bool GetIsThrottlerTempDisabled()
 }
 bool IsRunning(Core::System&)
 {
+  if (gp7video::detail::IsStopping())
+    return false;
   auto* host = Host();
   return host != nullptr && host->IsRunning();
 }
@@ -111,6 +122,8 @@ State GetState(Core::System& system)
 {
   if (Host() == nullptr)
     return State::Uninitialized;
+  if (gp7video::detail::IsStopping())
+    return State::Stopping;
   return IsRunning(system) ? State::Running : State::Paused;
 }
 bool IsCPUThread()

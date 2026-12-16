@@ -5,7 +5,9 @@ This script builds the ModernGekko runtime + DolRecomp static recompiler,
 extracts your legally owned Mario Party 7 disc image (.iso or .rvz), detects
 the exact OSThread::SelectThread idle loop address for your disc revision,
 recompiles sys/main.dol into a native x86-64 module (gGP7E01_recomp.dll) and the
-129 overlays into a second library (gGP7E01_overlays.dll), and stages a ready-to-play portable folder under dist/MP7Recomp/.
+129 overlays into a second library (gGP7E01_overlays.dll), and stages a ready-to-play portable folder in a NEW folder dist/MP7Recomp-native-<date>/
+(--no-stage builds only; replacing an existing install needs --stage-to <folder> --replace,
+which backs up the old program files first and never touches user/).
 
 No game files are included in or downloaded by this repository.
 
@@ -17,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import os
 import platform
@@ -458,12 +461,46 @@ def build_overlays(game_dir: Path, jobs: int) -> Path | None:
     return None
 
 
-def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path,
-                        overlays: Path | None = None) -> None:
-    step(f"Staging portable play directory -> {DIST_DIR}")
-    exe = ".exe" if platform.system() == "Windows" else ""
-    DIST_DIR.mkdir(parents=True, exist_ok=True)
+PROGRAM_SUFFIXES = (".exe", ".dll", ".so", ".dylib")
 
+
+class StageError(RuntimeError):
+    """Staging refused or failed; the message says why."""
+
+
+def _git_commit() -> str:
+    try:
+        out = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT,
+                             capture_output=True, text=True, timeout=20)
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def new_stage_folder(dist_root: Path, today: str | None = None) -> Path:
+    """dist/MP7Recomp-native-<date>, or -2, -3... if that exists. Never an existing folder."""
+    day = today or datetime.date.today().isoformat()
+    base = dist_root / f"MP7Recomp-native-{day}"
+    candidate, number = base, 1
+    while candidate.exists():
+        number += 1
+        candidate = dist_root / f"{base.name}-{number}"
+    return candidate
+
+
+def _populate_stage(stage: Path, module_path: Path, game_dir: Path, game_ini: Path,
+                    overlays: Path | None, build_mg: Path, with_user: bool) -> None:
+    """Fill `stage` with the program files (and, for a fresh stage, user/ and default-game.txt)."""
+    exe = ".exe" if platform.system() == "Windows" else ""
+    stage.mkdir(parents=True, exist_ok=True)
     for name in (
         f"MP7Recomp{exe}",
         f"MP7RecompRunner{exe}",
@@ -471,46 +508,127 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path,
         f"dolrecomp{exe}",
         f"moderngekko-port{exe}",
     ):
-        src = BUILD_MG / name
+        src = build_mg / name
         if not src.is_file():
             raise RuntimeError(f"Expected binary missing: {src}")
-        shutil.copy2(src, DIST_DIR / name)
+        shutil.copy2(src, stage / name)
 
     # Point-and-click portable setup (Windows only).
-    gui = BUILD_MG / "MP7RecompPortable.exe"
+    gui = build_mg / "MP7RecompPortable.exe"
     if gui.is_file():
-        shutil.copy2(gui, DIST_DIR / gui.name)
+        shutil.copy2(gui, stage / gui.name)
 
     manifest = REPO_ROOT / "recomplauncher.json"
     if manifest.is_file():
-        shutil.copy2(manifest, DIST_DIR / "recomplauncher.json")
+        shutil.copy2(manifest, stage / "recomplauncher.json")
 
-    shutil.copy2(module_path, DIST_DIR / module_path.name)
-    # Without a new library, an old one mustn't stay: it may not fit the new module.
-    for old in DIST_DIR.glob("gGP7E01_overlays.*"):
-        old.unlink()
+    shutil.copy2(module_path, stage / module_path.name)
     if overlays:
-        shutil.copy2(overlays, DIST_DIR / overlays.name)
+        shutil.copy2(overlays, stage / overlays.name)
 
-    sys_src = BUILD_MG / "Sys"
-    sys_dst = DIST_DIR / "Sys"
-    if sys_dst.exists():
-        shutil.rmtree(sys_dst)
-    shutil.copytree(sys_src, sys_dst)
+    sys_dst = stage / "Sys"
+    shutil.copytree(build_mg / "Sys", sys_dst)
     shutil.copy2(game_ini, sys_dst / "GameSettings" / "GP7E01.ini")
 
-    # Keep the extracted game inside the build (user/Game) and point
-    # default-game.txt at it with a relative path, so dist/MP7Recomp still works
-    # after it is copied elsewhere and the source folder is deleted. Files are
-    # hard-linked when possible, so this costs no extra disk space.
-    dist_game = DIST_DIR / "user" / "Game"
-    if game_dir.resolve() != dist_game.resolve():
-        link_or_copy_tree(game_dir, dist_game)
-    (DIST_DIR / "default-game.txt").write_text("user/Game\n", encoding="utf-8")
+    if with_user:
+        # Keep the extracted game inside the build (user/Game) and point
+        # default-game.txt at it with a relative path, so the folder still works
+        # after it is copied elsewhere and the source folder is deleted. Files are
+        # hard-linked when possible, so this costs no extra disk space.
+        link_or_copy_tree(game_dir, stage / "user" / "Game")
+        (stage / "default-game.txt").write_text("user/Game\n", encoding="utf-8")
+        # Pre-create shader cache directory so Vulkan pipeline caching works on first boot.
+        (stage / "user" / "Cache" / "Shaders").mkdir(parents=True, exist_ok=True)
 
-    # Pre-create shader cache directory so Vulkan pipeline caching works on first boot.
-    (DIST_DIR / "user" / "Cache" / "Shaders").mkdir(parents=True, exist_ok=True)
-    print(f"  Ready: {DIST_DIR / ('MP7Recomp' + exe)}")
+    (stage / "staged-by.txt").write_text(
+        f"commit: {_git_commit()}\n"
+        f"date: {datetime.datetime.now().isoformat(timespec='seconds')}\n"
+        f"module: {module_path.name} sha256 {_file_sha256(module_path)}\n"
+        f"overlays: {overlays.name + ' sha256 ' + _file_sha256(overlays) if overlays else 'none'}\n",
+        encoding="utf-8")
+
+
+def _program_entries(folder: Path) -> list[Path]:
+    """The program files of an install: exes, libraries, Sys/, the manifest, staged-by.txt.
+    Never user/ and never default-game.txt."""
+    entries = []
+    for item in sorted(folder.iterdir()):
+        if item.name in ("user", "default-game.txt"):
+            continue
+        if item.is_dir():
+            if item.name == "Sys":
+                entries.append(item)
+        elif (item.suffix.lower() in PROGRAM_SUFFIXES
+              or item.name in ("recomplauncher.json", "staged-by.txt")
+              or (not item.suffix and item.name.startswith(("MP7Recomp", "dolrecomp", "moderngekko")))):
+            entries.append(item)
+    return entries
+
+
+def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path,
+                        overlays: Path | None = None, *, stage_to: Path | None = None,
+                        replace: bool = False, assume_yes: bool = False,
+                        build_mg: Path | None = None, ask=None, today: str | None = None) -> Path:
+    """Stage the playable folder. Returns the folder.
+
+    A new folder is built under a temporary name and renamed at the end. An existing
+    folder is never merged into; replacing one needs replace=True and a yes. A replace
+    first copies the old program files to <folder>.bak-<date>/ and never touches user/.
+    """
+    build_mg = build_mg or BUILD_MG
+    target = Path(stage_to) if stage_to else new_stage_folder(DIST_DIR.parent, today)
+    step(f"Staging portable play directory -> {target}")
+    day = today or datetime.date.today().isoformat()
+    tmp = target.with_name(f".{target.name}.staging")
+
+    if target.exists() and not replace:
+        raise StageError(f"{target} already exists. Staging never merges into an existing folder. "
+                         "Pass --replace (with --yes if not interactive) to replace its program "
+                         "files, or choose another --stage-to.")
+    if replace and target.exists():
+        if not assume_yes:
+            if ask is None:
+                ask = input if sys.stdin is not None and sys.stdin.isatty() else None
+            if ask is None:
+                raise StageError("--replace needs a yes: run it in a terminal, or add --yes.")
+            answer = ask(f"Replace {target}? Saves and settings under user/ are kept. [y/N] ")
+            if answer.strip().lower() not in ("y", "yes"):
+                raise StageError("Not replaced (answer was not y).")
+        backup = target.with_name(f"{target.name}.bak-{day}")
+        number = 1
+        while backup.exists():
+            number += 1
+            backup = target.with_name(f"{target.name}.bak-{day}-{number}")
+
+    if tmp.exists():
+        shutil.rmtree(tmp)  # a half-written stage of an earlier run; ours alone
+    try:
+        _populate_stage(tmp, module_path, game_dir, game_ini, overlays, build_mg,
+                        with_user=not target.exists())
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp.rename(target)
+    else:
+        old = _program_entries(target)
+        backup.mkdir(parents=True)
+        for item in old:
+            if item.is_dir():
+                shutil.copytree(item, backup / item.name)
+            else:
+                shutil.copy2(item, backup / item.name)
+        print(f"  Old program files copied to {backup}")
+        for item in old:
+            shutil.rmtree(item) if item.is_dir() else item.unlink()
+        for item in sorted(tmp.iterdir()):
+            os.replace(item, target / item.name)
+        tmp.rmdir()
+    exe = ".exe" if platform.system() == "Windows" else ""
+    print(f"  Ready: {target / ('MP7Recomp' + exe)}")
+    return target
 
 
 def main() -> int:
@@ -522,7 +640,15 @@ def main() -> int:
     ap.add_argument("--opt-level", type=int, choices=(0, 1, 2, 3), default=3, help="Module optimization level (default: 3)")
     ap.add_argument("--no-overlays", action="store_true", help="Don't recompile the overlays (boards, minigames, menus); they run on the JIT")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 8, help="Parallel build jobs")
+    ap.add_argument("--no-stage", action="store_true", help="Build only; don't stage a playable folder")
+    ap.add_argument("--stage-to", type=Path, help="Folder to stage into (default: a new dist/MP7Recomp-native-<date>/; an existing folder is refused)")
+    ap.add_argument("--replace", action="store_true", help="With --stage-to <existing folder>: replace its program files (old ones are copied to <folder>.bak-<date>/; user/ is never touched)")
+    ap.add_argument("--yes", action="store_true", help="Answer yes to the --replace question (needed without a terminal)")
     args = ap.parse_args()
+    if args.replace and not args.stage_to:
+        ap.error("--replace needs --stage-to <existing folder>")
+    if args.no_stage and (args.stage_to or args.replace):
+        ap.error("--no-stage can't be combined with --stage-to or --replace")
 
     if not args.skip_extract and not args.disc:
         # Auto-detect a local ISO/RVZ in repo root or iso/ if present.
@@ -570,13 +696,24 @@ def main() -> int:
 
     module_path = recompile_game(args.game_dir, toolchain, args.opt_level)
     overlays = None if args.no_overlays else build_overlays(args.game_dir, args.jobs)
-    stage_portable_dist(module_path, args.game_dir, game_ini, overlays)
+    staged = None
+    if not args.no_stage:
+        try:
+            staged = stage_portable_dist(module_path, args.game_dir, game_ini, overlays,
+                                         stage_to=args.stage_to, replace=args.replace,
+                                         assume_yes=args.yes)
+        except StageError as error:
+            print(f"\nBuilt, but not staged: {error}", file=sys.stderr)
+            return 3
 
     print("\n============================================================")
     print("Mario Party 7 Recompiled is ready!")
-    print(f"  Launcher : {DIST_DIR / ('MP7Recomp.exe' if platform.system() == 'Windows' else 'MP7Recomp')}")
-    print(f"  Runner   : {DIST_DIR / ('MP7RecompRunner.exe' if platform.system() == 'Windows' else 'MP7RecompRunner')}")
-    print("  Quick run: python play.py")
+    if staged:
+        win = platform.system() == "Windows"
+        print(f"  Launcher : {staged / ('MP7Recomp.exe' if win else 'MP7Recomp')}")
+        print(f"  Runner   : {staged / ('MP7RecompRunner.exe' if win else 'MP7RecompRunner')}")
+    else:
+        print(f"  Built only (--no-stage); module: {module_path}")
     print("============================================================")
     return 0
 
