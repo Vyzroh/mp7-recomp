@@ -26,9 +26,12 @@
 // supplies fullscreen, backend, aspect_ratio, show_fps_in_title and the netplay port
 // (command-line flags win), audio is on (--mute turns it off), F11 toggles fullscreen,
 // F12 saves {user}/ScreenShots/<time>.png, and {user}/Logs/host.log tees the output.
-// The runner's flags --allow-interpreter, --no-mic, --auto-controllers, --no-mods and
-// --no-fallback are accepted and ignored (the host has no interpreter, never opens the
-// microphone, and always runs the recompiled code).
+// The microphone (slot B) is the PC's default recording device, only with --window
+// and not in netplay; --no-mic takes it out. Headless runs have no microphone unless
+// MP7_MIC_TEST_WAV names a WAV file, which is then the microphone's sound.
+// The runner's flags --allow-interpreter, --auto-controllers, --no-mods and
+// --no-fallback are accepted and ignored (the host has no interpreter and always runs
+// the recompiled code).
 //
 // The same environment variables as the runner give comparable traces, for
 // example MP7_DISC_TRACE=<file> for the disc reads.
@@ -381,6 +384,7 @@ int Run(int argc, char **argv) {
   gp7::RunOptions run;
   int players = 1;
   bool windowed = false, unthrottled = false, gpu_thread = true;
+  bool no_mic = false;
   int pin_threads = -1;  // -1: on with --window (one game on the PC), off for batches
   std::uint64_t rtc = 0;
   bool rtc_set = false;
@@ -421,7 +425,8 @@ int Run(int argc, char **argv) {
     else if (arg == "--fps-overlay") fps_overlay = true;
     else if (arg == "--no-show-fps") show_fps_flag = 0;
     // The runner's flags the launcher still passes: nothing to do here.
-    else if (arg == "--allow-interpreter" || arg == "--no-mic" || arg == "--auto-controllers" ||
+    else if (arg == "--no-mic") no_mic = true;
+    else if (arg == "--allow-interpreter" || arg == "--auto-controllers" ||
              arg == "--no-mods" || arg == "--no-fallback") {}
     else if (arg == "--replay") script = value();
     else if (arg == "--shots") shots = value();
@@ -627,6 +632,13 @@ int Run(int argc, char **argv) {
   if (!script.empty() && !host.LoadScript(script, &error)) {
     std::fprintf(stderr, "--replay: %s\n", error.c_str());
     return kCouldNotStart;
+  }
+  {
+    const char *wav = std::getenv("MP7_MIC_TEST_WAV");
+    host.SetMicrophone(no_mic ? gp7::NativeHost::Mic::Off
+                       : wav && *wav ? gp7::NativeHost::Mic::TestWav
+                       : window ? gp7::NativeHost::Mic::Device
+                                : gp7::NativeHost::Mic::Off);
   }
   if (window) {
     host.SetWindow(window.get());

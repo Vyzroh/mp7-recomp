@@ -14,6 +14,7 @@
 #include "core.hpp"
 #include "mp7_host.hpp"
 #include "mp7_start_at_core.hpp"
+#include "mic_cubeb.hpp"
 #include "netplay.hpp"
 #include "window_sdl.hpp"
 
@@ -36,6 +37,11 @@ public:
   // Live input and the window's events at every VI field; closing the window
   // stops the run.
   void SetWindow(Window *window);
+  // Slot B: Device opens the default recording device when the game starts the
+  // microphone; TestWav (MP7_MIC_TEST_WAV) plugs it in without a device. Off in netplay
+  // (the sound isn't sent to the other players).
+  enum class Mic { Off, TestWav, Device };
+  void SetMicrophone(Mic mic) { m_mic_mode = mic; }
   // In a window: F12 saves a PNG as <folder>/<date time>.png through SetShot's
   // callback; the title shows the field rate; `resized` is called after a size or
   // fullscreen change (the renderer needs to know).
@@ -81,10 +87,15 @@ public:
   void Rumble(u32 port, bool on) override;
   void DetachSerialDevice(u32) override {}
 
-  bool MicrophoneInSlotB() override { return false; }
+  bool MicrophoneInSlotB() override { return m_mic_mode != Mic::Off && !m_netplay; }
   bool MicButton(u32) override { return m_window && m_window->MicButton(); }
-  bool OpenMic(u32, u32, MicSink, void *) override { return false; }
-  void CloseMic() override {}
+  bool OpenMic(u32 rate, u32 frames, MicSink sink, void *user) override {
+    if (m_mic_mode != Mic::Device || m_netplay)
+      return false;
+    m_mic = OpenCubebMic(rate, frames, sink, user);
+    return m_mic != nullptr;
+  }
+  void CloseMic() override { m_mic.reset(); }
 
   // Slot A is a folder of save files, <user>/GC/USA/Card A/, as the runner's
   // default; without a user folder there is no card.
@@ -126,6 +137,8 @@ private:
   std::map<std::string, int> m_empty_command_checks;  // automation files that read as empty
   std::filesystem::path m_automation;
   Window *m_window = nullptr;
+  Mic m_mic_mode = Mic::Off;
+  std::unique_ptr<MicInput> m_mic;
   std::filesystem::path m_screenshot_folder;
   bool m_show_fps = false;
   std::string m_last_shot_stem;

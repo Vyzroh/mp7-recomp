@@ -178,7 +178,14 @@ bool MicInit(Host &host, CPUState *cpu) {
 
 bool MicProbeEx(Host &, CPUState *cpu) {
   const u32 slot = cpu->gpr[3];
-  return Return(cpu, slot >= kSlots ? kBadArgument : IsPresent(slot) ? kOk : kNoDevice);
+  const s32 result = slot >= kSlots ? kBadArgument : IsPresent(slot) ? kOk : kNoDevice;
+  // One line when the answer for slot B changes (the first probe included).
+  static s32 last_b = 1;
+  if (slot == kMicrophoneSlot && result != last_b) {
+    last_b = result;
+    std::cerr << "microphone: the game probed slot B: " << (result == kOk ? "present" : "none") << "\n";
+  }
+  return Return(cpu, result);
 }
 
 // The ...Async functions are only called by their waiting versions. Everything is
