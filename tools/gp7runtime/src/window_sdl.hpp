@@ -28,6 +28,10 @@ public:
   virtual bool Pump() = 0;
   // The state of a GameCube controller on `port` (0-3), from the last Pump.
   virtual GCPadStatus Pad(int port) = 0;
+  // The game's rumble motor for `port` (the pad on that port; none on the keyboard).
+  virtual void Rumble(int port, bool on) = 0;
+  // The microphone's talk button: Back or the left shoulder on any pad, or M.
+  virtual bool MicButton() = 0;
   // F11 (handled inside Pump) toggles fullscreen; F12 asks for a screenshot; F10
   // toggles the FPS and frame-pacing overlay.
   virtual void SetTitle(const std::string &title) = 0;

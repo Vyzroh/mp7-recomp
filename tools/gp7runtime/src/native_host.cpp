@@ -289,6 +289,11 @@ GCPadStatus NativeHost::PadStatus(u32 port, bool) {
   return status;
 }
 
+void NativeHost::Rumble(u32 port, bool on) {
+  if (m_window)
+    m_window->Rumble(static_cast<int>(port), on);
+}
+
 GCPadStatus NativeHost::LocalPad(u32 port, u64 field) {
   GCPadStatus status{};  // neutral
   status.isConnected = port == 0;
