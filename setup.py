@@ -381,6 +381,7 @@ def build_runtime(game_ini: Path, jobs: int) -> None:
         "moderngekko-port",
         "moderngekko-launcher",
         "mp7-runner",
+        "gp7-native",
         "mp7-prepare",
         *(["mp7-setup-gui"] if platform.system() == "Windows" else []),
         "-j",
@@ -456,12 +457,13 @@ def build_overlays(game_dir: Path, jobs: int) -> Path | None:
                     if p.suffix in (".dll", ".so", ".dylib")), None)
     if result.returncode == 0 and library:
         return library
-    print("  WARNING: the overlays couldn't be recompiled (see above). The game still works: "
-          "boards, minigames and menus run on the slower JIT.")
+    print("  WARNING: the overlays couldn't be recompiled (see above). The game can't run "
+          "without them, so nothing is staged.")
     return None
 
 
 PROGRAM_SUFFIXES = (".exe", ".dll", ".so", ".dylib")
+MSVC_REDIST: Path | None = None  # override for the MSVC runtime folder (tests)
 
 
 class StageError(RuntimeError):
@@ -502,16 +504,32 @@ def _populate_stage(stage: Path, module_path: Path, game_dir: Path, game_ini: Pa
     exe = ".exe" if platform.system() == "Windows" else ""
     stage.mkdir(parents=True, exist_ok=True)
     for name in (
-        f"MP7Recomp{exe}",
-        f"MP7RecompRunner{exe}",
+        f"MP7NativeHost{exe}",
         f"MP7RecompPrepare{exe}",
         f"dolrecomp{exe}",
-        f"moderngekko-port{exe}",
     ):
         src = build_mg / name
         if not src.is_file():
             raise RuntimeError(f"Expected binary missing: {src}")
         shutil.copy2(src, stage / name)
+
+    if exe:
+        # The Microsoft C++ runtime the programs import, app-local, found and picked
+        # the same way tools/package_release.py does it for the archive.
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+        try:
+            import package_release
+        finally:
+            sys.path.pop(0)
+        programs = [(stage / name, name) for name in (f"MP7NativeHost{exe}", f"MP7RecompPrepare{exe}",
+                                                      f"dolrecomp{exe}")]
+        for src, name in package_release.collect_msvc_runtime(
+                programs, package_release.find_msvc_redist(MSVC_REDIST)):
+            shutil.copy2(src, stage / name)
+        # Same text as WritePlayBat in tools/mp7_setup_gui.cpp.
+        (stage / "Play.bat").write_bytes(
+            b'@echo off\r\nstart "" "%~dp0MP7NativeHost.exe" --game "%~dp0user\\Game" '
+            b'--user-dir "%~dp0user" --window %*\r\n')
 
     # Point-and-click portable setup (Windows only).
     gui = build_mg / "MP7RecompPortable.exe"
@@ -559,8 +577,8 @@ def _program_entries(folder: Path) -> list[Path]:
             if item.name == "Sys":
                 entries.append(item)
         elif (item.suffix.lower() in PROGRAM_SUFFIXES
-              or item.name in ("recomplauncher.json", "staged-by.txt")
-              or (not item.suffix and item.name.startswith(("MP7Recomp", "dolrecomp", "moderngekko")))):
+              or item.name in ("recomplauncher.json", "staged-by.txt", "Play.bat")
+              or (not item.suffix and item.name.startswith(("MP7Recomp", "MP7Native", "dolrecomp", "moderngekko")))):
             entries.append(item)
     return entries
 
@@ -575,6 +593,10 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path,
     folder is never merged into; replacing one needs replace=True and a yes. A replace
     first copies the old program files to <folder>.bak-<date>/ and never touches user/.
     """
+    if overlays is None:
+        # MP7NativeHost has no JIT: without the overlay library the folder can't start.
+        raise StageError("the overlay library (gGP7E01_overlays) wasn't built, and the game "
+                         "can't run without it; fix the overlay build and run setup again")
     build_mg = build_mg or BUILD_MG
     target = Path(stage_to) if stage_to else new_stage_folder(DIST_DIR.parent, today)
     step(f"Staging portable play directory -> {target}")
@@ -627,7 +649,7 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path,
             os.replace(item, target / item.name)
         tmp.rmdir()
     exe = ".exe" if platform.system() == "Windows" else ""
-    print(f"  Ready: {target / ('MP7Recomp' + exe)}")
+    print(f"  Ready: {target / ('MP7NativeHost' + exe)}")
     return target
 
 
@@ -638,7 +660,7 @@ def main() -> int:
     ap.add_argument("--skip-extract", action="store_true", help="Reuse an already extracted --game-dir")
     ap.add_argument("--toolchain", choices=("auto", "clang", "gcc", "msvc"), default="auto", help="Compiler for the static C module (default: auto, prefers clang)")
     ap.add_argument("--opt-level", type=int, choices=(0, 1, 2, 3), default=3, help="Module optimization level (default: 3)")
-    ap.add_argument("--no-overlays", action="store_true", help="Don't recompile the overlays (boards, minigames, menus); they run on the JIT")
+    ap.add_argument("--no-overlays", action="store_true", help="Don't recompile the overlays (boards, minigames, menus); build only, nothing is staged")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 8, help="Parallel build jobs")
     ap.add_argument("--no-stage", action="store_true", help="Build only; don't stage a playable folder")
     ap.add_argument("--stage-to", type=Path, help="Folder to stage into (default: a new dist/MP7Recomp-native-<date>/; an existing folder is refused)")
@@ -710,8 +732,9 @@ def main() -> int:
     print("Mario Party 7 Recompiled is ready!")
     if staged:
         win = platform.system() == "Windows"
-        print(f"  Launcher : {staged / ('MP7Recomp.exe' if win else 'MP7Recomp')}")
-        print(f"  Runner   : {staged / ('MP7RecompRunner.exe' if win else 'MP7RecompRunner')}")
+        print(f"  Game     : {staged / ('MP7NativeHost.exe' if win else 'MP7NativeHost')}")
+        if win:
+            print(f"  Play     : {staged / 'Play.bat'}")
     else:
         print(f"  Built only (--no-stage); module: {module_path}")
     print("============================================================")

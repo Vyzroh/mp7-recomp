@@ -19,7 +19,7 @@ A static recompilation project that builds a native PC port of **Mario Party 7 (
 2. `tools/find_idle_loops.py` locates your disc revision's `OSThread::SelectThread` idle spin loop (`0x800A5248` on USA Rev 1) and configures `StaticRecompIdlePC` in `GP7E01.ini` so waits idle cleanly at 59.94 Hz.
 3. **DolRecomp** translates all ~586,000 Gekko PowerPC instructions in `main.dol` into split C chunks (`144` chunks, `0` unknown instructions).
 4. **Clang (`-O3` + ThinLTO)** compiles the generated C into a native shared library (`gGP7E01_recomp.dll` / `.so` / `.dylib`).
-5. The 129 overlays (`.rel` files with the boards, minigames and menus) are recompiled the same way into a second library, `gGP7E01_overlays`. This works with USA Rev 1. Without this library they run on the slower just-in-time compiler (JIT).
+5. The 129 overlays (`.rel` files with the boards, minigames and menus) are recompiled the same way into a second library, `gGP7E01_overlays`. This works with USA Rev 1. Setup needs both libraries: there is no just-in-time fallback.
 6. **ModernGekko** (RecompCore / Dolphin-derived runtime) loads `gGP7E01_recomp`, runs `main.dol` natively, and provides Vulkan/OpenGL/D3D11 graphics, Cubeb audio, SDL3 GameCube controllers, save states, and netplay.
 
 ## Windows Quick Start (Portable Folder)
@@ -31,7 +31,7 @@ This section walks a Windows 10/11 player from nothing to a working portable ins
 | Folder | What it is | Needed to play? | Safe to delete after setup? |
 | --- | --- | --- | --- |
 | Your disc image (e.g. `E:\Mario Party 7 (USA).iso`) | Your own legally dumped `.iso` / `.rvz`. Setup only **reads** it; it is never modified, moved, or deleted. | Only during setup | Yes, it's your file to keep or not |
-| Install folder (e.g. `D:\Games\Roms\PC\Mario Party 7\`) | The unzipped release, or the copied staged `dist\MP7Recomp-native-<date>\` build: `MP7Recomp.exe`, `MP7RecompRunner.exe`, `MP7RecompPrepare.exe`, `Sys\`, `recomplauncher.json`. | **Yes** | No |
+| Install folder (e.g. `D:\Games\Roms\PC\Mario Party 7\`) | The unzipped release, or the copied staged `dist\MP7Recomp-native-<date>\` build: `MP7NativeHost.exe`, `MP7RecompPrepare.exe`, `Play.bat`, the Microsoft C++ runtime DLLs, `Sys\`, `recomplauncher.json`. | **Yes** | No |
 | User data folder (`user\` inside the install folder in the portable setup below) | Settings (`config.ini`, `Config\`), saves (`GC\`), save states, shader cache (`Cache\`), logs (`Logs\`), the extracted game (`Game\`), and the compiled `gGP7E01_recomp.dll` (`StaticRecompModules\`). | **Yes** | No (this is your saves) |
 | Source folder (e.g. `C:\Users\you\mp7-recomp\`) | The cloned Git repository, only used when building from source (Option C). | No | Yes, once your install folder works |
 | Build folders inside the source folder (`build\`, `work\`, `dist\`) | CMake output, your extracted game used by the build, and the staged portable build. | No (after you copy the staged `dist\MP7Recomp-native-<date>\` out) | Yes, together with the source folder |
@@ -47,13 +47,13 @@ This section walks a Windows 10/11 player from nothing to a working portable ins
 ### Option B: Portable Release Zip (No Launcher, No Dev Tools)
 
 1. Install the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) if you don't have it.
-2. Download `MP7Recomp-v<version>-Windows-x64.zip` from [Releases](https://github.com/Vyzroh/mp7-recomp/releases) and extract it into your chosen folder, for example `D:\Games\Roms\PC\Mario Party 7\`. You should see `MP7RecompPortable.exe`, `MP7Recomp.exe`, `MP7RecompRunner.exe`, `MP7RecompPrepare.exe`, `dolrecomp.exe`, `Sys\`, and `recomp-sdk\` directly inside that folder (not inside an extra sub-folder).
+2. Download `MP7Recomp-v<version>-Windows-x64.zip` from [Releases](https://github.com/Vyzroh/mp7-recomp/releases) and extract it into your chosen folder, for example `D:\Games\Roms\PC\Mario Party 7\`. You should see `MP7RecompPortable.exe`, `MP7NativeHost.exe`, `MP7RecompPrepare.exe`, `dolrecomp.exe`, the C++ runtime DLLs (`vcruntime140*.dll`, `msvcp140*.dll`), `Sys\`, `recomp-sdk\` and `zig\` directly inside that folder (not inside an extra sub-folder).
 3. Double-click **`MP7RecompPortable.exe`**. In its window:
    - Next to **disc image**, click **Browse...** and pick your own Mario Party 7 (USA) `.iso` / `.rvz` (you can also drag the file onto the window).
    - **Install folder** is already set to the folder you extracted to. Leave it, or click **Browse...** to pick another folder and the program files are copied there for you.
    - Optionally tick **Create a desktop shortcut**, then click **Set up**.
 
-   The progress bar follows the setup. The first run downloads a portable Zig compiler into `user\Cache\zig\` and compiles `user\StaticRecompModules\gGP7E01_recomp.dll`; this can take several minutes. If you are offline it still finishes, and the game runs on Dolphin's JIT instead. Compiler output is logged to `user\Logs\static_recomp_build.log`.
+   The progress bar follows the setup. The first run uses the bundled Zig compiler in `zig\` (or, if it's missing, downloads one into `user\Cache\zig\`) and compiles `user\StaticRecompModules\gGP7E01_recomp.dll`; this can take several minutes. Setup either compiles the whole game or fails with an error code and the reason in `user\Logs\` (`static_recomp_build.log` for the main program, `overlay_build.log` for the boards, minigames and menus); it never finishes with part of the game left uncompiled. If you are offline and the compiler isn't there yet, it fails; run it again once you are online.
 4. When it says **Mario Party 7 is ready**, click **Play**. Setup also writes `Play.bat` into the install folder, so next time just double-click `Play.bat` (or the desktop shortcut, or open `MP7RecompPortable.exe` and click **Play**). Every setting, save, and cache lives in `user\`, so you can move or back up the whole folder at once.
 
 `MP7RecompPortable.exe` is not an installer: it writes nothing to the registry, Program Files, or anywhere outside the install folder (apart from the desktop shortcut if you ask for one), and your disc image is only read.
@@ -70,7 +70,7 @@ MP7RecompPrepare.exe --data "%CD%\user" --game="E:\Mario Party 7 (USA).iso"
 
 ```bat
 @echo off
-start "" "%~dp0MP7RecompRunner.exe" --game "%~dp0user\Game" --user-dir "%~dp0user" --allow-interpreter %*
+start "" "%~dp0MP7NativeHost.exe" --game "%~dp0user\Game" --user-dir "%~dp0user" --window %*
 ```
 
 </details>
@@ -82,11 +82,11 @@ The finished folder looks like this:
 ```text
 D:\Games\Roms\PC\Mario Party 7\
   MP7RecompPortable.exe      Point-and-click setup and Play button for this folder
-  MP7Recomp.exe              Optional GUI launcher (keeps its own data in %LOCALAPPDATA%\MP7Recomp)
-  MP7RecompRunner.exe        The game itself (Play.bat starts this)
+  MP7NativeHost.exe          The game itself (Play.bat starts this)
   MP7RecompPrepare.exe       Setup step (MP7RecompPortable runs it): extracts + compiles your disc into user\
   dolrecomp.exe, recomp-sdk\ Open-source recompiler used by MP7RecompPrepare (no game data)
   Sys\                       Runtime data and Mario Party 7 settings (GameSettings\GP7E01.ini)
+  vcruntime140*.dll, msvcp140*.dll   Microsoft C++ runtime, next to the programs
   recomplauncher.json, LICENSE
   Play.bat                   Your portable shortcut (written by MP7RecompPortable)
   user\                      ALL writable data: Game\, GC\ saves, Config\, Cache\, Logs\, StaticRecompModules\
@@ -204,12 +204,12 @@ On macOS, also pass `-DCMAKE_CXX_FLAGS=-fexperimental-library` when configuring.
 All 4 GameCube controller ports (`SIDevice0..3`) are enabled automatically, and up to 4 connected SDL3 gamepads (Xbox, PlayStation, Switch Pro, generic USB/Bluetooth) are auto-bound to Ports 1–4 on launch (with a Windows keyboard fallback on Port 1 if no gamepad is connected). Mario Party 7's **8-Player Mode** (2 players sharing each controller across 4 ports) works out of the box.
 
 ### Online Multiplayer (Direct-IP Netplay)
-Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 players sharing controllers) over UDP lockstep Netplay with automatic save sync and adaptive input buffering:
+Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 players sharing controllers) over TCP lockstep Netplay with automatic save sync and adaptive input buffering:
 
 - **Via GUI Launcher:** Run `python play.py` (or `MP7Recomp.exe`) → click **Host Netplay** or **Join Netplay**.
 - **Via CLI:**
   ```bash
-  # Host a party on UDP port 2626 (forward UDP 2626 or use LAN / Tailscale / ZeroTier)
+  # Host a party on TCP port 2626 (forward TCP 2626 or use LAN / Tailscale / ZeroTier)
   python play.py --host --port 2626 --name Mario
 
   # Join a friend's party
@@ -222,7 +222,7 @@ Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 playe
 
 - **GameCube Microphone (Slot B):** Enabled by default using your system's default recording microphone (Windows / macOS / Linux via Cubeb) for Mario Party 7's Mic Minigames. Hold **Back / Select** or **L1** on a controller (or **M** on keyboard) to talk. Toggle it off anytime via `--no-mic` or in RecompLauncher under **Audio → GameCube Microphone (Slot B)**.
 - **Recomp Achievements:** Integrates the [RecompAchievements](https://github.com/elripalda/RecompAchievements) SDK (`gc` memory reader, 60 Hz frame polling) for RecompLauncher achievements, Beaten/Mastered tracking, and leaderboards. Automatically acts as a no-op outside RecompLauncher.
-- **RecompLauncher Native Recomp (Zero External Dev Tools):** Release archives bundle `dolrecomp`, the open-source `recomp-sdk/` sources and the C compiler **Zig 0.14.0** (zero game data). During Easy Setup, `MP7RecompPrepare` recompiles the game for your CPU, first the main program and then the boards, minigames and menus. Expect about an hour on a fast PC and several hours on a slow one, and keep 2 GB free for temporary files. Once the main program is done you can cancel: the game is then playable, and running setup again finishes the rest. If something can't be compiled, setup still finishes and that part runs on Dolphin's JIT64/JITARM64 core; the reason is in the `Logs` folder. To run the boards, minigames and menus on the JIT anyway, turn off **Display → Recompiled Boards and Minigames** (advanced), or set `native_overlays = false` under `[Core]` in `config.ini`.
+- **RecompLauncher Native Recomp (Zero External Dev Tools):** Release archives bundle `dolrecomp`, the open-source `recomp-sdk/` sources and the C compiler **Zig 0.14.0** (zero game data). During Easy Setup, `MP7RecompPrepare` recompiles the game for your CPU, first the main program and then the boards, minigames and menus. Expect about an hour on a fast PC and several hours on a slow one, and keep 2 GB free for temporary files. Setup writes its finished marks (`setup.ok` and `StaticRecompModules/module.ok`) only when both libraries are built, so cancelling after the main program leaves no playable game: run setup again and it continues, reusing what is already built. If something can't be compiled, setup fails with an error code and the reason in the `Logs` folder; there is no JIT fallback. The **Recompiled Boards and Minigames** setting has no effect.
 
 ## Controllers & Settings
 
@@ -253,7 +253,7 @@ To restore the default graphics settings, use **Reset to Default** in RecompLaun
 
 **Frame rate.** Mario Party 7 runs at 60 FPS, and its game logic, animations, cutscenes and input are timed to the 60 Hz video signal. The recomp always runs at that native 60 FPS. Running it faster speeds up the whole game rather than adding frames, and the community 30 Hz code is known to break some minigames, so neither is offered as an option. V-Sync and VRR only change how those 60 frames reach your screen.
 
-**Widescreen notes (experimental).** The 16:9 patch is the community code from Dolphin's game settings database. The library with the recompiled overlays contains a recompiled version of it. Without that library, the patched parts (including the matrix math used for every 3D object) run on the slower JIT: expect frame drops then (around 45 FPS in some menus even on fast PCs), and avoid combining it with SSAA. During Online Netplay it is turned off (4:3 is used) so that both players' game memory stays identical.
+**Widescreen notes (experimental).** The 16:9 patch is the community code from Dolphin's game settings database. The library with the recompiled overlays contains a recompiled version of it. Avoid combining it with SSAA. During Online Netplay it is turned off (4:3 is used) so that both players' game memory stays identical.
 
 ## Troubleshooting
 

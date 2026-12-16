@@ -266,19 +266,28 @@ class SetupScriptTest(unittest.TestCase):
     def test_staging_leaves_no_old_library(self):
         build, dist = self.folder / "build", self.folder / "dist"
         (build / "Sys" / "GameSettings").mkdir(parents=True)
-        for name in ("MP7Recomp", "MP7RecompRunner", "MP7RecompPrepare", "dolrecomp",
-                     "moderngekko-port"):
+        for name in ("MP7NativeHost", "MP7RecompPrepare", "dolrecomp"):
             (build / (name + SUFFIX)).touch()
+        redist = self.folder / "redist"
+        redist.mkdir()
+        (redist / "vcruntime140.dll").touch()
         for name in ("gGP7E01_recomp.dll", "gGP7E01_overlays.dll"):
             (self.folder / name).touch()
-        for overlays in (self.folder / "gGP7E01_overlays.dll", None):
-            with mock.patch.object(setup, "BUILD_MG", build), \
-                    mock.patch.object(setup, "DIST_DIR", dist), redirect_stdout(io.StringIO()):
-                # The second pass replaces the first one's folder (stale libraries must go).
+        overlays = self.folder / "gGP7E01_overlays.dll"
+        with mock.patch.object(setup, "BUILD_MG", build), \
+                mock.patch.object(setup, "MSVC_REDIST", redist), \
+                mock.patch.object(setup, "DIST_DIR", dist), redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                # The second pass replaces the first one's folder.
                 setup.stage_portable_dist(self.folder / "gGP7E01_recomp.dll", self.folder, INI, overlays,
                                           stage_to=dist, replace=True, assume_yes=True)
-            self.assertTrue((dist / "gGP7E01_recomp.dll").is_file())
-            self.assertEqual((dist / "gGP7E01_overlays.dll").is_file(), overlays is not None)
+                self.assertTrue((dist / "gGP7E01_recomp.dll").is_file())
+                self.assertTrue((dist / "gGP7E01_overlays.dll").is_file())
+            # No overlay library: the host has no JIT, so staging refuses and leaves the folder.
+            with self.assertRaises(setup.StageError):
+                setup.stage_portable_dist(self.folder / "gGP7E01_recomp.dll", self.folder, INI, None,
+                                          stage_to=dist, replace=True, assume_yes=True)
+            self.assertTrue((dist / "gGP7E01_overlays.dll").is_file())
 
 
 class ZigHashTest(unittest.TestCase):
