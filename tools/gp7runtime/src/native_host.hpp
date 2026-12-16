@@ -78,11 +78,11 @@ public:
   bool PadsThroughSerialInterface() override { return false; }
   void UpdateInput() override {}
   GCPadStatus PadStatus(u32 port, bool with_replay) override;
-  void Rumble(u32, bool) override {}
+  void Rumble(u32 port, bool on) override;
   void DetachSerialDevice(u32) override {}
 
   bool MicrophoneInSlotB() override { return false; }
-  bool MicButton(u32) override { return false; }
+  bool MicButton(u32) override { return m_window && m_window->MicButton(); }
   bool OpenMic(u32, u32, MicSink, void *) override { return false; }
   void CloseMic() override {}
 
