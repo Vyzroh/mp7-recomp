@@ -3,6 +3,7 @@
 // and prints `wrong-input game <reason>` on an invalid disc/folder.
 
 #include "moderngekko/game.hpp"
+#include "moderngekko/module_abi.h"  // STATICRECOMP_ABI_VERSION, for the stamps
 
 #include "mp7_generator_hash.h"  // written by tools/generator_hash.cmake
 #include "mp7_overlays.hpp"
@@ -83,9 +84,11 @@ void EmitProgress(double fraction, std::string_view message)
             << std::flush;
 }
 
-// MP7_STRICT_SETUP=1: setup either leaves a fully native game or fails. setup.ok is
-// written only at the end, a failure has its own exit code, and Logs/setup.log says
-// why. Without it, setup behaves as before and the game falls back to the JIT.
+// Strict setup, the default (the game's program, MP7NativeHost, has no JIT): setup either
+// leaves a fully native game or fails. setup.ok and StaticRecompModules/module.ok are
+// written only at the end, a failure has its own exit code, and Logs/setup.log says why.
+// MP7_STRICT_SETUP=0 (development only, for the old runner): the old behaviour, where a
+// failed compile leaves setup.ok and the game falls back to the JIT.
 constexpr int kExitNoCompiler = 6;     // no usable compiler or recompiler next to setup
 constexpr int kExitCompileFailed = 7;  // recompiling, compiling or linking failed
 constexpr int kExitNoSpace = 8;        // the data folder is full or can't be written
@@ -94,7 +97,7 @@ bool StrictSetup()
 {
   static const bool strict = [] {
     const char* value = std::getenv("MP7_STRICT_SETUP");
-    return value && std::string_view(value) == "1";
+    return !(value && std::string_view(value) == "0");
   }();
   return strict;
 }
@@ -1389,7 +1392,8 @@ std::string ToolStamp(const Toolkit& kit)
 {
   std::error_code ec;
   std::string stamp =
-      mp7::OverlayAbiTag() + " generator=" MP7_GENERATOR_HASH " hooks=" +
+      "runtime-abi=" + std::to_string(STATICRECOMP_ABI_VERSION) + " " + mp7::OverlayAbiTag() +
+      " generator=" MP7_GENERATOR_HASH " hooks=" +
       (fs::is_regular_file(kit.hook_list, ec) ? mp7::Sha1OfFile(kit.hook_list) : "none");
   if (const std::string extra = ExtraCompilerFlags(); !extra.empty())
     stamp += " extra-cflags=[" + extra + "]";
@@ -1646,13 +1650,62 @@ bool WriteSetupStamp(const fs::path& file, bool native_main, bool native_overlay
   return static_cast<bool>(out);
 }
 
-// The last part of every successful setup: settings, both libraries and the stamp.
+// StaticRecompModules/module.ok: written last, only when both libraries are in place and
+// current; prepare.done lists it, so a failed or cancelled compile makes the launcher run
+// setup again instead of starting a game that can't run. It holds what decides the
+// native code: the runtime ABI, the generator version, the patch set and both libraries'
+// own stamps (which add the hook list, the compiler options and the game's code).
+fs::path ModuleStamp(const fs::path& data_dir)
+{
+  return data_dir / "StaticRecompModules" / "module.ok";
+}
+
+std::string ReadWholeFile(const fs::path& file)
+{
+  std::ifstream in(file, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+std::string ModuleStampText(const fs::path& exe_dir, const fs::path& data_dir)
+{
+  std::error_code ec;
+  const Toolkit kit(exe_dir);
+  const fs::path modules = data_dir / "StaticRecompModules";
+  return std::string("mp7-native-setup 1 runtime-abi=") + std::to_string(STATICRECOMP_ABI_VERSION) +
+         " generator=" MP7_GENERATOR_HASH " patches=" +
+         (fs::is_regular_file(kit.patch_table, ec) ? mp7::Sha1OfFile(kit.patch_table) : "none") +
+         "\nmodule: " + ReadStamp(modules / "gGP7E01_recomp.version") +
+         "\noverlays: " + ReadStamp(modules / "gGP7E01_overlays.version") + "\n";
+}
+
+// Written next to the libraries and renamed into place, so it is never half-written.
+bool WriteModuleStamp(const fs::path& file, const std::string& text)
+{
+  std::error_code ec;
+  const fs::path part = fs::path(file).concat(".building");
+  {
+    std::ofstream out(part, std::ios::binary | std::ios::trunc);
+    out << text;
+    out.close();
+    if (!out)
+      return false;
+  }
+  fs::rename(part, file, ec);
+  return !ec;
+}
+
+// The last part of every successful setup: settings, both libraries and the stamps.
 int FinishSetup(const fs::path& exe_dir, const fs::path& data_dir, const fs::path& game_dir,
                 const BuildOptions& options, std::string_view message)
 {
   std::error_code ec;
   const fs::path setup_stamp = SetupStamp(data_dir);
   fs::remove(setup_stamp, ec);
+  // What the last setup left, to tell an update that rebuilt something from one that
+  // found everything current ("Already set up").
+  const fs::path module_stamp = ModuleStamp(data_dir);
+  const std::string old_module_stamp = ReadWholeFile(module_stamp);
+  fs::remove(module_stamp, ec);
 
   WriteGameSettings(data_dir, game_dir / "sys" / "main.dol");
   EnsureFourGameCubePorts(data_dir);
@@ -1714,6 +1767,18 @@ int FinishSetup(const fs::path& exe_dir, const fs::path& data_dir, const fs::pat
     return code;
   }
 
+  // Both libraries are current: module.ok first, then setup.ok.
+  std::string module_text;
+  if (native_main && native_overlays)
+  {
+    module_text = ModuleStampText(exe_dir, data_dir);
+    if (!WriteModuleStamp(module_stamp, module_text))
+    {
+      std::cerr << "Can't write to the game's data folder. Check that the drive isn't full.\n";
+      SetupLog("can't write StaticRecompModules/module.ok");
+      return StrictSetup() ? kExitNoSpace : 1;
+    }
+  }
   if (!WriteSetupStamp(setup_stamp, native_main, native_overlays))
   {
     std::cerr << "Can't write to the game's data folder. Check that the drive isn't full.\n";
@@ -1722,6 +1787,10 @@ int FinishSetup(const fs::path& exe_dir, const fs::path& data_dir, const fs::pat
   }
   SetupLog(std::string("setup finished: main=") + (native_main ? "native" : "jit") +
            " overlays=" + (native_overlays ? "native" : "jit"));
+  // "Already set up" only when the native code was current; an update that rebuilt it
+  // says so.
+  if (message == "Already set up" && (module_text.empty() || module_text != old_module_stamp))
+    message = "Setup complete (native code updated)";
   SetProgressStage(0.0, 1.0);
   EmitProgress(1.0, message);
   return 0;
@@ -1755,12 +1824,13 @@ int WriteOverlayCode(const fs::path& exe_dir, const fs::path& game_dir, const fs
 void PrintUsage()
 {
   std::cerr << "usage: MP7RecompPrepare --data <recompdata-dir> [--game=<disc-or-folder>] [--force] [--skip-recomp]\n"
-               "       [--skip-overlays]  don't recompile the overlays; they run on the JIT\n"
+               "       [--skip-overlays]  don't recompile the overlays (only with MP7_STRICT_SETUP=0)\n"
                "       [--jobs <n>]       compile this many files at once\n"
                "       MP7RecompPrepare --game=<extracted folder> --write-overlay-code <empty folder>\n"
                "                          only write the overlays' C code, for tests\n"
-               "       MP7_STRICT_SETUP=1: no JIT fallback. setup.ok only when everything is\n"
-               "       native; exit 6 = no compiler, 7 = compile failed, 8 = no space; Logs/setup.log\n";
+               "       Strict by default (no JIT fallback): setup.ok and StaticRecompModules/module.ok\n"
+               "       only when everything is native; exit 6 = no compiler, 7 = compile failed,\n"
+               "       8 = no space; Logs/setup.log. MP7_STRICT_SETUP=0: the old JIT fallback (development)\n";
 }
 }  // namespace
 

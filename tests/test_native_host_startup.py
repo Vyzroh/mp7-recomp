@@ -417,8 +417,16 @@ class ExitCodeTableTest(unittest.TestCase):
         for code in self.HOST_ONLY.values():
             if code:
                 self.assertNotIn(str(code), manifest)
+        # The manifest explains exactly the host's codes: none of the old runner's extra ones.
+        self.assertEqual(sorted(manifest, key=int), [str(c) for c in sorted(self.LAUNCHER_CODES.values())])
         # the native-miss message is the one about reporting the native-miss file
         self.assertIn("native-miss", manifest["4"])
+
+    def test_alert_exits_0_in_a_window(self):
+        # A player's session (--window) never ends in an error just for an alert; 9 is headless only.
+        import re
+        main = (self.SRC / "main.cpp").read_text(encoding="utf-8")
+        self.assertRegex(main, r"if \(s_alerted && result == 0\) \{\s+if \(windowed\) \{[^}]*return gp7::kExitOk;")
 
     def test_host_sources_use_the_names_not_numbers(self):
         import re
@@ -430,6 +438,38 @@ class ExitCodeTableTest(unittest.TestCase):
         netplay = (self.SRC / "netplay.hpp").read_text(encoding="utf-8")
         for m in re.findall(r"constexpr int k\w+ = (.+?);", netplay):
             self.assertTrue(m.startswith("kExit"), m)
+
+
+class ManifestStartsTheNativeHostTest(unittest.TestCase):
+    """recomplauncher.json starts MP7NativeHost the way main.cpp's lookup mode expects."""
+
+    def setUp(self):
+        self.manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+
+    def test_start_program_and_args(self):
+        start = self.manifest["start"]
+        self.assertEqual(start["program"], ["MP7NativeHost.exe", "MP7NativeHost"])
+        self.assertEqual(start["args"], ["--game", "{data}/Game", "--user-dir", "{data}", "--window"])
+        # no --module: the host finds both libraries in {data}/StaticRecompModules (exit 3 if missing)
+        self.assertNotIn("--module", start["args"])
+        self.assertNotIn("--allow-interpreter", start["args"])
+
+    def test_every_setting_arg_is_a_host_flag(self):
+        main = (REPO_ROOT / "tools" / "gp7runtime" / "src" / "main.cpp").read_text(encoding="utf-8")
+        args = set(self.manifest["start"]["args"])
+        for setting in self.manifest["settings"]:
+            for choice in setting.get("choices", []):
+                args.update(choice.get("args", []))
+        for arg in sorted(a for a in args if a.startswith("--")):
+            self.assertIn(f'arg == "{arg}"', main, arg)
+
+    def test_prepare_done_needs_both_libraries(self):
+        self.assertIn("{data}/StaticRecompModules/module.ok", self.manifest["prepare"]["done"])
+
+    def test_netplay_help_says_tcp(self):
+        play_mode = next(s for s in self.manifest["settings"] if s["id"] == "play_mode")
+        self.assertIn("TCP", play_mode["help"])
+        self.assertNotIn("UDP", play_mode["help"])
 
 
 if __name__ == "__main__":

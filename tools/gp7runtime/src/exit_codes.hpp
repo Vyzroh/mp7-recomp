@@ -1,8 +1,10 @@
 #pragma once
 
-// Every exit code MP7NativeHost returns. 1-5 and 10-18 are the numbers the launcher
-// explains in recomplauncher.json "exit_codes" (tests/test_native_host_startup.py checks
-// this table against it); kAlert has no launcher message.
+// Every exit code MP7NativeHost returns. All but 0 and 9 are the numbers the launcher
+// explains in recomplauncher.json "exit_codes", and that table has no others
+// (tests/test_native_host_startup.py checks both ways). kExitAlert has no launcher message:
+// only headless runs (tests, batches) return it; with --window an alert in an otherwise
+// clean run is logged and the exit code is 0.
 namespace gp7 {
 
 enum ExitCode : int {
@@ -12,7 +14,7 @@ enum ExitCode : int {
   kExitNativeCodeMissing = 3,  // the native module or overlay library doesn't load or fit
   kExitNativeMiss = 4,       // run time: the guest reached code that isn't recompiled
   kExitStartAtNotReached = 5,  // closed before --start-at's target
-  kExitAlert = 9,            // an [alert] was raised during an otherwise clean run (no launcher message)
+  kExitAlert = 9,            // an [alert] in an otherwise clean headless run (0 with --window)
   kExitNetUnreachable = 10,  // couldn't connect, or the handshake didn't come
   kExitNetMismatch = 12,     // the other side's game, module, overlays or settings differ
   kExitNetDesync = 17,       // guest RAM differs

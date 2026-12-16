@@ -850,7 +850,14 @@ int Run(int argc, char **argv) {
     std::fprintf(stderr, "[native] --start-at: the target wasn't reached; exit code %d\n", gp7::kExitStartAtNotReached);
     return gp7::kExitStartAtNotReached;
   }
+  // A player's session (--window) that ended normally exits 0 even after an alert, so the
+  // launcher shows no error; the [alert] lines stay in Logs/host.log. Headless runs (tests,
+  // batches) still fail with 9.
   if (s_alerted && result == 0) {
+    if (windowed) {
+      std::fprintf(stderr, "[native] an alert was raised (see [alert] lines); exit code 0 in a window\n");
+      return gp7::kExitOk;
+    }
     std::fprintf(stderr, "[native] an alert was raised (see [alert] lines); exit code %d\n", gp7::kExitAlert);
     return gp7::kExitAlert;
   }

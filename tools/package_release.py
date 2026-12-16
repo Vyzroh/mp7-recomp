@@ -6,19 +6,25 @@ Produces:
     dist/MP7Recomp-v<version>-Linux-x64.tar.xz (on Linux)
 
 Every archive places `recomplauncher.json` at the top level alongside the
-portable binaries (`MP7Recomp`, `MP7RecompRunner`, `MP7RecompPrepare`, `Sys/`,
-and on Windows the `MP7RecompPortable` point-and-click setup).
+portable binaries: `MP7NativeHost` (the game's program, which the manifest starts),
+`MP7RecompPrepare` and `dolrecomp` (setup), `Sys/` (the host reads `Sys/GC/dsp_coef.bin`),
+and on Windows the `MP7RecompPortable` point-and-click setup, which also starts the host.
+The old Dolphin-based runner (`MP7RecompRunner`) and its launcher (`MP7Recomp`) are not
+shipped: the finished product has no hybrid build and no JIT (owner decision 2026-12-15);
+they stay development tools in build/mg.
 The C compiler that players' setup needs (Zig) is bundled in `zig/`, so that setup
 works offline. Strictly excludes any disc image, DOL/REL, extracted `Game/`, compiled
 game code (`gGP7E01_recomp.*`, `gGP7E01_overlays.*`), or `recompdata/`.
 
 Usage:
     python tools/package_release.py --version 0.1.0 --zig path/to/unpacked/zig
+    python tools/package_release.py --version 0.1.0 --no-zig --out-dir work/package-test/<new>
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import json
 import platform
 import stat
@@ -48,6 +54,14 @@ FORBIDDEN_NAMES = {
 }
 # Compiled game code, with any extension.
 FORBIDDEN_STEMS = {"ggp7e01_recomp", "ggp7e01_overlays"}
+# Staged installs that packaging must never write into (the owner plays from them).
+PROTECTED_DIRS = (DIST_DIR / "MP7Recomp", DIST_DIR / "MP7Recomp-hybrid-2026-12-13")
+# The programs of the archive (without .exe), executable in a tar.
+PROGRAMS = ("MP7NativeHost", "MP7RecompPrepare", "dolrecomp")
+# Libraries a program may load from its own folder; each one it names must be shipped
+# next to it. Today's build links all of them statically (MP7NativeHost names none).
+LOCAL_DLLS = (b"sdl3.dll", b"cubeb.dll", b"rl_achievements.dll", b"gp7video.dll",
+              b"gp7audio.dll", b"zlib1.dll", b"libzstd.dll")
 ZIG_VERSION = "0.14.0"  # what MP7RecompPrepare expects
 # Zig's own license and those of the parts it brings along. All have to stay in the archive.
 ZIG_LICENSES = (
@@ -132,24 +146,53 @@ def audit_windows_binaries(files: list[tuple[Path, str]]) -> None:
                 raise RuntimeError(f"{arc} was built with MinGW and needs {', '.join(found)}; build with MSVC")
 
 
+def imported_dlls(data: bytes) -> set[str]:
+    """The DLL names a PE file's import tables list (a byte scan: names are NUL-terminated)."""
+    return {m.group(1).decode().lower()
+            for m in re.finditer(rb"(?<![\w.\-])([A-Za-z0-9_\-.]{1,60}\.[dD][lL][lL])\x00", data)}
+
+
+def audit_program_libraries(files: list[tuple[Path, str]]) -> None:
+    """Every non-system DLL that a shipped program names must be shipped next to it."""
+    shipped = {Path(arc).name.lower() for _, arc in files}
+    for src, arc in files:
+        if not arc.lower().endswith(".exe"):
+            continue
+        names = imported_dlls(src.read_bytes())
+        missing = sorted(name for name in names
+                         if name.encode() in LOCAL_DLLS and name not in shipped)
+        if missing:
+            raise RuntimeError(f"{arc} needs {', '.join(missing)}, which the archive doesn't ship")
+
+
+def check_output_folder(out_dir: Path) -> Path:
+    """The archive's folder: never one of the owner's staged installs."""
+    out_dir = out_dir.resolve()
+    for protected in PROTECTED_DIRS:
+        protected = protected.resolve()
+        if out_dir == protected or protected in out_dir.parents:
+            raise RuntimeError(f"Refusing to write into {protected}: it is a staged install")
+    return out_dir
+
+
 def collect_release_files() -> list[tuple[Path, str]]:
     exe = ".exe" if platform.system() == "Windows" else ""
     files: list[tuple[Path, str]] = [
         (MANIFEST_PATH, "recomplauncher.json"),
         (REPO_ROOT / "LICENSE", "LICENSE"),
     ]
-    for name in (
-        f"MP7Recomp{exe}",
-        f"MP7RecompRunner{exe}",
-        f"MP7RecompPrepare{exe}",
-        f"dolrecomp{exe}",
-    ):
+    for name in (f"{program}{exe}" for program in PROGRAMS):
         p = BUILD_DIR / name
         if not p.is_file():
             raise FileNotFoundError(
-                f"Missing built binary: {p}. Run `python setup.py` first."
+                f"Missing built binary: {p}. Build the gp7-native, mp7-prepare and dolrecomp targets first."
             )
         files.append((p, name))
+    # Libraries the host loads from its folder (none today: everything is linked in).
+    for dll in LOCAL_DLLS:
+        p = BUILD_DIR / dll.decode()
+        if exe and p.is_file():
+            files.append((p, p.name))
 
     # Point-and-click portable setup (Windows only).
     if exe:
@@ -212,6 +255,8 @@ def main() -> int:
     zig.add_argument("--no-zig", action="store_true",
                      help="leave the compiler out; players' setup then has to download it")
     ap.add_argument("--skip-schema", action="store_true", help="Skip online JSON schema check")
+    ap.add_argument("--out-dir", type=Path, metavar="FOLDER",
+                    help="where the archive goes (default dist/; never a staged install in dist/)")
     args = ap.parse_args()
 
     print("==> Validating recomplauncher.json")
@@ -222,14 +267,16 @@ def main() -> int:
         files += collect_zig_files(args.zig)
     audit_archive_entries([arc for _, arc in files])
     audit_windows_binaries(files)
+    audit_program_libraries(files)
 
-    DIST_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir = check_output_folder(args.out_dir or DIST_DIR)
+    out_dir.mkdir(parents=True, exist_ok=True)
     ver = args.version.lstrip("v")
     sys_name = platform.system()
     arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
 
     if sys_name == "Windows":
-        out_path = DIST_DIR / f"MP7Recomp-v{ver}-Windows-{arch}.zip"
+        out_path = out_dir / f"MP7Recomp-v{ver}-Windows-{arch}.zip"
         with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             for src, arc in files:
                 zf.write(src, arc)
@@ -237,8 +284,8 @@ def main() -> int:
             audit_archive_entries(zf.namelist())
     else:
         os_tag = "macOS" if sys_name == "Darwin" else "Linux"
-        out_path = DIST_DIR / f"MP7Recomp-v{ver}-{os_tag}-{arch}.tar.xz"
-        programs = {"MP7Recomp", "MP7RecompRunner", "MP7RecompPrepare", "dolrecomp", "zig/zig"}
+        out_path = out_dir / f"MP7Recomp-v{ver}-{os_tag}-{arch}.tar.xz"
+        programs = {*PROGRAMS, "zig/zig"}
 
         def keep_runnable(info: tarfile.TarInfo) -> tarfile.TarInfo:
             if info.name in programs:
