@@ -5,12 +5,14 @@
 
 #include <chrono>
 #include <cstdio>
+#include <vector>
 #include <filesystem>
 #include <thread>
 
 #include "gp7video/video_core.hpp"
 #include "gp7video/video_host.hpp"
 #include "precise_sleep.hpp"
+#include "shader_cache.hpp"
 #include "thread_placement.hpp"
 #include "window_sdl.hpp"
 
@@ -91,6 +93,8 @@ public:
       std::error_code ec;  // the renderer creates only the last folder of its cache path
       std::filesystem::create_directories(user / "Cache" / "Shaders", ec);
       options.user_dir = user.generic_string() + "/";
+      // The seed's pipelines are compiled with the known ones before the game starts.
+      MergeShaderSeed(ShaderSeed(), user);
     }
     if (window) {
       const std::string kind = window->Kind();
@@ -106,6 +110,8 @@ public:
     options.on_gpu_thread_start = [] { PlaceThisThread(ThreadRole::Gpu); };
     if (!gp7video::Init(m_host, options))
       return false;
+    if (!user_dir.empty())
+      UpdateShaderStamp(std::filesystem::absolute(user_dir), gp7video::GetShaderCacheInfo());
     m_core.SetVideoCounter([] {
       const gp7video::VideoCounts counts = gp7video::GetVideoCounts();
       return Core::VideoCounts{counts.swaps, counts.presented, static_cast<std::uint64_t>(counts.shaders)};
@@ -149,7 +155,86 @@ private:
   Gp7VideoHost m_host;
 };
 
+// The renderer's host for a precompile run: no guest runs, so nothing is scheduled or drawn.
+class PrecompileHost final : public gp7video::VideoHost {
+public:
+  std::uint8_t *GuestRam() override { return m_ram.data(); }
+  std::uint32_t GuestRamSize() override { return static_cast<std::uint32_t>(m_ram.size()); }
+  void SetInterrupt(std::uint32_t, bool) override {}
+  void ScheduleEvent(std::int64_t, EventCallback, void *, std::uint64_t, bool) override {}
+  void ForceSafePoint() override {}
+  std::uint64_t GuestTicks() override { return 0; }
+  std::uint32_t TicksPerSecond() override { return Machine::kCyclesPerSecond; }
+  TimePoint HostTimeForTicks(std::int64_t) override { return std::chrono::steady_clock::now(); }
+  void SleepUntil(TimePoint) override {}
+  float ViAspectRatio() override { return 4.0f / 3.0f; }
+  std::uint32_t ViRefreshNumerator() override { return 60000; }
+  std::uint32_t ViRefreshDenominator() override { return 1001; }
+
+private:
+  std::vector<std::uint8_t> m_ram = std::vector<std::uint8_t>(24u << 20);
+};
+
 } // namespace
+
+int PrecompileShaders(const std::string &backend, const std::string &user_dir, const std::string &aspect,
+                      const VideoOptions &graphics) {
+  if (user_dir.empty()) {
+    std::fprintf(stderr, "--precompile-shaders needs --user-dir\n");
+    return 1;
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  std::printf("progress 0.000 Preparing shaders (%s)\n", backend.c_str());
+  const std::filesystem::path user = std::filesystem::absolute(user_dir);
+  std::error_code ec;
+  std::filesystem::create_directories(user / "Cache" / "Shaders", ec);
+  MergeShaderSeed(ShaderSeed(), user);
+
+  gp7video::InitOptions options;
+  options.backend = backend;
+  options.aspect = aspect;
+  options.efb_scale = graphics.efb_scale;
+  options.msaa = graphics.msaa;
+  options.ssaa = graphics.ssaa;
+  options.anisotropy_log2 = graphics.anisotropy_log2;
+  options.scaling_filter = graphics.scaling_filter;
+  options.vsync = graphics.vsync;
+  options.shader_mode = graphics.shader_mode;
+  options.user_dir = user.generic_string() + "/";
+  options.dual_core = false;
+  options.precompile_shaders = true;
+  std::size_t last = static_cast<std::size_t>(-1);
+  options.shader_progress = [&last](std::size_t done, std::size_t total) {
+    if (done == last || total == 0)
+      return;
+    last = done;
+    // The bar's last 2% are for saving the caches.
+    std::printf("progress %.3f Preparing shaders: %zu of %zu\n",
+                0.98 * static_cast<double>(done) / static_cast<double>(total), done, total);
+  };
+  PrecompileHost host;
+  if (!gp7video::Init(host, options)) {
+    std::fprintf(stderr, "[shaders] the renderer (%s) didn't start; shaders are compiled at the first launch\n",
+                 backend.c_str());
+    return 1;
+  }
+  const double compile_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  UpdateShaderStamp(user, gp7video::GetShaderCacheInfo());
+  const int shaders = gp7video::GetVideoCounts().shaders;
+  gp7video::Shutdown();  // writes the driver's pipeline cache
+  std::uintmax_t bytes = 0;
+  for (const auto &entry : std::filesystem::recursive_directory_iterator(user / "Cache", ec))
+    if (entry.is_regular_file(ec))
+      bytes += entry.file_size(ec);
+  const double total_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::printf("[shaders] precompiled for %s: %d shaders, %.1f s compiling, %.1f s total, cache %.1f MB\n",
+              backend.c_str(), shaders, compile_s, total_s, static_cast<double>(bytes) / (1024.0 * 1024.0));
+  const gp7video::UidCacheFormat format = gp7video::GetUidCacheFormat();
+  std::printf("[shaders] pipeline lists: version %u, records %zu and %zu bytes (uidcache, uberuidcache)\n",
+              format.version, format.record_size, format.uber_record_size);
+  std::printf("progress 1.000 Shaders ready\n");
+  return 0;
+}
 
 std::unique_ptr<VideoPort> MakeGp7Video(Core &core, const std::string &backend, Window *window,
                                         bool gpu_thread, const std::string &user_dir,

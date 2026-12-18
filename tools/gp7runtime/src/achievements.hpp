@@ -15,8 +15,8 @@ public:
   Achievements &operator=(const Achievements &) = delete;
 
   // `ram`/`size`: the guest's MEM1 buffer. `casual`: a reason that makes the run casual
-  // ("start-at"); null for none. Returns true if it is active.
-  bool Start(const std::uint8_t *ram, std::uint32_t size, const char *casual);
+  // ("start-at"); null for none. `casual2`: a second one ("cheats"). Returns true if it is active.
+  bool Start(const std::uint8_t *ram, std::uint32_t size, const char *casual, const char *casual2 = nullptr);
   // Once per VI field, on the guest thread.
   void Frame();
   void Shutdown();

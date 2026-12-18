@@ -22,4 +22,10 @@ std::unique_ptr<VideoPort> MakeGp7Video(Core &core, const std::string &backend, 
                                         bool fps_overlay = false,
                                         const VideoOptions &graphics = {});
 
+// --precompile-shaders: starts the renderer without a window or game, compiles every pipeline
+// the caches in <user_dir>/Cache know (after merging the shader seed, SetShaderSeed), writes the
+// caches and stops. Prints `progress <0-1> <text>` lines as setup does. 0 on success.
+int PrecompileShaders(const std::string &backend, const std::string &user_dir, const std::string &aspect,
+                      const VideoOptions &graphics);
+
 } // namespace gp7

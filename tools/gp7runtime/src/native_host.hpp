@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "achievements.hpp"
+#include "cheats.hpp"
 #include "core.hpp"
 #include "mp7_host.hpp"
 #include "mp7_start_at_core.hpp"
@@ -65,7 +66,13 @@ public:
   // Recomp Achievements (not in netplay; a no-op without RL_SESSION). Call once, before
   // Run; the library is polled at every VI field and stopped by ShutdownAchievements().
   bool StartAchievements() {
-    return m_achievements.Start(m_core.Ram(), m_core.RamSize(), m_start_at ? "start-at" : nullptr);
+    return m_achievements.Start(m_core.Ram(), m_core.RamSize(), m_start_at ? "start-at" : nullptr,
+                                m_cheats && m_cheats->Any() ? "cheats" : nullptr);
+  }
+  // Player cheat codes (cheats.hpp), applied first at every VI field. Null for none.
+  void SetCheats(cheats::Engine *engine) {
+    m_cheats = engine;
+    m_core.SetFieldHook(OnField, this);
   }
   void ShutdownAchievements() { m_achievements.Shutdown(); }
 
@@ -108,7 +115,14 @@ public:
   // Slot A is a folder of save files, <user>/GC/USA/Card A/, as the runner's
   // default; without a user folder there is no card.
   bool SlotAIsGciFolder() override { return !m_user.empty(); }
-  std::string GciFolder() override { return (m_user / "GC" / "USA" / "Card A").string() + '/'; }
+  std::string GciFolder() override {
+    return (m_card_folder.empty() ? m_user / "GC" / "USA" / "Card A" : m_card_folder).string() + '/';
+  }
+  // Netplay save sync (card_sync.hpp): the joiner plays on a session copy of the host's
+  // card in `folder` (its own Card A is left alone) and with the host's settings memory.
+  void UseCardFolder(std::filesystem::path folder) { m_card_folder = std::move(folder); }
+  void SetSram(const std::array<u8, 64> &sram) { m_sram = sram; }
+  const std::array<u8, 64> &Sram() const { return m_sram; }
   int MemoryCardSizeSetting() override { return 4; }
   bool SaveDataWritable() override { return !m_user.empty(); }
   bool GciFolderCurrentGameOnly() override { return true; }
@@ -131,6 +145,7 @@ private:
   std::deque<Event> m_events;  // stable addresses: each is its own context
   std::array<u8, 64> m_sram{};
   std::filesystem::path m_user;
+  std::filesystem::path m_card_folder;  // netplay joiner: the session copy; empty: Card A
 
   struct Press {
     u64 begin = 0, end = 0;
@@ -161,6 +176,7 @@ private:
   u16 m_start_buttons = 0;  // held by --start-at on port 1
   bool m_start_failed = false;
   Achievements m_achievements;
+  cheats::Engine *m_cheats = nullptr;
   static void OnField(void *context, u64 field);
   // This side's pad at a local port for a field: window, replay script.
   GCPadStatus LocalPad(u32 port, u64 field);

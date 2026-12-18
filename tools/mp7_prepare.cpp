@@ -355,19 +355,76 @@ void EnsureDefaultControllerConfig(const fs::path& data_dir)
 #endif
 }
 
+// {data}/GameSettings/GP7E01.ini holds the per-disc StaticRecompIdlePC and the player's
+// own cheat codes ([Gecko], [ActionReplay] and their _Enabled lists, read by
+// MP7NativeHost). Only the StaticRecompIdlePC line is written; everything else in the
+// file is kept, so running setup again never loses a player's codes.
 void WriteGameSettings(const fs::path& data_dir, const fs::path& main_dol)
 {
   const std::uint32_t idle_pc = DetectSdkIdlePc(main_dol).value_or(kDefaultIdlePc);
   const fs::path ini_path = data_dir / "GameSettings" / "GP7E01.ini";
-  std::ofstream out(ini_path, std::ios::trunc);
-  if (!out)
-    return;
-  // Keep only the per-disc StaticRecompIdlePC here so bundled Sys/GameSettings/GP7E01.ini
-  // continues to own Core & Video tunings across app updates.
-  out << "# GP7E01 - Mario Party 7 (USA)\n"
-      << "[Core]\n"
-      << "StaticRecompIdlePC = 0x" << std::uppercase << std::hex << std::setw(8)
-      << std::setfill('0') << idle_pc << "\n";
+  std::ostringstream idle_line;
+  idle_line << "StaticRecompIdlePC = 0x" << std::uppercase << std::hex << std::setw(8)
+            << std::setfill('0') << idle_pc;
+
+  std::vector<std::string> lines;
+  {
+    std::ifstream in(ini_path);
+    for (std::string line; std::getline(in, line);)
+    {
+      if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+      lines.push_back(line);
+    }
+  }
+  const auto trimmed = [](const std::string& line) {
+    const size_t first = line.find_first_not_of(" \t");
+    const size_t last = line.find_last_not_of(" \t");
+    return first == std::string::npos ? std::string() : line.substr(first, last - first + 1);
+  };
+  const auto is_idle_key = [&](const std::string& line) {
+    const std::string t = trimmed(line);
+    const size_t eq = t.find('=');
+    return eq != std::string::npos && trimmed(t.substr(0, eq)) == "StaticRecompIdlePC";
+  };
+  // Drop old StaticRecompIdlePC lines anywhere; put the new one first in [Core].
+  std::vector<std::string> out_lines;
+  bool placed = false;
+  for (const std::string& line : lines)
+  {
+    if (is_idle_key(line))
+      continue;
+    out_lines.push_back(line);
+    if (!placed && trimmed(line) == "[Core]")
+    {
+      out_lines.push_back(idle_line.str());
+      placed = true;
+    }
+  }
+  if (!placed)
+  {
+    std::vector<std::string> head;
+    if (out_lines.empty())
+      head.push_back("# GP7E01 - Mario Party 7 (USA)");
+    head.push_back("[Core]");
+    head.push_back(idle_line.str());
+    out_lines.insert(out_lines.begin(), head.begin(), head.end());
+  }
+
+  std::error_code ec;
+  fs::create_directories(ini_path.parent_path(), ec);
+  const fs::path part = fs::path(ini_path).concat(".building");
+  {
+    std::ofstream out(part, std::ios::binary | std::ios::trunc);
+    if (!out)
+      return;
+    for (const std::string& line : out_lines)
+      out << line << "\n";
+    out.close();
+    if (!out)
+      return;
+  }
+  fs::rename(part, ini_path, ec);
 }
 
 bool IsValidExtractedMp7(const fs::path& game_dir)
@@ -1660,6 +1717,97 @@ fs::path ModuleStamp(const fs::path& data_dir)
   return data_dir / "StaticRecompModules" / "module.ok";
 }
 
+// The last step: MP7NativeHost --precompile-shaders compiles the renderer's shaders for
+// config.ini's backend and options (with the shader seed next to it) into {data}/Cache, so the
+// first visit of each scene doesn't stall. Its progress lines are passed on. Not a setup failure:
+// without it the game compiles them before its first start (Dolphin's progress screen).
+// MP7_SETUP_SHADERS=0 skips it.
+void PrecompileShaders(const fs::path& exe_dir, const fs::path& data_dir)
+{
+  if (const char* value = std::getenv("MP7_SETUP_SHADERS"); value && std::string_view(value) == "0")
+    return;
+#if defined(_WIN32)
+  const fs::path host = exe_dir / "MP7NativeHost.exe";
+#else
+  const fs::path host = exe_dir / "MP7NativeHost";
+#endif
+  std::error_code ec;
+  if (!fs::is_regular_file(host, ec))
+  {
+    SetupLog("shaders: MP7NativeHost not found next to setup; compiled at the first launch");
+    return;
+  }
+  const fs::path log_file = data_dir / "Logs" / "shader_precompile.log";
+  fs::create_directories(log_file.parent_path(), ec);
+  const std::string cmd = "\"" + host.string() + "\" --precompile-shaders --user-dir \"" +
+                          fs::absolute(data_dir, ec).string() + "\"";
+  EmitProgress(0.0, "Preparing shaders");
+  const auto t0 = std::chrono::steady_clock::now();
+  bool ok = false;
+#if defined(_WIN32)
+  std::wstring wcmd = fs::path(cmd).wstring();
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  HANDLE hlog = CreateFileW(log_file.wstring().c_str(), GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  if (hlog != INVALID_HANDLE_VALUE)
+  {
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = hlog;
+    si.hStdError = hlog;
+  }
+  PROCESS_INFORMATION pi{};
+  DWORD exit_code = 1;
+  if (CreateProcessW(nullptr, wcmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                     exe_dir.wstring().c_str(), &si, &pi))
+  {
+    // Pass on the host's "progress <0-1> <text>" lines while it runs.
+    std::ifstream log(log_file, std::ios::binary);
+    std::string pending;
+    bool running = true;
+    while (running)
+    {
+      running = WaitForSingleObject(pi.hProcess, 200) == WAIT_TIMEOUT;
+      log.clear();
+      char buffer[4096];
+      while (log.read(buffer, sizeof(buffer)), log.gcount() > 0)
+        pending.append(buffer, static_cast<std::size_t>(log.gcount()));
+      std::size_t end;
+      while ((end = pending.find('\n')) != std::string::npos)
+      {
+        std::string line = pending.substr(0, end);
+        pending.erase(0, end + 1);
+        if (!line.empty() && line.back() == '\r')
+          line.pop_back();
+        if (line.rfind("progress ", 0) == 0)
+        {
+          const std::size_t space = line.find(' ', 9);
+          if (space != std::string::npos)
+            EmitProgress(std::strtod(line.c_str() + 9, nullptr), line.substr(space + 1));
+        }
+      }
+    }
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+  if (hlog != INVALID_HANDLE_VALUE)
+    CloseHandle(hlog);
+  ok = exit_code == 0;
+#else
+  ok = RunLoggedCommand(cmd, exe_dir, log_file, false);
+#endif
+  const double seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  SetupLog(ok ? "shaders: precompiled in " + std::to_string(static_cast<int>(seconds)) + " s" :
+                "shaders: precompile failed (see Logs/shader_precompile.log); compiled at the "
+                "first launch");
+}
+
 std::string ReadWholeFile(const fs::path& file)
 {
   std::ifstream in(file, std::ios::binary);
@@ -1791,6 +1939,11 @@ int FinishSetup(const fs::path& exe_dir, const fs::path& data_dir, const fs::pat
   // says so.
   if (message == "Already set up" && (module_text.empty() || module_text != old_module_stamp))
     message = "Setup complete (native code updated)";
+  if (native_main && native_overlays)
+  {
+    SetProgressStage(0.99, 1.0);
+    PrecompileShaders(exe_dir, data_dir);
+  }
   SetProgressStage(0.0, 1.0);
   EmitProgress(1.0, message);
   return 0;
@@ -1912,10 +2065,10 @@ int RunSetup(int argc, char** argv)
                 << ". Check that the drive isn't full and that the folder can be written.\n";
       return kExitNoSpace;
     }
-    SetupLog("setup started (MP7_STRICT_SETUP=1), data folder " + data_dir.string());
+    SetupLog("setup started (strict), data folder " + data_dir.string());
     if (skip_recomp || skip_overlays)
     {
-      std::cerr << "--skip-recomp and --skip-overlays can't be used with MP7_STRICT_SETUP=1\n";
+      std::cerr << "--skip-recomp and --skip-overlays need MP7_STRICT_SETUP=0 (development only): the game has no JIT\n";
       SetupLog("refused: --skip-recomp or --skip-overlays");
       return 2;
     }

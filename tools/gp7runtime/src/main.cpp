@@ -57,6 +57,7 @@
 #include "audio_gp7.hpp"
 #include "Common/MsgHandler.h"
 #include "boot.hpp"
+#include "cheats.hpp"
 #include "exit_codes.hpp"
 #include "core.hpp"
 #include "devices.hpp"
@@ -71,6 +72,7 @@
 #include "gp7video/video_core.hpp"
 #include "lobby_sdl.hpp"
 #include "thread_placement.hpp"
+#include "shader_cache.hpp"
 #include "video_gp7.hpp"
 #include "window_sdl.hpp"
 #endif
@@ -90,9 +92,57 @@ constexpr int kCouldNotStart = gp7::kExitCouldNotStart;
 constexpr int kBadGame = gp7::kExitBadGame;
 constexpr int kNativeCodeMissing = gp7::kExitNativeCodeMissing;
 
+// The config.ini a portable install starts with: the same keys and values as recomplauncher.json's
+// config[0].ensure (tests/test_default_config.py checks they match). Written only when absent.
+constexpr const char* kDefaultConfigIni =
+    "[Video]\n"
+    "resolution=1280x720\n"
+    "backend=Vulkan\n"
+    "fullscreen=true\n"
+    "show_fps_in_title=false\n"
+    "vsync=false\n"
+    "shader_mode=hybrid\n"
+    "aspect_ratio=auto\n"
+    "antialiasing=none\n"
+    "anisotropic_filtering=default\n"
+    "scaling_filter=default\n"
+    "\n"
+    "[Netplay]\n"
+    "nickname=Player\n"
+    "address=127.0.0.1\n"
+    "port=2626\n"
+    "buffer=auto\n"
+    "\n"
+    "[Core]\n"
+    "native_overlays=true\n";
+
+void WriteDefaultConfig(const std::filesystem::path& user) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::create_directories(user, ec);
+  const fs::path tmp = user / "config.ini.tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    out << kDefaultConfigIni;
+    if (!out.good()) {
+      std::fprintf(stderr, "could not write the default config.ini\n");
+      return;
+    }
+  }
+  fs::rename(tmp, user / "config.ini", ec);
+  if (ec) {
+    std::fprintf(stderr, "could not write the default config.ini: %s\n", ec.message().c_str());
+    fs::remove(tmp, ec);
+  } else {
+    std::printf("[native] wrote the default config.ini\n");
+  }
+}
+
 int Usage() {
   std::fprintf(stderr,
-               "usage: MP7NativeHost --game <folder> --module <file> [--native-overlays <file>]\n"
+               "usage: MP7NativeHost --game <folder> [--module <file>] [--native-overlays <file>]\n"
+               "       (--module is optional: the host finds it in {user}/StaticRecompModules or next to\n"
+               "        the program)  [--no-mic]  [--netplay-port <port>]\n"
                "       [--native-io <parts>] [--user-dir <folder>] [--seconds <n>]\n"
                "       [--deterministic] [--rtc <seconds since 2000>] [--pace]\n"
                "       [--watchdog <seconds, 0 = off>] [--audio <none|cubeb|sdl>] [--no-gpu-thread]\n"
@@ -107,7 +157,10 @@ int Usage() {
                "       [--netplay-menu | --netplay-host [<port>] | --netplay-join [<address:port>]]\n"
                "       [--netplay-delay <fields|auto>] [--netplay-check <fields>]\n"
                "       [--netplay-nickname <name>]  (config.ini Netplay/address, port, nickname, buffer\n"
-               "        are the defaults; flags win)\n");
+               "        are the defaults; flags win)\n"
+               "       [--precompile-shaders]  (with --user-dir: compile the shader caches for config.ini's\n"
+               "        backend and options, then exit; no game)\n"
+               "       [--shader-seed <folder>]  (pipeline lists to merge, default <exe dir>/ShaderSeed)\n");
   return kCouldNotStart;
 }
 
@@ -318,6 +371,52 @@ std::filesystem::path FindModule(const std::filesystem::path &user, const std::f
   return {};
 }
 
+// Player cheat codes from {user}/GameSettings/GP7E01.ini (Dolphin's file and format).
+// Writes into main.dol's recompiled code or a linked REL's code are refused.
+void LoadCheats(gp7::cheats::Engine &engine, const gp7::Core &core, const std::string &user) {
+  if (user.empty())
+    return;
+  const std::filesystem::path ini = std::filesystem::path(user) / "GameSettings" / "GP7E01.ini";
+  std::ifstream in(ini);
+  if (!in)
+    return;
+  std::vector<std::string> messages;
+  const std::vector<gp7::cheats::Code> codes = gp7::cheats::ParseIni(in, &messages);
+  for (const std::string &m : messages)
+    std::fprintf(stderr, "%s\n", m.c_str());
+  std::vector<gp7::cheats::Range> fixed;
+  if (const StaticRecompModuleDesc *desc = core.Module()) {
+    const auto add = [&fixed](const StaticRecompRange *r, std::uint32_t n) {
+      for (std::uint32_t i = 0; r && i < n; ++i)
+        fixed.push_back({r[i].start & 0x1FFFFFFFu, r[i].end & 0x1FFFFFFFu});
+    };
+    add(desc->code_ranges, desc->num_code_ranges);
+    add(desc->chunk_ranges, desc->num_chunk_ranges);
+  }
+  engine.SetFixedCode(std::move(fixed));
+  engine.SetLinkedCode(gp7::cheats::LinkedRelCode);
+  engine.Load(codes);
+  if (engine.Any())
+    std::fprintf(stderr, "[codes] %zu code(s) on from GameSettings/GP7E01.ini\n", engine.ActiveCount());
+}
+
+// Code mods (.mgm) were the runner's; their hooks need the emulator's fallback to
+// interpreted code, which the native host doesn't have. Say so instead of ignoring them.
+void ReportMods(const std::string &user, const std::filesystem::path &exe_dir) {
+  std::vector<std::filesystem::path> folders{exe_dir / "Mods"};
+  if (!user.empty())
+    folders.push_back(std::filesystem::path(user) / "Mods");
+  for (const std::filesystem::path &folder : folders) {
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::directory_iterator(folder, ec)) {
+      const std::string name = entry.path().filename().string();
+      if (name.find(".mgm") != std::string::npos)
+        std::fprintf(stderr, "[mods] %s: code mods (.mgm) aren't supported by the recompiled version; not loaded\n",
+                     name.c_str());
+    }
+  }
+}
+
 // The overlay library: {user}/StaticRecompModules, then the module's folder.
 std::filesystem::path FindOverlays(const std::filesystem::path &user, const std::filesystem::path &module) {
   namespace fs = std::filesystem;
@@ -386,6 +485,8 @@ int Run(int argc, char **argv) {
   bool aspect_set = false, audio_set = false, mute = false, netplay_port_set = false;
   int volume = 100;  // --volume <0-100>
   bool fps_overlay = false;  // --fps-overlay: on-screen FPS and frame times (F10 toggles)
+  bool precompile_shaders = false;  // --precompile-shaders: compile the shader caches and exit
+  std::string shader_seed;          // --shader-seed <folder>, else <exe dir>/ShaderSeed
   int fullscreen_flag = -1, show_fps_flag = -1;  // -1: config.ini decides
   gp7::RunOptions run;
   int players = 1;
@@ -432,6 +533,8 @@ int Run(int argc, char **argv) {
     else if (arg == "--no-fullscreen") fullscreen_flag = 0;
     else if (arg == "--show-fps") show_fps_flag = 1;
     else if (arg == "--fps-overlay") fps_overlay = true;
+    else if (arg == "--precompile-shaders") precompile_shaders = true;
+    else if (arg == "--shader-seed") shader_seed = value();
     else if (arg == "--no-show-fps") show_fps_flag = 0;
     // The runner's flags the launcher still passes: nothing to do here.
     else if (arg == "--no-mic") no_mic = true;
@@ -497,6 +600,8 @@ int Run(int argc, char **argv) {
   // command-line flags win.
   moderngekko::frontend::ConfigResult config;
   bool have_config = false;
+  if (!user.empty() && !fs::exists(fs::path(user) / "config.ini", ec))
+    WriteDefaultConfig(fs::path(user));
   if (!user.empty() && fs::is_regular_file(fs::path(user) / "config.ini", ec)) {
     config = moderngekko::frontend::LoadConfig(user, false);
     if (!config) {
@@ -604,7 +709,7 @@ int Run(int argc, char **argv) {
 
   const bool fullscreen = fullscreen_flag >= 0 ? fullscreen_flag == 1 : have_config && config.fullscreen;
   const bool show_fps = show_fps_flag >= 0 ? show_fps_flag == 1 : have_config && config.show_fps_in_title;
-  if (windowed && video_backend.empty())
+  if ((windowed || precompile_shaders) && video_backend.empty())
     video_backend = HostBackend(have_config ? config.graphics_backend : "Vulkan");
   // Dolphin's backend names are case-sensitive and an unknown one quietly picks the default
   // (D3D11 on Windows), so `--video vulkan` used to run on D3D: match without case, else stop.
@@ -644,6 +749,11 @@ int Run(int argc, char **argv) {
               video_backend.empty() ? "none" : video_backend.c_str(), audio.c_str(), fullscreen, show_fps,
               netplay_options.port);
 
+#ifdef GP7RUNTIME_WITH_GP7VIDEO
+  gp7::SetShaderSeed(gp7::FindShaderSeed(shader_seed, exe_dir));
+  if (precompile_shaders)  // no game: only the renderer and the caches in {user}/Cache
+    return gp7::PrecompileShaders(video_backend, user, aspect, graphics);
+#endif
   if (game.empty() && !user.empty())
     game = DefaultGame(user, exe_dir).string();
   if (game.empty()) {
@@ -765,6 +875,11 @@ int Run(int argc, char **argv) {
     host.StartAt(start_at, players);
   const std::string native_io = parts;
   gp7::Install(host, std::move(options));
+  gp7::cheats::Engine cheats;
+  LoadCheats(cheats, core, user);
+  if (cheats.Any())
+    host.SetCheats(&cheats);
+  ReportMods(user, exe_dir);
 
   std::unique_ptr<gp7::Netplay> netplay;
   if (netplay_on) {
@@ -778,7 +893,7 @@ int Run(int argc, char **argv) {
     // nickname and the address are not in it: they can differ.
     const auto describe = [&](int delay) {
       std::string text;
-      text += "protocol=gp7-netplay 1\n";
+      text += "protocol=gp7-netplay 2\n";
       text += "game_id=" + std::string(desc->game_id) + "\n";
       text += "game_sys=" + Hex(HashFolder(std::filesystem::path(game) / "sys", true)) + "\n";
       text += "game_files=" + Hex(HashFolder(std::filesystem::path(game) / "files", false)) + "\n";
@@ -788,7 +903,13 @@ int Run(int argc, char **argv) {
       text += "patch_set=" + std::string(aspect == "16:9" ? "16:9 Widescreen" : "none") + "\n";
       text += "aspect=" + aspect + "\n";
       text += "native_io=" + native_io + "\n";
-      text += "video=" + (video_backend.empty() ? std::string("none") : video_backend) + "\n";
+      // Not the GPU backend: with a GPU renderer guest RAM doesn't depend on it (EFB and XFB
+      // copies stay in VRAM, gp7video's video_core.cpp), so each player picks their own
+      // (Vulkan, D3D12, D3D11). Dolphin's Null backend and no renderer write different RAM.
+      const std::string video_class = video_backend == "Vulkan" || video_backend == "D3D12" || video_backend == "D3D"
+                                          ? std::string("gpu")
+                                          : video_backend.empty() ? std::string("none") : video_backend;
+      text += "video=" + video_class + "\n";
       text += "deterministic=1 rtc=" + std::to_string(rtc) + "\n";
       text += "input_delay=" + std::to_string(delay) +
               " ram_check=" + std::to_string(netplay_options.hash_interval) + "\n";
@@ -796,16 +917,68 @@ int Run(int argc, char **argv) {
       char seconds[32];
       std::snprintf(seconds, sizeof(seconds), "%.3f", run.seconds);
       text += "seconds=" + std::string(seconds) + "\n";
-      text += "card=" + (user.empty() ? std::string("none") : Hex(HashFolder(host.GciFolder(), true))) + "\n";
+      // The cheat codes that run (cheats.hpp): one side with a code would change game memory.
+      const std::string codes = cheats.Describe();
+      text += "codes=" + (codes.empty() ? std::string("none")
+                                        : Hex(gp7::Netplay::HashRam(
+                                              reinterpret_cast<const std::uint8_t *>(codes.data()), codes.size()))) +
+              "\n";
+      // The card each side will play with: the host's own, the joiner's session copy of it
+      // (read back from the disk, so this also proves the copy is byte-identical).
+      std::string card_line = "none";
+      if (host.SlotAIsGciFolder()) {
+        gp7::card_sync::Card card;
+        card.present = true;
+        std::string card_error;
+        card_line = gp7::card_sync::Collect(host.GciFolder(), desc->game_id, &card.files, &card_error)
+                        ? Hex(gp7::card_sync::Hash(card)) + " files=" + std::to_string(card.files.size())
+                        : "unreadable (" + card_error + ")";
+      }
+      text += "card=" + card_line + "\n";
+      text += "sram=" + Hex(gp7::Netplay::HashRam(host.Sram().data(), host.Sram().size())) + "\n";
       std::fprintf(stderr, "netplay: compatibility fingerprint %s\n",
                    Hex(gp7::Netplay::HashRam(reinterpret_cast<const std::uint8_t *>(text.data()), text.size())).c_str());
       return text;
     };
     netplay = std::make_unique<gp7::Netplay>(netplay_options);
+    // Save sync (card_sync.hpp): the host sends its card and settings memory; the joiner
+    // plays on a copy in {user}/GC/Netplay/Card A (emptied at every session), so its own
+    // saves stay as they are and nothing written in netplay reaches them. The host plays
+    // on its own card as always (saves made in netplay are kept on the host only).
+    gp7::Netplay::CardExchange exchange;
+    exchange.collect = [&](gp7::card_sync::Card *card) {
+      card->present = host.SlotAIsGciFolder();
+      card->sram = host.Sram();
+      std::string card_error;
+      if (card->present && !gp7::card_sync::Collect(host.GciFolder(), desc->game_id, &card->files, &card_error)) {
+        std::fprintf(stderr, "netplay: can't send the memory card: %s\n", card_error.c_str());
+        return false;
+      }
+      return true;
+    };
+    exchange.apply = [&](const gp7::card_sync::Card &card) {
+      host.SetSram(card.sram);
+      if (!card.present || user.empty()) {
+        if (card.present)
+          std::fprintf(stderr, "netplay: the host has a memory card; this side needs a user folder (--user-dir)\n");
+        return true;  // the card lines differ unless neither side has a card
+      }
+      const fs::path session = fs::path(user) / "GC" / "Netplay" / "Card A";
+      std::string card_error;
+      if (!gp7::card_sync::WriteFolder(session, card.files, &card_error)) {
+        std::fprintf(stderr, "netplay: can't make the session copy of the memory card: %s\n", card_error.c_str());
+        return false;
+      }
+      host.UseCardFolder(session);
+      std::fprintf(stderr, "netplay: playing on the host's memory card (copy in %s; your own saves are not used)\n",
+                   session.string().c_str());
+      return true;
+    };
+    netplay->SetCardExchange(std::move(exchange));
     int code = 0;
     if (!netplay->Connect(describe, &code)) {
       if (code == gp7::netplay_exit::kMismatch)
-        std::fprintf(stderr, "netplay: refused: not the same game, module, overlays or settings; exit code %d\n", code);
+        std::fprintf(stderr, "netplay: refused: not the same game, module, overlays, settings or cheat codes; exit code %d\n", code);
       else
         std::fprintf(stderr, "netplay: no connection; exit code %d\n", code);
       return code;
@@ -836,6 +1009,18 @@ int Run(int argc, char **argv) {
     for (std::uint32_t at : {0x00307FA0u, 0x003084A0u, 0x0039DFA0u})
       std::fprintf(stderr, "[ram] %08X: %08X %08X %08X %08X\n", at, Be32(core, at),
                    Be32(core, at + 4), Be32(core, at + 0x10000), Be32(core, at + 0x30000));
+  }
+  // GP7_RAM_PEEK=<address>[,<address>...]: the 32-bit words there at the end (tests).
+  if (const char *peek = std::getenv("GP7_RAM_PEEK")) {
+    for (const char *p = peek; *p;) {
+      char *end = nullptr;
+      const std::uint32_t at = static_cast<std::uint32_t>(std::strtoul(p, &end, 16));
+      if (end == p)
+        break;
+      if ((at & 0x1FFFFFFFu) + 4 <= core.RamSize())
+        std::fprintf(stderr, "[ram] %08X: %08X\n", at, Be32(core, at & 0x1FFFFFFFu));
+      p = *end == ',' ? end + 1 : end;
+    }
   }
   mp7::host::Registry::PrintStats();
   std::fprintf(stderr, "[native] %.2f s real time\n", real);

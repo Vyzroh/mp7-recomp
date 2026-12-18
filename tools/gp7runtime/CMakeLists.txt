@@ -30,6 +30,7 @@ add_executable(gp7-native
   src/boot.cpp
   src/native_host.cpp
   src/netplay.cpp
+  src/card_sync.cpp
   src/host_log.cpp
   src/sampler.cpp
   src/thread_placement.cpp
@@ -37,6 +38,9 @@ add_executable(gp7-native
   src/precise_sleep.cpp
   src/achievements.cpp
   src/video_options.cpp
+  # Player Gecko / Action Replay codes; Dolphin's AR decrypter (Common only).
+  src/cheats.cpp
+  ${GP7RUNTIME_DOLPHIN}/Source/Core/Core/Cheats/ARDecrypt.cpp
   # config.ini reader shared with the runner (uses only the standard library).
   ${GP7RUNTIME_ROOT}/lib/ModernGekko/tools/frontend_config.cpp
   src/audio_gp7.cpp
@@ -109,7 +113,45 @@ endif()
 # Off by default: it builds all of VideoCommon.
 option(GP7RUNTIME_WITH_GP7VIDEO "Native host draws through tools/gp7video" OFF)
 if(GP7RUNTIME_WITH_GP7VIDEO)
-  target_sources(gp7-native PRIVATE src/video_gp7.cpp src/window_sdl.cpp src/lobby_sdl.cpp)
+  target_sources(gp7-native PRIVATE src/video_gp7.cpp src/shader_cache.cpp src/window_sdl.cpp src/lobby_sdl.cpp)
   target_compile_definitions(gp7-native PRIVATE GP7RUNTIME_WITH_GP7VIDEO=1)
   target_link_libraries(gp7-native PRIVATE gp7video)
 endif()
+
+# Test of the cheat code parser and engine on a fake RAM (tests/test_cheat_codes.py runs it).
+add_executable(gp7-cheats-test
+  tests/cheats_test.cpp
+  src/cheats.cpp
+  ${GP7RUNTIME_DOLPHIN}/Source/Core/Core/Cheats/ARDecrypt.cpp)
+set_target_properties(gp7-cheats-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(gp7-cheats-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${GP7RUNTIME_DOLPHIN}/Source/Core")
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+  target_compile_definitions(gp7-cheats-test PRIVATE _ARCH_64=1)
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|amd64|AMD64")
+  target_compile_definitions(gp7-cheats-test PRIVATE _M_X86_64=1)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+  target_compile_definitions(gp7-cheats-test PRIVATE _M_ARM_64=1)
+endif()
+if(WIN32)
+  target_compile_definitions(gp7-cheats-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  if(MSVC)
+    target_compile_options(gp7-cheats-test PRIVATE /Zc:preprocessor)
+  endif()
+endif()
+target_link_libraries(gp7-cheats-test PRIVATE common)
+
+# Test of the netplay save sync framing and folder copy (tests/test_card_sync.py runs it).
+add_executable(gp7-card-sync-test tests/card_sync_test.cpp src/card_sync.cpp)
+set_target_properties(gp7-card-sync-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(gp7-card-sync-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

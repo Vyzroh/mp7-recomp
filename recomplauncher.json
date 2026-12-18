@@ -337,20 +337,11 @@
     "logs": [
       { "path": "{data}/Logs" }
     ],
-    "mods": [
-      { "path": "{data}/Mods" }
-    ],
     "cache": [
       { "path": "{data}/Cache/Shaders" }
     ]
   },
   "actions": [
-    {
-      "id": "mods",
-      "label": "Open Mods Folder",
-      "help": "Drop .mgm code mod packages here.",
-      "open": "mods"
-    },
     {
       "id": "logs",
       "label": "Open Logs Folder",
@@ -390,7 +381,7 @@
     "4": "The game reached a part that isn't recompiled yet. Please report the newest native-miss file in the Logs folder.",
     "5": "The game was closed before it reached the chosen starting point.",
     "10": "Netplay: the host couldn't be reached. Check the address, the port and the host's firewall.",
-    "12": "Netplay: your release, game files, settings or mods differ from the host's. Use the same release, game copy and mods.",
+    "12": "Netplay: your release, game files, settings or cheat codes differ from the host's. Use the same release, game copy and codes.",
     "17": "Netplay: the players' games went out of sync. Start the game again together.",
     "18": "Netplay: the connection to the other player was lost."
   }
