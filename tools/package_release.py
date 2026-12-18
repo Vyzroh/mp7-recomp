@@ -278,6 +278,13 @@ def collect_release_files() -> list[tuple[Path, str]]:
                 files.append((item, rel))
 
     files.append((REPO_ROOT / "config" / "overlay_patches.txt", "recomp-sdk/overlay_patches.txt"))
+    # The shader seed: the game's GX pipeline states (no driver binaries, no game assets).
+    # MP7NativeHost --precompile-shaders (run at the end of setup) compiles them so scenes
+    # don't stutter the first time; the host looks in <exe dir>/ShaderSeed.
+    seed = sorted((REPO_ROOT / "config" / "ShaderSeed").glob("GP7E01.*uidcache"))
+    if len(seed) != 2:
+        raise FileNotFoundError("config/ShaderSeed must hold GP7E01.uidcache and GP7E01.uberuidcache")
+    files += [(item, f"ShaderSeed/{item.name}") for item in seed]
     hook_list = REPO_ROOT / "config" / "hle_functions.txt"
     if hook_list.is_file():
         files.append((hook_list, "recomp-sdk/hle_functions.txt"))

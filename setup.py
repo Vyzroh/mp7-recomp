@@ -544,6 +544,11 @@ def _populate_stage(stage: Path, module_path: Path, game_dir: Path, game_ini: Pa
     if overlays:
         shutil.copy2(overlays, stage / overlays.name)
 
+    # The shader seed, as in the release archive (tools/package_release.py).
+    seed_src = REPO_ROOT / "config" / "ShaderSeed"
+    if seed_src.is_dir():
+        shutil.copytree(seed_src, stage / "ShaderSeed")
+
     sys_dst = stage / "Sys"
     shutil.copytree(build_mg / "Sys", sys_dst)
     shutil.copy2(game_ini, sys_dst / "GameSettings" / "GP7E01.ini")
@@ -567,14 +572,14 @@ def _populate_stage(stage: Path, module_path: Path, game_dir: Path, game_ini: Pa
 
 
 def _program_entries(folder: Path) -> list[Path]:
-    """The program files of an install: exes, libraries, Sys/, the manifest, staged-by.txt.
+    """The program files of an install: exes, libraries, Sys/, ShaderSeed/, the manifest, staged-by.txt.
     Never user/ and never default-game.txt."""
     entries = []
     for item in sorted(folder.iterdir()):
         if item.name in ("user", "default-game.txt"):
             continue
         if item.is_dir():
-            if item.name == "Sys":
+            if item.name in ("Sys", "ShaderSeed"):
                 entries.append(item)
         elif (item.suffix.lower() in PROGRAM_SUFFIXES
               or item.name in ("recomplauncher.json", "staged-by.txt", "Play.bat")

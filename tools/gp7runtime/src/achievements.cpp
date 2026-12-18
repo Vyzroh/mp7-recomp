@@ -30,7 +30,7 @@ std::uint32_t ReadGuestRam(std::uint32_t address, std::uint8_t *buffer, std::uin
 
 }  // namespace
 
-bool Achievements::Start(const std::uint8_t *ram, std::uint32_t size, const char *casual) {
+bool Achievements::Start(const std::uint8_t *ram, std::uint32_t size, const char *casual, const char *casual2) {
   const char *session = std::getenv("RL_SESSION");
   const char *test = std::getenv("RL_ACH_TEST");
   if ((!session || !*session) && (!test || !*test))
@@ -41,6 +41,8 @@ bool Achievements::Start(const std::uint8_t *ram, std::uint32_t size, const char
   rl_ach_init("gc", ReadGuestRam, nullptr);
   if (casual)
     rl_ach_casual(casual);
+  if (casual2)
+    rl_ach_casual(casual2);
   m_active = true;
   return true;
 }

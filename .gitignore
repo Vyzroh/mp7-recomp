@@ -67,3 +67,4 @@ Thumbs.db
 # Shader caches the renderer writes into the working folder
 /*.cache
 *.uidcache
+!config/ShaderSeed/*.uidcache

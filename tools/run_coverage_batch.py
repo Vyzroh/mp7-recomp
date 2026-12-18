@@ -45,6 +45,7 @@ def limit_for(entry: str) -> int:
 
 
 NATIVE_HOST = False  # --host native
+KEEP_CACHES = False  # --keep-caches
 VIDEO_CACHE = play_native.FOLDER / "video-cache"  # shader caches copied into each entry
 
 
@@ -176,6 +177,12 @@ def run_entry(base: list, entry: str, seconds: int, aspect: str) -> dict:
         native = code == 0 and "[alert]" not in text and "no native code" not in text
         if "[alert]" in text:
             result = "alert"
+    if KEEP_CACHES and NATIVE_HOST:
+        # For tools/merge_shader_seed.py: the pipeline lists this entry recorded.
+        for name in ("GP7E01.uidcache", "GP7E01.uberuidcache"):
+            if (user / "Cache" / name).is_file():
+                (folder / "Cache").mkdir(exist_ok=True)
+                shutil.copy2(user / "Cache" / name, folder / "Cache" / name)
     if native and result in ("finished", "time limit"):
         # Only the log and the pictures are worth keeping.
         shutil.rmtree(user, ignore_errors=True)
@@ -213,13 +220,17 @@ def main() -> int:
                         help="runner (default) or native: MP7NativeHost with its renderer")
     parser.add_argument("--video", default="Vulkan",
                         help="renderer for --host native, default %(default)s")
+    parser.add_argument("--keep-caches", action="store_true",
+                        help="native host: keep each entry's pipeline lists in <folder>/<entry>/Cache "
+                             "(input for tools/merge_shader_seed.py)")
     parser.add_argument("--folder", type=Path, help="for the results, default %(default)s",
                         default=FOLDER)
     options = parser.parse_args()
     FOLDER = options.folder.resolve()
 
     entries = options.entries or [*play_native.starts(), *EXTRA]
-    global NATIVE_HOST
+    global NATIVE_HOST, KEEP_CACHES
+    KEEP_CACHES = options.keep_caches
     base = play_native.native_command()
     if not base:
         return 1
@@ -230,7 +241,7 @@ def main() -> int:
             print(f"error: {host} is missing; build the target gp7-native", file=sys.stderr)
             return 1
         base = [host, *base[1:], "--video", options.video]
-        base += ["--native-io", options.native_io or "all,audio"]
+        base += ["--native-io", options.native_io or "all,audio", "--mute", "--no-mic"]
     elif options.native_io:
         base += ["--native-io", options.native_io]
     FOLDER.mkdir(parents=True, exist_ok=True)

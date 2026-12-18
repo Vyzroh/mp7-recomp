@@ -46,6 +46,11 @@
 
 #include "internal.hpp"
 
+namespace VideoCommon
+{
+extern std::function<void(size_t, size_t)> g_gp7_shader_progress;  // ShaderCache.cpp
+}
+
 namespace gp7video
 {
 namespace
@@ -209,6 +214,24 @@ bool Init(VideoHost& host, const InitOptions& options)
     Config::SetBase(Config::GFX_HACK_EFB_EMULATE_FORMAT_CHANGES, true);
     Config::SetBase(Config::GFX_SAFE_TEXTURE_CACHE_COLOR_SAMPLES, 512);
     Config::SetBase(Config::GFX_ENABLE_GPU_TEXTURE_DECODING, true);
+    // Point-sampled indirect texture lookups sample the centre of the fixed-point cell. Plain
+    // Dolphin can round an integer coordinate on a texel boundary of a non-power-of-2 indirect
+    // map down to the previous texel (the hardware does not). The dialogue and HUD frames are
+    // tilemaps drawn that way (a 36x6 map for the board dialogue) and lost single columns or
+    // rows, e.g. the line through the portrait. Video only, no RAM effect.
+    Config::SetBase(Config::GFX_HACK_INDIRECT_TEXEL_CENTER, true);
+    // Nothing the GPU computes may reach guest RAM, so netplay players can use different
+    // GPUs and backends (the RAM check compares MEM1): EFB and XFB copies stay in VRAM (their
+    // RAM is zeroed / filled with a fixed pattern, TextureCacheBase::Uninitialize*Memory),
+    // CPU EFB peeks, bounding box and perf queries are off. These are Dolphin's defaults
+    // (and the runner's GP7E01.ini); pinned here so no layer changes them. Dolphin's Null
+    // backend has no copy to VRAM, so it writes copies to RAM and differs (tests only).
+    Config::SetBase(Config::GFX_HACK_SKIP_EFB_COPY_TO_RAM, true);
+    Config::SetBase(Config::GFX_HACK_SKIP_XFB_COPY_TO_RAM, true);
+    Config::SetBase(Config::GFX_HACK_DISABLE_COPY_TO_VRAM, false);
+    Config::SetBase(Config::GFX_HACK_EFB_ACCESS_ENABLE, false);
+    Config::SetBase(Config::GFX_HACK_BBOX_ENABLE, false);
+    Config::SetBase(Config::GFX_PERF_QUERIES_ENABLE, false);
     SetPerformanceOverlay(options.performance_overlay);
     // As the runner (dolphin_runtime.cpp): Dolphin's default compiles each new shader
     // while the frame waits, which stalls every scene change. Ubershaders draw until the
@@ -220,8 +243,10 @@ bool Init(VideoHost& host, const InitOptions& options)
     Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE,
                     skip ? ShaderCompilationMode::AsynchronousSkipRendering :
                            ShaderCompilationMode::AsynchronousUberShaders);
+    // A precompile run waits without a window too (it reports progress through
+    // options.shader_progress, see VideoCommon::g_gp7_shader_progress), also in async_skip.
     Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING,
-                    !skip && options.window != WindowKind::Headless);
+                    options.precompile_shaders || (!skip && options.window != WindowKind::Headless));
     Config::SetBase(Config::GFX_SHADER_COMPILER_THREADS, -1);
     Config::SetBase(Config::GFX_SHADER_PRECOMPILER_THREADS, -1);
 
@@ -280,6 +305,16 @@ bool Init(VideoHost& host, const InitOptions& options)
   system.GetProcessorInterface().RegisterMMIO(state.mmio.get(), kPiBase);
 
   AsyncRequests::GetInstance()->SetPassthrough(!options.dual_core);
+
+  // The backend's Initialize compiles the known pipelines (InitializeShaderCache).
+  VideoCommon::g_gp7_shader_progress = nullptr;
+  if (options.precompile_shaders && options.window == WindowKind::Headless)
+    VideoCommon::g_gp7_shader_progress =
+        options.shader_progress ? options.shader_progress : [](std::size_t, std::size_t) {};
+  struct ClearProgress
+  {
+    ~ClearProgress() { VideoCommon::g_gp7_shader_progress = nullptr; }
+  } clear_progress;
 
   bool ok = false;
   if (options.dual_core)

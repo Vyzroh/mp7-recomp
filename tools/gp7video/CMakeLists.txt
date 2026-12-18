@@ -74,6 +74,7 @@ add_library(gp7video STATIC
   src/gpfifo.cpp
   src/system.cpp
   src/video_core.cpp
+  src/shader_cache_info.cpp
   ${_gp7video_core_reuse}
   ${_gp7video_videocommon}
   ${_gp7video_backends}

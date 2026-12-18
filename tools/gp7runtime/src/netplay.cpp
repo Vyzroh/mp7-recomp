@@ -296,6 +296,8 @@ bool Netplay::Connect(const std::function<std::string(int delay)> &describe, int
     if (!m_options.host)
       std::fprintf(stderr, "netplay: round trip %.1f ms\n", m_rtt * 1000);
   }
+  if (!ExchangeCard(exit_code))
+    return false;
   const std::string description = describe(m_options.delay);
   if (!Send(kHello, std::vector<std::uint8_t>(description.begin(), description.end())))
     return false;
@@ -322,6 +324,73 @@ bool Netplay::Connect(const std::function<std::string(int delay)> &describe, int
                m_options.host ? "host (ports 1, 3, 4)" : "joined (port 2)", m_options.delay,
                m_options.hash_interval);
   *exit_code = 0;
+  return true;
+}
+
+bool Netplay::ExchangeCard(int *exit_code) {
+  // The host's card goes to the joiner before the descriptions, so their card lines
+  // (built from the files each side will play with) can be compared.
+  if (m_options.host) {
+    card_sync::Card card;
+    if (m_card.collect && !m_card.collect(&card)) {
+      *exit_code = netplay_exit::kMismatch;
+      return false;
+    }
+    std::size_t bytes = 0;
+    for (const card_sync::File &file : card.files) {
+      if (!Send(kCardFile, card_sync::EncodeFile(file)))
+        return false;
+      bytes += file.data.size();
+    }
+    if (!Send(kCardDone, card_sync::EncodeDone(card)))
+      return false;
+    std::fprintf(stderr, "netplay: sent the memory card to the other player (%s%zu files, %zu bytes)\n",
+                 card.present ? "" : "no card, ", card.files.size(), bytes);
+    return true;
+  }
+  card_sync::Card card;
+  std::size_t bytes = 0;
+  for (;;) {
+    Type type;
+    std::vector<std::uint8_t> payload;
+    if (!Receive(&type, &payload)) {
+      std::fprintf(stderr, "netplay: the connection was lost during the save sync\n");
+      return false;
+    }
+    std::string error;
+    if (type == kCardFile) {
+      card_sync::File file;
+      if (!card_sync::DecodeFile(payload, &file, &error)) {
+        std::fprintf(stderr, "netplay: save sync: %s\n", error.c_str());
+        *exit_code = netplay_exit::kMismatch;
+        return false;
+      }
+      bytes += file.data.size();
+      card.files.push_back(std::move(file));
+      continue;
+    }
+    if (type != kCardDone) {
+      std::fprintf(stderr, "netplay: no save sync from the host (is the other side the same version?)\n");
+      *exit_code = netplay_exit::kMismatch;
+      return false;
+    }
+    std::uint32_t count = 0;
+    std::uint64_t hash = 0;
+    if (!card_sync::DecodeDone(payload, &card, &count, &hash, &error) || count != card.files.size() ||
+        hash != card_sync::Hash(card)) {
+      std::fprintf(stderr, "netplay: save sync: %s\n",
+                   error.empty() ? "the memory card didn't arrive intact" : error.c_str());
+      *exit_code = netplay_exit::kMismatch;
+      return false;
+    }
+    break;
+  }
+  std::fprintf(stderr, "netplay: received the host's memory card (%s%zu files, %zu bytes)\n",
+               card.present ? "" : "no card, ", card.files.size(), bytes);
+  if (m_card.apply && !m_card.apply(card)) {
+    *exit_code = netplay_exit::kMismatch;
+    return false;
+  }
   return true;
 }
 

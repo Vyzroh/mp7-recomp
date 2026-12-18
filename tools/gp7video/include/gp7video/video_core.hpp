@@ -2,6 +2,7 @@
 // What the native host calls: VideoCommon and a backend, with no Dolphin Core underneath.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -58,6 +59,12 @@ struct InitOptions
   std::string shader_mode = "hybrid";
   // Runs first on the GPU thread (dual-core only), e.g. to choose its CPU core.
   std::function<void()> on_gpu_thread_start;
+  // Precompile run: Init compiles every known pipeline (shader caches, .uidcache and
+  // .uberuidcache in <user_dir>/Cache) and returns when all are done, also without a window.
+  // `shader_progress(completed, total)` is then called about 30 times a second instead of
+  // drawing Dolphin's progress screen.
+  bool precompile_shaders = false;
+  std::function<void(std::size_t completed, std::size_t total)> shader_progress;
 };
 
 // Starts the renderer. In dual-core mode this spawns the GPU thread and returns once the
@@ -113,4 +120,28 @@ struct VideoCounts
   int shaders = 0;
 };
 VideoCounts GetVideoCounts();
+
+// What the shader cache files are tied to, after Init. Dolphin names them
+// <api>-<kind>[-<game id>]-<host config>.cache in <user_dir>/Cache/Shaders: `api` is "Vulkan" or
+// "D3D" (D3D11 and D3D12 share it), `host_config` is the 8-digit hex of the renderer's shader
+// host config (GPU features and graphics options). `device` names the GPU and driver (Vulkan:
+// name, vendor/device id, pipeline cache UUID; D3D: adapter and driver version)
+// and `uid_version` the pipeline UID format; the driver files are only valid for that device.
+struct ShaderCacheInfo
+{
+  std::string backend, api, host_config, device;
+  unsigned uid_version = 0;
+};
+ShaderCacheInfo GetShaderCacheInfo();
+
+// Layout of the GPU-independent pipeline lists in <user_dir>/Cache: <game id>.uidcache
+// (specialised pipelines, Dolphin's) and <game id>.uberuidcache (uber pipelines, gp7's). Both are
+// a u32 magic, a u32 version and then fixed-size records.
+struct UidCacheFormat
+{
+  std::uint32_t version = 0;
+  std::uint32_t magic = 0, uber_magic = 0;
+  std::size_t record_size = 0, uber_record_size = 0;
+};
+UidCacheFormat GetUidCacheFormat();
 }  // namespace gp7video

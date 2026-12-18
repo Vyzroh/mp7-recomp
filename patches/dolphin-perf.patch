@@ -825,6 +825,31 @@ index f30654ce5d07c00a821e7e9481b8aad218f2bfd0..59211e46bb1a6bb0389e99e1b053c6be
    PowerPC/StaticRecomp/StaticRecompLockstep.cpp
    PowerPC/StaticRecomp/StaticRecompLockstep.h
    PowerPC/StaticRecomp/StaticRecompLockstep_Trampolines.cpp
+diff --git a/Source/Core/Core/Config/GraphicsSettings.cpp b/Source/Core/Core/Config/GraphicsSettings.cpp
+index fb7f6a872b8c959d49ba4816ba85f527376d9eae..17ca5d9c0fe9afdccca93bb321b632817b5b0311 100644
+--- a/Source/Core/Core/Config/GraphicsSettings.cpp
++++ b/Source/Core/Core/Config/GraphicsSettings.cpp
+@@ -212,6 +212,8 @@ const Info<u32> GFX_HACK_MISSING_COLOR_VALUE{{System::GFX, "Hacks", "MissingColo
+                                              0xFFFFFFFF};
+ const Info<bool> GFX_HACK_FAST_TEXTURE_SAMPLING{{System::GFX, "Hacks", "FastTextureSampling"},
+                                                 true};
++const Info<bool> GFX_HACK_INDIRECT_TEXEL_CENTER{{System::GFX, "Hacks", "IndirectTexelCenter"},
++                                                false};
+ #ifdef __APPLE__
+ const Info<bool> GFX_HACK_NO_MIPMAPPING{{System::GFX, "Hacks", "NoMipmapping"}, false};
+ #endif
+diff --git a/Source/Core/Core/Config/GraphicsSettings.h b/Source/Core/Core/Config/GraphicsSettings.h
+index 831e04422b8db25c6e2dd6d0b27493c358f9cf5f..c25da5ce537b50b1fcb8fa80ce4d1ba461d199b1 100644
+--- a/Source/Core/Core/Config/GraphicsSettings.h
++++ b/Source/Core/Core/Config/GraphicsSettings.h
+@@ -183,6 +183,7 @@ extern const Info<bool> GFX_HACK_VERTEX_ROUNDING;
+ extern const Info<bool> GFX_HACK_VI_SKIP;
+ extern const Info<u32> GFX_HACK_MISSING_COLOR_VALUE;
+ extern const Info<bool> GFX_HACK_FAST_TEXTURE_SAMPLING;
++extern const Info<bool> GFX_HACK_INDIRECT_TEXEL_CENTER;
+ #ifdef __APPLE__
+ extern const Info<bool> GFX_HACK_NO_MIPMAPPING;
+ #endif
 diff --git a/Source/Core/Core/HW/EXI/EXI.cpp b/Source/Core/Core/HW/EXI/EXI.cpp
 index ba3e88f80d24e46125a6609f3f06d2d962ba3c58..1d8bd6cc72bdb691ed88d32f48a7e705e6a869bf 100644
 --- a/Source/Core/Core/HW/EXI/EXI.cpp
@@ -1576,6 +1601,438 @@ index 3402fdae951b7ae8cde8ef4aab26ec2bb9108c5e..e50ed0df12b05d5fb0dcf684a998db49
    }
  }
  
+diff --git a/Source/Core/VideoCommon/PixelShaderGen.cpp b/Source/Core/VideoCommon/PixelShaderGen.cpp
+index 5ce120e9ff58c164e3dfc5468d9df3680e07ee9a..04a052c5351145fa9813cd533a6d6e834521968a 100644
+--- a/Source/Core/VideoCommon/PixelShaderGen.cpp
++++ b/Source/Core/VideoCommon/PixelShaderGen.cpp
+@@ -544,6 +544,40 @@ uint WrapCoord(int coord, uint wrap, int size) {{
+     }
+   }
+ 
++  // Indirect texture lookups go through sampleIndTexture. With indirect_texel_center the fast
++  // path samples a point-sampled indirect map at the centre of the fixed-point cell: uv / size
++  // alone can land a hair below an exact texel boundary for non-power-of-2 sizes, and nearest
++  // sampling then picks the previous texel, which the hardware (integer coordinates) never does.
++  // Linear-filtered lookups keep the plain coordinate.
++  if (host_config.indirect_texel_center && !host_config.manual_texture_sampling)
++  {
++    out.Write("\nint4 sampleIndTexture(uint texmap, in sampler2DArray tex, int2 uv, int layer) {{\n"
++              "  uint texmode0 = samp_texmode0(texmap);\n"
++              "  float centre = ({} == 0u && {} == 0u) ? 0.5 : 0.0;\n"
++              "  float size_s = float(" I_TEXDIMS "[texmap].x * 128);\n"
++              "  float size_t = float(" I_TEXDIMS "[texmap].y * 128);\n"
++              "  float3 coords = float3((float(uv.x) + centre) / size_s, (float(uv.y) + centre) / "
++              "size_t, layer);\n",
++              BitfieldExtract<&SamplerState::TM0::min_filter>("texmode0"),
++              BitfieldExtract<&SamplerState::TM0::mag_filter>("texmode0"));
++    if (!host_config.backend_sampler_lod_bias)
++    {
++      out.Write("  float lod_bias = float({}) / 256.0f;\n"
++                "  return iround(255.0 * texture(tex, coords, lod_bias));\n",
++                BitfieldExtract<&SamplerState::TM0::lod_bias>("texmode0"));
++    }
++    else
++    {
++      out.Write("  return iround(255.0 * texture(tex, coords));\n");
++    }
++    out.Write("}}\n");
++  }
++  else
++  {
++    out.Write("\n#define sampleIndTexture(texmap, tex, uv, layer) sampleTexture(texmap, tex, uv, "
++              "layer)\n");
++  }
++
+   out.Write("\nint4 sampleTexture(uint texmap, in sampler2DArray tex, int2 uv, int layer) {{\n");
+ 
+   if (!host_config.manual_texture_sampling)
+@@ -768,6 +802,8 @@ ShaderCode GeneratePixelShaderCode(APIType api_type, const ShaderHostConfig& hos
+ 
+   out.Write("\n#define sampleTextureWrapper(texmap, uv, layer) "
+             "sampleTexture(texmap, samp[texmap], uv, layer)\n");
++  out.Write("#define sampleIndTextureWrapper(texmap, uv, layer) "
++            "sampleIndTexture(texmap, samp[texmap], uv, layer)\n");
+ 
+   if (uid_data->ztest == EmulatedZ::ForcedEarly)
+   {
+@@ -1990,7 +2026,7 @@ void WriteFragmentBody(APIType api_type, const ShaderHostConfig& host_config,
+       out.Write("\ttempcoord = fixpoint_uv{} >> " I_INDTEXSCALE "[{}].{};\n", texcoord, i / 2,
+                 (i & 1) ? "zw" : "xy");
+ 
+-      out.Write("\tint3 iindtex{0} = sampleTextureWrapper({1}u, tempcoord, layer).abg;\n", i,
++      out.Write("\tint3 iindtex{0} = sampleIndTextureWrapper({1}u, tempcoord, layer).abg;\n", i,
+                 texmap);
+     }
+   }
+diff --git a/Source/Core/VideoCommon/ShaderCache.cpp b/Source/Core/VideoCommon/ShaderCache.cpp
+index 565e4f42f8d641858b755cda66e3a0633c0d7c9a..ec00aa62ad756c47e5fbbc50d88dec27ace5baed 100644
+--- a/Source/Core/VideoCommon/ShaderCache.cpp
++++ b/Source/Core/VideoCommon/ShaderCache.cpp
+@@ -3,6 +3,10 @@
+ 
+ #include "VideoCommon/ShaderCache.h"
+ 
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <functional>
+ #include <utility>
+ 
+ #include <fmt/format.h>
+@@ -31,6 +35,53 @@ std::unique_ptr<VideoCommon::ShaderCache> g_shader_cache;
+ 
+ namespace VideoCommon
+ {
++namespace
++{
++// GP7_SHADER_TIMING=1: prints every synchronous shader/pipeline creation on the video thread that
++// takes 1 ms or more (label, ms). Off: one cached getenv check per call.
++struct SyncCreateTimer
++{
++  explicit SyncCreateTimer(const char* label_) : label(label_)
++  {
++    if (Enabled())
++      start = std::chrono::steady_clock::now();
++  }
++  ~SyncCreateTimer()
++  {
++    if (!Enabled())
++      return;
++    const double ms =
++        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
++    if (ms >= 1.0)
++      std::fprintf(stderr, "[shader-sync] %s %.1f ms\n", label, ms);
++  }
++  static bool Enabled()
++  {
++    static const bool on = [] {
++      const char* v = std::getenv("GP7_SHADER_TIMING");
++      return v && *v && *v != '0';
++    }();
++    return on;
++  }
++  const char* label;
++  std::chrono::steady_clock::time_point start{};
++};
++}  // namespace
++
++// gp7: progress of WaitForAsyncCompiler for a precompile run without a window (completed, total).
++// When set, it replaces the ImGui "Compiling shaders" screen. Set by tools/gp7video.
++std::function<void(size_t, size_t)> g_gp7_shader_progress;
++
++// gp7: the list of uber pipelines the game used ({GameID}.uberuidcache next to the .uidcache).
++// Dolphin precompiles uber pipelines only for a dummy vertex format and fixed render states, so
++// every real one is created on the video thread at its first draw; with a cold driver cache that
++// takes 100-200 ms each (a visible stall at scene changes). The list is GPU independent like the
++// .uidcache, is loaded at start and compiled with the other known pipelines.
++namespace
++{
++constexpr u32 UBER_UID_CACHE_MAGIC = 0x44495555;  // UUID
++File::IOFile s_uber_uid_cache_file;
++}  // namespace
+ ShaderCache::ShaderCache() : m_api_type{APIType::Nothing}
+ {
+ }
+@@ -63,6 +114,8 @@ void ShaderCache::InitializeShaderCache()
+   {
+     LoadCaches();
+     LoadPipelineUIDCache();
++    if (g_ActiveConfig.UsingUberShaders())
++      LoadUberPipelineUIDCache();
+   }
+ 
+   // Queue ubershader precompiling if required.
+@@ -71,6 +124,41 @@ void ShaderCache::InitializeShaderCache()
+ 
+   // Compile all known UIDs.
+   CompileMissingPipelines();
++
++  // gp7: the GPU texture decoders are compiled from source at their first use (they have no
++  // disk cache), 2-10 ms each on the video thread, several at once when a scene loads; make
++  // them all here, while the async compiler works on the pipelines.
++  if (g_ActiveConfig.UseGPUTextureDecoding())
++  {
++    const auto start = std::chrono::steady_clock::now();
++    size_t count = 0;
++    for (const TextureFormat format :
++         {TextureFormat::I4, TextureFormat::I8, TextureFormat::IA4, TextureFormat::IA8,
++          TextureFormat::RGB565, TextureFormat::RGB5A3, TextureFormat::RGBA8, TextureFormat::C4,
++          TextureFormat::C8, TextureFormat::C14X2, TextureFormat::CMPR})
++    {
++      const auto* info = TextureConversionShaderTiled::GetDecodingShaderInfo(format);
++      if (!info)
++        continue;
++      if (info->palette_size == 0)
++      {
++        count += GetTextureDecodingShader(format, std::nullopt) != nullptr;
++        continue;
++      }
++      for (const TLUTFormat palette : {TLUTFormat::IA8, TLUTFormat::RGB565, TLUTFormat::RGB5A3})
++        count += GetTextureDecodingShader(format, palette) != nullptr;
++    }
++    INFO_LOG_FMT(VIDEO, "Compiled {} texture decoding shaders in {} ms", count,
++                 std::chrono::duration_cast<std::chrono::milliseconds>(
++                     std::chrono::steady_clock::now() - start)
++                     .count());
++    if (SyncCreateTimer::Enabled())
++      std::fprintf(stderr, "[shader-sync] startup: %zu texture decoding shaders %.1f ms\n", count,
++                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
++                                                             start)
++                       .count());
++  }
++
+   if (g_ActiveConfig.bWaitForShadersBeforeStarting)
+     WaitForAsyncCompiler();
+ 
+@@ -125,6 +213,7 @@ const AbstractPipeline* ShaderCache::GetPipelineForUid(const GXPipelineUid& uid)
+   auto it = m_gx_pipeline_cache.find(uid);
+   if (it != m_gx_pipeline_cache.end() && !it->second.second)
+     return it->second.first.get();
++  SyncCreateTimer sync_timer("specialized pipeline (sync)");
+ 
+   const bool exists_in_cache = it != m_gx_pipeline_cache.end();
+   std::unique_ptr<AbstractPipeline> pipeline;
+@@ -158,11 +247,14 @@ const AbstractPipeline* ShaderCache::GetUberPipelineForUid(const GXUberPipelineU
+   auto it = m_gx_uber_pipeline_cache.find(uid);
+   if (it != m_gx_uber_pipeline_cache.end() && !it->second.second)
+     return it->second.first.get();
+-
++  SyncCreateTimer sync_timer("uber pipeline (sync)");
++  const bool exists_in_cache = it != m_gx_uber_pipeline_cache.end();
+   std::unique_ptr<AbstractPipeline> pipeline;
+   std::optional<AbstractPipelineConfig> pipeline_config = GetGXPipelineConfig(uid);
+   if (pipeline_config)
+     pipeline = g_gfx->CreatePipeline(*pipeline_config);
++  if (g_ActiveConfig.bShaderCache && !exists_in_cache)
++    AppendGXUberPipelineUID(uid);
+   return InsertGXUberPipeline(uid, std::move(pipeline));
+ }
+ 
+@@ -193,16 +285,21 @@ void ShaderCache::WaitForAsyncCompiler()
+     g_presenter->Present();
+   };
+ 
++  const bool headless_progress = static_cast<bool>(g_gp7_shader_progress);
+   while (running &&
+          (m_async_shader_compiler->HasPendingWork() || m_async_shader_compiler->HasCompletedWork()))
+   {
+-    running = m_async_shader_compiler->WaitUntilCompletion(update_ui_progress);
++    if (headless_progress)
++      running = m_async_shader_compiler->WaitUntilCompletion(g_gp7_shader_progress);
++    else
++      running = m_async_shader_compiler->WaitUntilCompletion(update_ui_progress);
+ 
+     m_async_shader_compiler->RetrieveWorkItems();
+   }
+ 
+   // An extra Present to clear the screen
+-  g_presenter->Present();
++  if (!headless_progress)
++    g_presenter->Present();
+ }
+ 
+ template <typename SerializedUidType, typename UidType>
+@@ -869,6 +966,65 @@ void ShaderCache::ClosePipelineUIDCache()
+ {
+   // This is left as a method in case we need to append extra data to the file in the future.
+   m_gx_pipeline_uid_cache_file.Close();
++  s_uber_uid_cache_file.Close();
++}
++
++void ShaderCache::LoadUberPipelineUIDCache()
++{
++  constexpr size_t header_size = sizeof(u32) + sizeof(u32);
++  const std::string filename =
++      File::GetUserPath(D_CACHE_IDX) + SConfig::GetInstance().GetGameID() + ".uberuidcache";
++  size_t loaded = 0;
++  s_uber_uid_cache_file.Close();
++  if (s_uber_uid_cache_file.Open(filename, "rb+"))
++  {
++    u32 magic = 0, version = 0;
++    bool valid = s_uber_uid_cache_file.ReadBytes(&magic, sizeof(magic)) &&
++                 s_uber_uid_cache_file.ReadBytes(&version, sizeof(version)) &&
++                 magic == UBER_UID_CACHE_MAGIC && version == GX_PIPELINE_UID_VERSION;
++    const u64 size = valid ? s_uber_uid_cache_file.GetSize() : 0;
++    const size_t count = valid ? static_cast<size_t>(size - header_size) /
++                                     sizeof(SerializedGXUberPipelineUid) :
++                                 0;
++    // A torn last record (the program stopped while writing) is dropped by the seek below.
++    for (size_t i = 0; valid && i < count; i++)
++    {
++      SerializedGXUberPipelineUid serialized;
++      if (!s_uber_uid_cache_file.ReadBytes(&serialized, sizeof(serialized)))
++      {
++        valid = false;
++        break;
++      }
++      GXUberPipelineUid uid;
++      UnserializePipelineUid(serialized, uid);
++      if (!m_gx_uber_pipeline_cache.contains(uid))
++      {
++        m_gx_uber_pipeline_cache[uid].second = false;  // compiled by CompileMissingPipelines
++        loaded++;
++      }
++    }
++    if (valid)
++      valid = s_uber_uid_cache_file.Seek(header_size + count * sizeof(SerializedGXUberPipelineUid),
++                                         File::SeekOrigin::Begin);
++    if (!valid)
++      s_uber_uid_cache_file.Close();
++  }
++  if (!s_uber_uid_cache_file.IsOpen() && s_uber_uid_cache_file.Open(filename, "wb"))
++  {
++    s_uber_uid_cache_file.WriteBytes(&UBER_UID_CACHE_MAGIC, sizeof(UBER_UID_CACHE_MAGIC));
++    s_uber_uid_cache_file.WriteBytes(&GX_PIPELINE_UID_VERSION, sizeof(GX_PIPELINE_UID_VERSION));
++  }
++  INFO_LOG_FMT(VIDEO, "Read {} uber pipeline UIDs from {}", loaded, filename);
++}
++
++void ShaderCache::AppendGXUberPipelineUID(const GXUberPipelineUid& config)
++{
++  if (!s_uber_uid_cache_file.IsOpen())
++    return;
++  SerializedGXUberPipelineUid disk_uid;
++  SerializePipelineUid(config, disk_uid);
++  if (!s_uber_uid_cache_file.WriteBytes(&disk_uid, sizeof(disk_uid)))
++    s_uber_uid_cache_file.Close();
+ }
+ 
+ void ShaderCache::AddSerializedGXPipelineUID(const SerializedGXPipelineUid& uid)
+@@ -1265,6 +1421,7 @@ ShaderCache::GetEFBCopyToVRAMPipeline(const TextureConversionShaderGen::TCShader
+   auto iter = m_efb_copy_to_vram_pipelines.find(uid);
+   if (iter != m_efb_copy_to_vram_pipelines.end())
+     return iter->second.get();
++  SyncCreateTimer sync_timer("EFB copy to VRAM pipeline");
+ 
+   auto shader_code = TextureConversionShaderGen::GeneratePixelShader(m_api_type, uid.GetUidData());
+   auto shader = g_gfx->CreateShaderFromSource(
+@@ -1296,6 +1453,7 @@ const AbstractPipeline* ShaderCache::GetEFBCopyToRAMPipeline(const EFBCopyParams
+   auto iter = m_efb_copy_to_ram_pipelines.find(uid);
+   if (iter != m_efb_copy_to_ram_pipelines.end())
+     return iter->second.get();
++  SyncCreateTimer sync_timer("EFB copy to RAM pipeline");
+ 
+   const std::string shader_code =
+       TextureConversionShaderTiled::GenerateEncodingShader(uid, m_api_type);
+@@ -1416,6 +1574,7 @@ const AbstractPipeline* ShaderCache::GetTextureReinterpretPipeline(TextureFormat
+ 
+   if (!inserted)
+     return iter->second.get();
++  SyncCreateTimer sync_timer("texture reinterpret pipeline");
+ 
+   std::string shader_source =
+       FramebufferShaderGen::GenerateTextureReinterpretShader(from_format, to_format);
+@@ -1451,6 +1610,7 @@ ShaderCache::GetTextureDecodingShader(TextureFormat format,
+   const auto [iter, inserted] = m_texture_decoding_shaders.emplace(key, nullptr);
+   if (!inserted)
+     return iter->second.get();
++  SyncCreateTimer sync_timer("texture decoding compute shader");
+ 
+   const std::string shader_source =
+       TextureConversionShaderTiled::GenerateDecodingShader(format, palette_format, APIType::OpenGL);
+diff --git a/Source/Core/VideoCommon/ShaderCache.h b/Source/Core/VideoCommon/ShaderCache.h
+index c76f7dac16df3f136e72317f6c6450e99e13656d..294a39bc4c106b65236d4e4e9b22427633fcc5c7 100644
+--- a/Source/Core/VideoCommon/ShaderCache.h
++++ b/Source/Core/VideoCommon/ShaderCache.h
+@@ -122,6 +122,9 @@ private:
+   void ClearCaches();
+   void LoadPipelineUIDCache();
+   void ClosePipelineUIDCache();
++  // gp7: the uber pipeline UID list ({GameID}.uberuidcache), see ShaderCache.cpp.
++  void LoadUberPipelineUIDCache();
++  void AppendGXUberPipelineUID(const GXUberPipelineUid& config);
+   void CompileMissingPipelines();
+   void QueueUberShaderPipelines();
+   bool CompileSharedPipelines();
+diff --git a/Source/Core/VideoCommon/ShaderGenCommon.cpp b/Source/Core/VideoCommon/ShaderGenCommon.cpp
+index 8ad1269d96438f91ed252a2acb441d492b724d5c..6aa3ec898ca57ea8e07b0e3ec4e81097711a495e 100644
+--- a/Source/Core/VideoCommon/ShaderGenCommon.cpp
++++ b/Source/Core/VideoCommon/ShaderGenCommon.cpp
+@@ -45,6 +45,7 @@ ShaderHostConfig ShaderHostConfig::GetCurrent()
+   bits.backend_dynamic_vertex_loader = g_backend_info.bSupportsDynamicVertexLoader;
+   bits.backend_vs_point_line_expand = g_ActiveConfig.UseVSForLinePointExpand();
+   bits.backend_gl_layer_in_fs = g_backend_info.bSupportsGLLayerInFS;
++  bits.indirect_texel_center = g_ActiveConfig.bIndirectTexelCenter && g_ActiveConfig.bFastTextureSampling;
+   return bits;
+ }
+ 
+diff --git a/Source/Core/VideoCommon/ShaderGenCommon.h b/Source/Core/VideoCommon/ShaderGenCommon.h
+index 7d2c80f086378b93751a6fc32542fe91023a58e9..8bc2cfa313ae31c37e6466292b9fa33b33d54427 100644
+--- a/Source/Core/VideoCommon/ShaderGenCommon.h
++++ b/Source/Core/VideoCommon/ShaderGenCommon.h
+@@ -179,6 +179,7 @@ union ShaderHostConfig
+   BitField<27, 1, bool, u32> backend_dynamic_vertex_loader;
+   BitField<28, 1, bool, u32> backend_vs_point_line_expand;
+   BitField<29, 1, bool, u32> backend_gl_layer_in_fs;
++  BitField<30, 1, bool, u32> indirect_texel_center;
+ 
+   static ShaderHostConfig GetCurrent();
+ };
+diff --git a/Source/Core/VideoCommon/UberShaderPixel.cpp b/Source/Core/VideoCommon/UberShaderPixel.cpp
+index 3370f878adc20f96b53a30ccaee3e152893d3408..fd7593979b50e2c2e66ed7981f96b385c382d306 100644
+--- a/Source/Core/VideoCommon/UberShaderPixel.cpp
++++ b/Source/Core/VideoCommon/UberShaderPixel.cpp
+@@ -307,6 +307,9 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
+     out.Write("int4 sampleTextureWrapper(uint texmap, int2 uv, int layer) {{\n");
+     out.Write("  return sampleTexture(texmap, samp[texmap], uv, layer);\n");
+     out.Write("}}\n\n");
++    out.Write("int4 sampleIndTextureWrapper(uint texmap, int2 uv, int layer) {{\n");
++    out.Write("  return sampleIndTexture(texmap, samp[texmap], uv, layer);\n");
++    out.Write("}}\n\n");
+   }
+   else
+   {
+@@ -322,6 +325,14 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
+     }
+     out.Write("  }}\n"
+               "}}\n\n");
++    out.Write("int4 sampleIndTextureWrapper(uint sampler_num, int2 uv, int layer) {{\n"
++              "  switch(sampler_num) {{\n");
++    for (int i = 0; i < 8; i++)
++    {
++      out.Write("  case {0}u: return sampleIndTexture({0}u, samp[{0}u], uv, layer);\n", i);
++    }
++    out.Write("  }}\n"
++              "}}\n\n");
+   }
+ 
+   // ======================
+@@ -373,7 +384,7 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
+               "  else\n"
+               "    fixedPoint_uv = fixedPoint_uv >> " I_INDTEXSCALE "[{} >> 1].zw;\n"
+               "\n"
+-              "  {} = sampleTextureWrapper(texmap, fixedPoint_uv, layer).abg;\n"
++              "  {} = sampleIndTextureWrapper(texmap, fixedPoint_uv, layer).abg;\n"
+               "}}\n",
+               in_index_name, in_index_name, in_index_name, in_index_name, out_var_name);
+   };
+diff --git a/Source/Core/VideoCommon/VideoConfig.cpp b/Source/Core/VideoCommon/VideoConfig.cpp
+index a6193853f646b5eb664af1d92369515002b8b43e..6e81eb8aa81cacfa5d6f1d052250379934a5e0b9 100644
+--- a/Source/Core/VideoCommon/VideoConfig.cpp
++++ b/Source/Core/VideoCommon/VideoConfig.cpp
+@@ -191,6 +191,7 @@ void VideoConfig::Refresh()
+   iEFBAccessTileSize = Config::Get(Config::GFX_HACK_EFB_ACCESS_TILE_SIZE);
+   iMissingColorValue = Config::Get(Config::GFX_HACK_MISSING_COLOR_VALUE);
+   bFastTextureSampling = Config::Get(Config::GFX_HACK_FAST_TEXTURE_SAMPLING);
++  bIndirectTexelCenter = Config::Get(Config::GFX_HACK_INDIRECT_TEXEL_CENTER);
+ #ifdef __APPLE__
+   bNoMipmapping = Config::Get(Config::GFX_HACK_NO_MIPMAPPING);
+ #endif
+diff --git a/Source/Core/VideoCommon/VideoConfig.h b/Source/Core/VideoCommon/VideoConfig.h
+index ec06f4a606dc9db6c023622d4d790398b7f7f673..862dcf9a917f590c190609f83a0d7af0768aabc7 100644
+--- a/Source/Core/VideoCommon/VideoConfig.h
++++ b/Source/Core/VideoCommon/VideoConfig.h
+@@ -309,6 +309,10 @@ struct VideoConfig final
+   int iSaveTargetId = 0;  // TODO: Should be dropped
+   u32 iMissingColorValue = 0;
+   bool bFastTextureSampling = false;
++  // Sample indirect textures at the centre of the 1/128-texel fixed-point cell instead of its
++  // edge, so an integer coordinate on a texel boundary cannot round to the previous texel when
++  // it is normalised by a non-power-of-2 size (fast texture sampling only).
++  bool bIndirectTexelCenter = false;
+ #ifdef __APPLE__
+   bool bNoMipmapping = false;  // Used by macOS fifoci to work around an M1 bug
+ #endif
 diff --git a/module-template/module.exports b/module-template/module.exports
 index 6a4e9cad0513d03a116ae71c91090c2a0f7d0b2b..876bcc23e591835689b4f9d42b2b9d7f85bc2f02 100644
 --- a/module-template/module.exports

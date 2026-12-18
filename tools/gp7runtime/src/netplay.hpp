@@ -2,9 +2,12 @@
 // emulator's NetPlay (that one needs the emulator core: its System, serial
 // devices, movie and savestates).
 //
-// Protocol (version 1), one TCP connection, messages [type u8][length u32 LE][payload]:
+// Protocol (version 2: save sync added), one TCP connection, messages [type u8][length u32 LE][payload]:
 //   tune   before the hello: nickname and delay setting (text), ping/pong round trips
 //          (the joiner measures), the joiner's delay decision.
+//   card   after the tune messages: the host's memory card and settings memory,
+//          one message per save file and an end message (card_sync.hpp); the
+//          joiner plays on a session copy of it.
 //   hello  the compatibility description (text, one key=value per line); both
 //          sides send theirs and compare; a mismatch is refused (exit 12).
 //   input  field u64 + 4 pads: the sender's ports' state for that VI field.
@@ -17,6 +20,7 @@
 // 3, 4), the joining player port 2 (from its local port 1).
 #pragma once
 
+#include "card_sync.hpp"
 #include "exit_codes.hpp"
 
 #include <array>
@@ -62,6 +66,15 @@ public:
   // it from the round trip (netplay_config.hpp). The nickname never enters the
   // description, so it can't make two sides incompatible.
   bool Connect(const std::function<std::string(int delay)> &describe, int *exit_code);
+  // Save sync, before the hello (card_sync.hpp). The host's `collect` gives its card;
+  // the joiner's `apply` installs the received copy (byte-identical, checked by hash).
+  // Either returns false, with a line on stderr, to refuse (exit 12). Without them
+  // no card is exchanged (both sides must then agree, through the description).
+  struct CardExchange {
+    std::function<bool(card_sync::Card *card)> collect;
+    std::function<bool(const card_sync::Card &card)> apply;
+  };
+  void SetCardExchange(CardExchange exchange) { m_card = std::move(exchange); }
   int Delay() const { return m_options.delay; }
   bool IsHost() const { return m_options.host; }
 
@@ -86,7 +99,8 @@ public:
 
 private:
   enum Type : std::uint8_t { kHello = 1, kInput = 2, kHash = 3, kEnd = 4, kDesyncFound = 5,
-              kTune = 6, kPing = 7, kPong = 8, kDelay = 9 };
+              kTune = 6, kPing = 7, kPong = 8, kDelay = 9, kCardFile = 10, kCardDone = 11 };
+  bool ExchangeCard(int *exit_code);
   bool Send(Type type, const std::vector<std::uint8_t> &payload);
   // Reads one message; false on a closed connection or timeout.
   bool Receive(Type *type, std::vector<std::uint8_t> *payload);
@@ -108,6 +122,7 @@ private:
   std::uint64_t m_checks = 0;
   std::string m_peer_nickname;
   double m_rtt = 0;  // seconds, joiner only
+  CardExchange m_card;
 };
 
 } // namespace gp7
