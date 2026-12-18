@@ -77,27 +77,34 @@ private:
 };
 
 // ---- VI: field timing, beam position and the four display interrupts ------
-// NTSC 59.94 Hz, 262.5 lines per field. The interrupt comes at the start of
-// the line in VCT; the horizontal position isn't modelled [assumed precise
-// enough for the console library's retrace handler].
+// NTSC 59.94 Hz, 262.5 lines per field. As in the emulator, the position is
+// counted in half-lines over the whole frame of two fields (525 lines, VCT 1 to
+// 525): the odd field starts at half-line 0, the even one at 525. A display
+// interrupt comes at the start of its line in VCT, or half a line later if its
+// HCT is past the half-line width [the horizontal position isn't modelled
+// further]. The console library puts DI1 at line 1 and DI0 at line 263 (HCT
+// 430), so each field gets one retrace; with a field counted on its own both
+// came one line apart and the retrace callbacks ran twice per field.
 class Vi final : public Plain<0x100> {
 public:
   static constexpr u64 kFieldCycles = 8'108'100;  // 486 MHz / 59.94
-  static constexpr u32 kLines = 263;
-  static constexpr u64 kLineCycles = kFieldCycles * 2 / 525;
+  static constexpr u32 kFrameHalfLines = 1050;
+  static constexpr u32 kFieldHalfLines = kFrameHalfLines / 2;
+  static constexpr u64 kHalfLineCycles = kFieldCycles / kFieldHalfLines;
+  static constexpr u64 kLineCycles = 2 * kHalfLineCycles;
 
   Vi(Core &core, VideoPort &video) : Plain(0x0C002000), m_core(core), m_video(video) {
     // As the emulator starts the VI: DI0 and DI1 enabled at line 1.
     Set32(0x30, 0x10010001);
     Set32(0x34, 0x10010001);
-    m_core.Schedule(static_cast<s64>(kLineCycles), OnLine, this, 0);
+    m_core.Schedule(static_cast<s64>(kHalfLineCycles), OnHalfLine, this, 0);
   }
 
   u64 Read(u32 physical, u32 size) override {
     const u32 at = physical & 0xFF;
     if (at == 0x2C || at == 0x2E) {
-      const u32 vct = 1 + m_line, hct = 1 + static_cast<u32>((m_core.Cycles() - m_line_start) *
-                                                            429 / kLineCycles);
+      const u32 vct = 1 + m_half_line / 2,
+                hct = 1 + static_cast<u32>((m_core.Cycles() - m_line_start) * 429 / kLineCycles);
       const u32 word = vct << 16 | hct;
       return size == 4 ? word : at == 0x2C ? vct : hct;
     }
@@ -109,7 +116,7 @@ public:
     if (log && m_writes++ < 200)
       std::fprintf(stderr, "[vi] write %02X size %u value %llX\n", physical & 0xFF, size,
                    static_cast<unsigned long long>(value));
-    const bool di0_was = Get32(0x30) >> 31;
+    const bool di0_was = m_status[0], di1_was = m_status[1];
     Plain::Write(physical, value, size);
     // The status bit only clears; writes don't set it.
     for (u32 i = 0; i < 4; ++i) {
@@ -118,8 +125,10 @@ public:
       Set32(at, (reg & 0x7FFFFFFF) | (m_status[i] && (reg >> 31) ? 0x80000000u : 0));
       m_status[i] = Get32(at) >> 31;
     }
-    if (di0_was && !m_status[0])
-      m_core.OnField();  // the retrace handler acknowledged: a sign of life
+    // The retrace handler acknowledged (DI0 in the even field, DI1 in the odd
+    // one): a sign of life, once per field.
+    if ((di0_was && !m_status[0]) || (di1_was && !m_status[1]))
+      m_core.OnField();
     Update();
   }
 
@@ -144,7 +153,6 @@ private:
     const u32 top = Get32(0x1C);
     const bool page_offset = top >> 28 & 1;
     const bool odd = m_odd_field;
-    m_odd_field = !m_odd_field;
     const u32 reg = odd ? top : Get32(0x24);
     u32 xfb = (reg & 0xFFFFFF) << (page_offset ? 5 : 0);
     const bool both_fields = wpl != 0 && std_ / wpl == 2;
@@ -167,24 +175,30 @@ private:
       m_video.OutputXfb(xfb, width, stride, height);
   }
 
-  static void OnLine(void *context, u64, s64 late) {
+  static void OnHalfLine(void *context, u64, s64 late) {
     auto *self = static_cast<Vi *>(context);
-    self->m_line_start = self->m_core.Cycles() - static_cast<u64>(late);
-    self->m_line = (self->m_line + 1) % kLines;
-    if (self->m_line == 0) {
+    self->m_half_line = (self->m_half_line + 1) % kFrameHalfLines;
+    const u32 half_line = self->m_half_line;
+    if (half_line % 2 == 0)
+      self->m_line_start = self->m_core.Cycles() - static_cast<u64>(late);
+    if (half_line % kFieldHalfLines == 0) {
+      self->m_odd_field = half_line == 0;
       self->m_core.CountViField();
       self->OutputField();
       self->m_video.EndOfField();
     }
+    // HLW (horizontal timing 0), the half-line width in HCT units.
+    const u32 hlw = self->Get32(0x04) & 0x1FF;
     for (u32 i = 0; i < 4; ++i) {
       const u32 reg = self->Get32(0x30 + 4 * i);
-      if (((reg >> 16) & 0x7FF) == self->m_line + 1) {
+      const u32 vct = (reg >> 16) & 0x7FF, hct = reg & 0x7FF;
+      if (1 + half_line / 2 == vct && half_line % 2 == (hct > hlw ? 1u : 0u)) {
         self->m_status[i] = true;
         self->Set32(0x30 + 4 * i, reg | 0x80000000u);
       }
     }
     self->Update();
-    self->m_core.Schedule(static_cast<s64>(kLineCycles) - late, OnLine, self, 0);
+    self->m_core.Schedule(static_cast<s64>(kHalfLineCycles) - late, OnHalfLine, self, 0);
   }
 
   void Update() {
@@ -196,7 +210,7 @@ private:
 
   Core &m_core;
   VideoPort &m_video;
-  u32 m_line = 0;
+  u32 m_half_line = 0;
   u64 m_line_start = 0;
   std::array<bool, 4> m_status{};
   bool m_odd_field = true;
