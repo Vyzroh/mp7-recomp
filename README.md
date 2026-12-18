@@ -20,7 +20,7 @@ A static recompilation project that builds a native PC port of **Mario Party 7 (
 3. **DolRecomp** translates all ~586,000 Gekko PowerPC instructions in `main.dol` into split C chunks (`144` chunks, `0` unknown instructions).
 4. **Clang (`-O3` + ThinLTO)** compiles the generated C into a native shared library (`gGP7E01_recomp.dll` / `.so` / `.dylib`).
 5. The 129 overlays (`.rel` files with the boards, minigames and menus) are recompiled the same way into a second library, `gGP7E01_overlays`. This works with USA Rev 1. Setup needs both libraries: there is no just-in-time fallback.
-6. **ModernGekko** (RecompCore / Dolphin-derived runtime) loads `gGP7E01_recomp`, runs `main.dol` natively, and provides Vulkan/OpenGL/D3D11 graphics, Cubeb audio, SDL3 GameCube controllers, save states, and netplay.
+6. **MP7NativeHost** (no emulator core) loads `gGP7E01_recomp` and `gGP7E01_overlays`, runs the whole game natively, and provides Vulkan/Direct3D 12/Direct3D 11 graphics (Dolphin's VideoCommon), Cubeb audio, SDL3 GameCube controllers and netplay.
 
 ## Windows Quick Start (Portable Folder)
 
@@ -31,12 +31,12 @@ This section walks a Windows 10/11 player from nothing to a working portable ins
 | Folder | What it is | Needed to play? | Safe to delete after setup? |
 | --- | --- | --- | --- |
 | Your disc image (e.g. `E:\Mario Party 7 (USA).iso`) | Your own legally dumped `.iso` / `.rvz`. Setup only **reads** it; it is never modified, moved, or deleted. | Only during setup | Yes, it's your file to keep or not |
-| Install folder (e.g. `D:\Games\Roms\PC\Mario Party 7\`) | The unzipped release, or the copied staged `dist\MP7Recomp-native-<date>\` build: `MP7NativeHost.exe`, `MP7RecompPrepare.exe`, `Play.bat`, the Microsoft C++ runtime DLLs, `Sys\`, `recomplauncher.json`. | **Yes** | No |
-| User data folder (`user\` inside the install folder in the portable setup below) | Settings (`config.ini`, `Config\`), saves (`GC\`), save states, shader cache (`Cache\`), logs (`Logs\`), the extracted game (`Game\`), and the compiled `gGP7E01_recomp.dll` (`StaticRecompModules\`). | **Yes** | No (this is your saves) |
+| Install folder (e.g. `D:\Games\Roms\PC\Mario Party 7\`) | The unzipped release, or the copied staged `dist\MP7Recomp-native-<date>\` build: `MP7NativeHost.exe`, `MP7RecompPrepare.exe`, `Play.bat` (written by setup), the Microsoft C++ runtime DLLs, `Sys\`, `recomplauncher.json`. | **Yes** | No |
+| User data folder (`user\` inside the install folder in the portable setup below) | Settings (`config.ini`, `Config\`), saves (`GC\`), shader cache (`Cache\`), logs (`Logs\`), the extracted game (`Game\`), and the compiled `gGP7E01_recomp.dll` (`StaticRecompModules\`). | **Yes** | No (this is your saves) |
 | Source folder (e.g. `C:\Users\you\mp7-recomp\`) | The cloned Git repository, only used when building from source (Option C). | No | Yes, once your install folder works |
 | Build folders inside the source folder (`build\`, `work\`, `dist\`) | CMake output, your extracted game used by the build, and the staged portable build. | No (after you copy the staged `dist\MP7Recomp-native-<date>\` out) | Yes, together with the source folder |
 
-> **Where data goes if you just double-click `MP7Recomp.exe`:** the built-in GUI launcher stores settings, saves, and its extracted copy of the game in `%LOCALAPPDATA%\MP7Recomp\` (type that into the Explorer address bar to open it). To keep **everything** inside your install folder, set up and start the game with `MP7RecompPortable.exe` (or the `Play.bat` it writes) as described below, which passes `--user-dir` so all writable data stays in `user\`.
+> **Where data goes:** RecompLauncher stores your settings, saves, and extracted game in its own `{data}` folder. To keep **everything** inside your install folder instead, set up and start the game with `MP7RecompPortable.exe` (or the `Play.bat` it writes) as described below, which starts `MP7NativeHost.exe` with `--user-dir` so all writable data stays in `user\`.
 
 ### Option A: RecompLauncher (Recommended)
 
@@ -47,7 +47,7 @@ This section walks a Windows 10/11 player from nothing to a working portable ins
 ### Option B: Portable Release Zip (No Launcher, No Dev Tools)
 
 1. Install the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) if you don't have it.
-2. Download `MP7Recomp-v<version>-Windows-x64.zip` from [Releases](https://github.com/Vyzroh/mp7-recomp/releases) and extract it into your chosen folder, for example `D:\Games\Roms\PC\Mario Party 7\`. You should see `MP7RecompPortable.exe`, `MP7NativeHost.exe`, `MP7RecompPrepare.exe`, `dolrecomp.exe`, the C++ runtime DLLs (`vcruntime140*.dll`, `msvcp140*.dll`), `Sys\`, `recomp-sdk\` and `zig\` directly inside that folder (not inside an extra sub-folder).
+2. Download `MP7Recomp-v<version>-Windows-x64.zip` from [Releases](https://github.com/Vyzroh/mp7-recomp/releases) and extract it into your chosen folder, for example `D:\Games\Roms\PC\Mario Party 7\`. You should see `MP7RecompPortable.exe`, `MP7NativeHost.exe`, `MP7RecompPrepare.exe`, `dolrecomp.exe`, the Microsoft C++ runtime DLLs the programs need, `Sys\`, `recomp-sdk\` and `zig\` directly inside that folder (not inside an extra sub-folder). `Play.bat` isn't in the zip; setup writes it.
 3. Double-click **`MP7RecompPortable.exe`**. In its window:
    - Next to **disc image**, click **Browse...** and pick your own Mario Party 7 (USA) `.iso` / `.rvz` (you can also drag the file onto the window).
    - **Install folder** is already set to the folder you extracted to. Leave it, or click **Browse...** to pick another folder and the program files are copied there for you.
@@ -86,9 +86,9 @@ D:\Games\Roms\PC\Mario Party 7\
   MP7RecompPrepare.exe       Setup step (MP7RecompPortable runs it): extracts + compiles your disc into user\
   dolrecomp.exe, recomp-sdk\ Open-source recompiler used by MP7RecompPrepare (no game data)
   Sys\                       Runtime data and Mario Party 7 settings (GameSettings\GP7E01.ini)
-  vcruntime140*.dll, msvcp140*.dll   Microsoft C++ runtime, next to the programs
+  vcruntime140*.dll, msvcp140*.dll   Microsoft C++ runtime (the DLLs the programs need)
   recomplauncher.json, LICENSE
-  Play.bat                   Your portable shortcut (written by MP7RecompPortable)
+  Play.bat                   Your portable shortcut (written by setup)
   user\                      ALL writable data: Game\, GC\ saves, Config\, Cache\, Logs\, StaticRecompModules\
 ```
 
@@ -112,8 +112,8 @@ D:\Games\Roms\PC\Mario Party 7\
 
 ### First Launch and Selecting Your Game
 
-- With `Play.bat` (Options B and C), the game is already configured and boots straight into Mario Party 7.
-- If you open `MP7Recomp.exe` and it shows no game, click **Browse for ISO / WBFS / RVZ** and pick your own disc image. The launcher extracts a private copy into `%LOCALAPPDATA%\MP7Recomp\games\Game\` and remembers it in `default-game.txt` next to the exe. Your image on `E:` (or wherever it lives) is only read, never copied over, moved, or deleted.
+- With `Play.bat` (Options B and C), the game is already configured and boots straight into Mario Party 7 (`MP7NativeHost.exe --game "%~dp0user\Game" --user-dir "%~dp0user" --window`).
+- With RecompLauncher (Option A), run **Easy Setup** and pick your disc image; RecompLauncher starts `MP7NativeHost.exe` with `--game {data}/Game --user-dir {data} --window`. With `MP7RecompPortable.exe` (Options B and C), click **Set up** to extract and compile your disc into `user\Game\`, then click **Play**. Your disc image is only read, never modified, moved, or deleted.
 
 ### Cleaning Up After a Source Build
 
@@ -127,7 +127,7 @@ Once your install folder launches correctly from its new location:
    ```
    This removes everything the project generated: the clone, `build\`, `work\` (your extracted copy, not your original image), and `dist\`. Nothing else on your system was created by this project.
 3. **Shared development tools are not project files.** Git, Python, Visual Studio 2022 Build Tools, CMake, Ninja, LLVM/Clang, and Scoop were installed by you and may be used by other programs. Keep them if you develop or build other software. If you installed them only for this project, uninstall them normally via **Settings → Apps** (or `scoop uninstall cmake ninja llvm` for Scoop installs) rather than deleting their folders by hand. The game does **not** need any of them to run.
-4. Do **not** delete your install folder's `user\` directory unless you want to lose your saves and settings. To remove the GUI launcher's own data as well, delete `%LOCALAPPDATA%\MP7Recomp\`.
+4. Do **not** delete your install folder's `user\` directory unless you want to lose your saves and settings.
 
 ## Prerequisites
 
@@ -180,10 +180,9 @@ brew install cmake ninja pkg-config python
    ```
    This builds the runtime and recompiler, extracts your disc locally into `work/game/`, recompiles `main.dol` into `gGP7E01_recomp.dll` and the overlays into `gGP7E01_overlays.dll`, and stages a self-contained portable folder in a new `dist/MP7Recomp-native-<date>/` (never over an existing one; see Option C for `--no-stage` and `--replace`). The overlays take about 20 minutes on a fast PC; `--no-overlays` skips them.
 
-3. Play:
-   ```bash
-   python play.py           # Opens the MP7Recomp GUI launcher (settings, controllers, Netplay, Play)
-   python play.py --direct  # Boots directly into local play (1–4 controllers / 8-Player Mode)
+3. Play from the staged `dist/MP7Recomp-native-<date>/` folder: double-click `Play.bat` (or open `MP7RecompPortable.exe` and click **Play**), or run `MP7NativeHost.exe` directly:
+   ```bat
+   dist\MP7Recomp-native-<date>\MP7NativeHost.exe --game dist\MP7Recomp-native-<date>\user\Game --user-dir dist\MP7Recomp-native-<date>\user --window
    ```
 
 ### Building manually with CMake
@@ -204,19 +203,21 @@ On macOS, also pass `-DCMAKE_CXX_FLAGS=-fexperimental-library` when configuring.
 All 4 GameCube controller ports (`SIDevice0..3`) are enabled automatically, and up to 4 connected SDL3 gamepads (Xbox, PlayStation, Switch Pro, generic USB/Bluetooth) are auto-bound to Ports 1–4 on launch (with a Windows keyboard fallback on Port 1 if no gamepad is connected). Mario Party 7's **8-Player Mode** (2 players sharing each controller across 4 ports) works out of the box.
 
 ### Online Multiplayer (Direct-IP Netplay)
-Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 players sharing controllers) over TCP lockstep Netplay with automatic save sync and adaptive input buffering:
+Play with 2 PCs (each PC can have more than one controller, up to the 4 GameCube ports / 8 players sharing controllers) over TCP lockstep Netplay with adaptive input buffering:
 
-- **Via GUI Launcher:** Run `python play.py` (or `MP7Recomp.exe`) → click **Host Netplay** or **Join Netplay**.
+- **Via RecompLauncher:** Configure netplay in RecompLauncher (or in `config.ini` under `[Netplay]`) and launch `MP7NativeHost.exe`.
 - **Via CLI:**
-  ```bash
+  ```bat
   # Host a party on TCP port 2626 (forward TCP 2626 or use LAN / Tailscale / ZeroTier)
-  python play.py --host --port 2626 --name Mario
+  MP7NativeHost.exe --game user\Game --user-dir user --window --netplay-host --netplay-port 2626 --netplay-nickname Mario
 
   # Join a friend's party
-  python play.py --join <host-ip> --port 2626 --name Luigi
+  MP7NativeHost.exe --game user\Game --user-dir user --window --netplay-join <host-ip> --netplay-port 2626 --netplay-nickname Luigi
   ```
 - Inside the **Mario Party 7 — Online Netplay Lobby**, each player can select 1–4 local controllers (gamepads or keyboard), chat, ready up, and see live **GameCube Port 1–4** assignments before the host clicks **Start Party**.
 - All players must use the same Mario Party 7 disc revision (`GP7E01` USA Rev 1).
+- **Saves:** players don't need the same saves. When the game starts, the host's memory card (and console settings) is copied to the joining player, who plays the session on that copy in `user\GC\Netplay\Card A` (replaced at every session). The joining player's own saves in `user\GC\USA\Card A` are never read or changed in netplay. The host plays on its own card as usual, so anything saved during a netplay session (unlocks, records) is kept on the host's PC only.
+- **Graphics:** each player can use any GPU and backend (Vulkan, Direct3D 12 or Direct3D 11). Graphics output never reaches game memory, so the two PCs stay in sync.
 
 ## GameCube Microphone & Recomp Achievements
 
@@ -226,50 +227,73 @@ Play with up to 4 PCs (or mixed local + online, up to 4 GameCube ports / 8 playe
 
 ## Controllers & Settings
 
-- Launch **`python play.py`** (or `dist/MP7Recomp/MP7Recomp.exe`) to open the built-in GUI launcher (or configure in **RecompLauncher**), where you can:
-  - Select your graphics backend (**Vulkan** for NVIDIA/Linux, **Direct3D 12** recommended for AMD Radeon on Windows 11, **Direct3D 11**, **OpenGL**, or **Metal** on macOS), internal resolution (default `1280x720` 2x for smooth handheld/iGPU performance; 1x–6x selectable), **Shader Compilation** (**Hybrid UberShaders** or **Async Skip Drawing** for handhelds/iGPUs), and **VSync**
-  - In RecompLauncher (or `config.ini`), also pick the **Aspect Ratio** (original 4:3 or true 16:9 widescreen), **Anti-Aliasing**, **Anisotropic Filtering** and output scaling filter (see [Graphics Settings](#graphics-settings))
+- Configure settings in **RecompLauncher** (or edit `config.ini` in your user folder before starting `MP7NativeHost.exe`), where you can:
+  - Select your graphics backend (**Vulkan** for NVIDIA/Linux, **Direct3D 12** recommended for AMD Radeon on Windows 11, **Direct3D 11**; **OpenGL** and **Metal** aren't available in this version yet and start on Vulkan), internal resolution (default `1280x720` 2x for smooth handheld/iGPU performance; 1x–8x plus Auto selectable), **Shader Compilation** (**Hybrid UberShaders** or **Async Skip Drawing** for handhelds/iGPUs), and **VSync**
+  - In RecompLauncher (or `config.ini`), also pick the **Aspect Ratio** (original 4:3, true 16:9 widescreen, or Stretch to Window), **Anti-Aliasing**, **Anisotropic Filtering** and output scaling filter (see [Graphics Settings](#graphics-settings))
   - Toggle fullscreen and FPS counter
   - Configure GameCube controller bindings (supports Xbox, PlayStation, Switch, and generic SDL3 controllers via `Config/GCPadNew.ini`)
-  - Manage save states and netplay
-- Game saves are stored in Dolphin folder-memory-card format under `GC/` inside your user data folder: `user/GC/` when started via `Play.bat` or `python play.py --direct`, `%LOCALAPPDATA%\MP7Recomp\GC\` when started from `MP7Recomp.exe`, or `{data}/GC/` under RecompLauncher. See [Folders at a Glance](#folders-at-a-glance).
+  - Set up netplay
+- Game saves are stored in Dolphin folder-memory-card format under `GC/` inside your user data folder: `user/GC/` when started via `MP7RecompPortable.exe` or `Play.bat`, or `{data}/GC/` under RecompLauncher. See [Folders at a Glance](#folders-at-a-glance).
 
 ## Graphics Settings
 
-All graphics options live in the **Display** group of the game's page in RecompLauncher (Show Advanced Options reveals the scaling filter). Without the launcher, edit the `[Video]` section of `config.ini` in your user folder (`{data}` under RecompLauncher, `dist/MP7Recomp/user/` for source builds). Settings are read on every launch and saved between launches.
+All graphics options live in the **Display** group of the game's page in RecompLauncher (Show Advanced Options reveals the scaling filter). Without the launcher, edit the `[Video]` section of `config.ini` in your user folder (`{data}` under RecompLauncher, `dist/MP7Recomp-native-<date>/user/` for source builds, or `user/` for portable installs). Settings are read on every launch and saved between launches.
 
 | Key | Values | Default | What it does |
 | --- | --- | --- | --- |
-| `resolution` | `640x528` (1x), `1280x720` (2x), `1920x1080` (3x), `2560x1440` (4x), `3840x2160` (6x), `5120x2880` (8x), `7680x4320` (12x), `auto` | `1280x720` | Internal rendering resolution. `auto` picks the largest multiple of the native resolution that fits the window. The window or fullscreen size is separate. |
-| `aspect_ratio` | `auto`, `4:3`, `16:9`, `stretch` | `auto` | `auto`/`4:3` keep the original 4:3 picture. `16:9` (experimental, see below) turns on a game patch that widens the 3D view and moves the HUD to the new screen edges, so nothing is stretched. `stretch` fills the window and distorts the image. |
+| `resolution` | `640x528` (1x), `1280x720` (2x), `1920x1080` (3x), `2560x1440` (4x), `3840x2160` (6x), `5120x2880` (8x), `auto` | `1280x720` | Internal rendering resolution. `auto` picks the largest multiple of the native resolution that fits the window. The window or fullscreen size is separate. |
+| `aspect_ratio` | `auto` (Original 4:3), `16:9`, `stretch` | `auto` | `auto` keeps the original 4:3 picture. `16:9` (experimental, see below) turns on a game patch that widens the 3D view and moves the HUD to the new screen edges, so nothing is stretched. `stretch` (Stretch to Window) fills the window and distorts the image. |
 | `antialiasing` | `none`, `msaa2`, `msaa4`, `msaa8`, `ssaa2`, `ssaa4`, `ssaa8` | `none` | MSAA smooths polygon edges. SSAA also smooths textures and alpha-tested edges and costs more. If your GPU doesn't support the chosen sample count, anti-aliasing turns off. |
-| `anisotropic_filtering` | `default`, `1x`, `2x`, `4x`, `8x`, `16x` | `default` | Sharper textures at steep viewing angles. |
+| `anisotropic_filtering` | `default`, `2x`, `4x`, `8x`, `16x` | `default` | Sharper textures at steep viewing angles. |
 | `scaling_filter` | `default`, `bilinear`, `bicubic`, `sharp_bilinear`, `area` | `default` | How the image is scaled to your screen. |
 | `vsync` | `true`, `false` | `false` | `true` removes tearing on fixed-refresh monitors. Leave it `false` on VRR (FreeSync / G-Sync) displays for the lowest input lag. |
 | `shader_mode` | `hybrid`, `async_skip` | `hybrid` | Shader compilation mode (see above). |
 | `fullscreen`, `show_fps_in_title` | `true`, `false` | `true`, `false` | Window mode and FPS counter. |
 
-To restore the default graphics settings, use **Reset to Default** in RecompLauncher, or start the runner once with `--reset-graphics`. That resets resolution, aspect ratio, anti-aliasing, filtering, V-Sync, shader mode and the FPS counter, and keeps your backend, window mode, controllers and netplay settings.
+To restore the default graphics settings, use **Reset to Default** in RecompLauncher. It resets resolution, aspect ratio, anti-aliasing, filtering, V-Sync, shader mode and the FPS counter, and keeps your backend, window mode, controllers and netplay settings. Without the launcher, delete the `[Video]` section of `config.ini` (this also resets the backend and window mode).
 
 **Frame rate.** Mario Party 7 runs at 60 FPS, and its game logic, animations, cutscenes and input are timed to the 60 Hz video signal. The recomp always runs at that native 60 FPS. Running it faster speeds up the whole game rather than adding frames, and the community 30 Hz code is known to break some minigames, so neither is offered as an option. V-Sync and VRR only change how those 60 frames reach your screen.
 
 **Widescreen notes (experimental).** The 16:9 patch is the community code from Dolphin's game settings database. The library with the recompiled overlays contains a recompiled version of it. Avoid combining it with SSAA. During Online Netplay it is turned off (4:3 is used) so that both players' game memory stays identical.
 
+## Cheat Codes (Gecko / Action Replay) and Mods
+
+Codes go in `GameSettings/GP7E01.ini` in your user folder (`{data}/GameSettings/` under RecompLauncher, `user/GameSettings/` for portable installs), in the same format as Dolphin's game settings, so a file from Dolphin or from older versions keeps working:
+
+```ini
+[Gecko]
+$My code [me]
+04XXXXXX YYYYYYYY
+[Gecko_Enabled]
+$My code
+[ActionReplay]
+$My AR code
+XXXXXXXX YYYYYYYY
+[ActionReplay_Enabled]
+$My AR code
+```
+
+- Codes are applied once per frame. Data codes work: Gecko `00`-`08` writes (also through `po`), `20`-`2E` conditionals with `E0`/`E2`, base/pointer codes `40`/`42`/`44`/`48`/`4A`/`4C`; Action Replay writes, pointer writes, add, conditionals and fill-and-slide, decrypted or encrypted.
+- Codes that change the game's code don't work: the game no longer runs its PowerPC code. Insert-ASM (`C2`), execute (`C0`), branch (`C6`), `F2`/`F4`, and writes into the program or a loaded board/minigame. Each one logs `[codes] <name>: changes game code, not supported in the recompiled version`, and the other codes keep working. Gecko registers, loops and gotos aren't supported either.
+- With codes on, achievements unlocked in that session count as Casual. In Online Netplay both players need the same codes; if they differ, the game won't connect (exit code 12).
+- 16:9 isn't a code here: use `aspect_ratio=16:9`.
+- **Mods:** `.mgm` code mods were for older versions and aren't loaded. The program logs a `[mods]` line for each one it finds in `Mods`.
+
 ## Troubleshooting
 
 - **`Visual Studio 2022 ... was not found`**: Install Visual Studio 2022 (or Visual Studio Build Tools) with the **Desktop development with C++** workload and Windows 10/11 SDK.
 - **Slow frame rate on MSVC**: Install LLVM/Clang (`scoop install llvm`) and re-run `python setup.py --skip-extract --toolchain clang`. Clang `-O3` + ThinLTO is significantly faster than MSVC for the generated C chunks.
-- **Extracting `.rvz` files**: `setup.py` supports `.rvz` directly (either via `pip install zstandard`, or automatically via `MP7Recomp.exe --extract`).
+- **Extracting `.rvz` files**: `setup.py` supports `.rvz` directly (either via `pip install zstandard`, or automatically via ModernGekko's built-in extractor).
 - **Build fails with errors about missing `vsync` or `shader_mode` members**: The ModernGekko/Dolphin patches in `patches/` were not applied. Re-run `python setup.py`, which applies them automatically, or apply them by hand as shown in [Building manually with CMake](#building-manually-with-cmake).
 - **`Failed to apply patch ...`**: The submodules are at a different commit or have local edits. Run `git submodule foreach --recursive git checkout -- .` and `git submodule update --init --recursive`, then re-run `setup.py`.
-- **The app opens without the game configured after moving or deleting the source folder**: `default-game.txt` still points at the old `work\game` path. Copy the extracted game and update `default-game.txt` as shown in [Option C](#option-c-build-from-source-then-move-the-build-to-another-drive), step 3, or click **Browse for ISO / WBFS / RVZ** and select your disc again.
+- **The app opens without the game configured after moving or deleting the source folder**: Copy `user\Game\` from your staged build as shown in [Option C](#option-c-build-from-source-then-move-the-build-to-another-drive), step 3, or open `MP7RecompPortable.exe` and extract your disc again.
 - **`robocopy` printed a long log; did it work?**: Check the `FAILED` column of the summary (it should be `0`) and `echo %ERRORLEVEL%` (0 to 7 is success). Add `/NFL /NDL /NP /NJH` to hide the per-file listing.
 - **`The process cannot access the file because it is being used by another process` when deleting a folder**: A terminal, Explorer window, or the game is still using it. Close them, or run `cd /d C:\` in the terminal, then delete again.
-- **First-run shader hitching**: Vulkan shaders are compiled once and cached in `dist/MP7Recomp/user/Cache/Shaders`. Subsequent launches load from cache.
+- **First-run shader hitching**: Vulkan shaders are compiled once and cached in `user/Cache/Shaders` (or `{data}/Cache/Shaders` under RecompLauncher). Subsequent launches load from cache.
 
 ## RecompLauncher Integration & Releases
 
-This project ships a schema-validated `recomplauncher.json` manifest and a headless native setup helper (`MP7RecompPrepare`) so players can install, configure, and play through [RecompLauncher](https://github.com/elripalda/RecompLauncher) (including Easy Setup, verified USA disc checks, in-launcher video/audio settings, Big Picture mode, save backups, and Mods/Logs shortcuts).
+This project ships a schema-validated `recomplauncher.json` manifest and a headless native setup helper (`MP7RecompPrepare`) so players can install, configure, and play through [RecompLauncher](https://github.com/elripalda/RecompLauncher) (including Easy Setup, verified USA disc checks, in-launcher video/audio settings, Big Picture mode, save backups, and a Logs shortcut).
 
 To package a clean, zero-game-data GitHub Release zip with `recomplauncher.json` at the top level:
 
@@ -300,7 +324,7 @@ tools/find_idle_loops.py         Detects OSThread::SelectThread idle PC from mai
 tools/verify_clean_repo.py       Verifies zero copyrighted game data is tracked in Git
 patches/                         Required ModernGekko & Dolphin source patches (applied by setup.py)
 setup.py                         End-to-end build, extract, recompile, and stage script
-play.py                          Launcher helper for dist/MP7Recomp/
+play.py                          Old developer script (still targets the previous dist/MP7Recomp/ layout)
 ```
 
 ## Credits & License
