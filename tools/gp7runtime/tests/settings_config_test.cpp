@@ -237,7 +237,12 @@ void TestNetplaySettings() {
   CHECK(!gp7::IsValidNetplayAddress("1.2.3.4:2626"));
   CHECK(!gp7::IsValidNetplayAddress("a b"));
   CHECK(gp7::IsValidNetplayNickname("Mario"));
+  CHECK(gp7::IsValidNetplayNickname("Player 1"));
   CHECK(!gp7::IsValidNetplayNickname(""));
+  CHECK(!gp7::IsValidNetplayNickname("   "));
+  CHECK(!gp7::IsValidNetplayNickname("\t "));
+  CHECK(!gp7::IsValidNetplayNickname(" Mario"));
+  CHECK(!gp7::IsValidNetplayNickname("Mario "));
   CHECK(!gp7::IsValidNetplayNickname(std::string(31, 'x')));
   CHECK(gp7::IsValidNetplayNickname(std::string(30, 'x')));
   CHECK(gp7::IsValidNetplayBuffer("auto") && gp7::IsValidNetplayBuffer("2") && gp7::IsValidNetplayBuffer("20"));
@@ -367,6 +372,51 @@ void TestLocalAddressesAndInvite() {
   CHECK(!gp7::ExtractInviteAddress("not an invite at all 0.1.0", true, 2626).has_value());
   CHECK(!gp7::ExtractInviteAddress("999.999.999.999:2626", false, 2626).has_value());
   CHECK(!gp7::ExtractInviteAddress("", false, 2626).has_value());
+  // Unusable IPv4 addresses are skipped in favor of a usable one.
+  CHECK(gp7::ExtractInviteAddress("bind 0.0.0.0 then 192.168.1.42:2626", false, 2626) == "192.168.1.42:2626");
+  CHECK(!gp7::ExtractInviteAddress("0.0.0.0 255.255.255.255 127.0.0.1", false, 2626).has_value());
+}
+
+void TestUtf8BomAndNonAsciiPath() {
+  namespace fs = std::filesystem;
+  // BOM-prefixed config.ini parses cleanly and saving strips the BOM without duplicating [Video].
+  const std::string bom_ini =
+      "\xEF\xBB\xBF[Video]\n"
+      "resolution=1920x1080\n"
+      "backend=D3D12\n";
+  const std::string updated = gp7::ApplyIniUpdatesToText(bom_ini, {{"Video", "resolution", "2560x1440"}});
+  CHECK(updated.rfind("\xEF\xBB\xBF", 0) != 0);
+  const std::size_t first_video = updated.find("[Video]");
+  CHECK(first_video == 0);
+  CHECK(updated.find("[Video]", first_video + 1) == std::string::npos);
+  CHECK(updated.find("resolution=2560x1440\n") != std::string::npos);
+
+  // Round-trip through a non-ASCII user directory (Cyrillic + accented Latin).
+  const fs::path base = fs::temp_directory_path() / "gp7_settings_unicode_test";
+  const fs::path unicode_dir = base / std::filesystem::path(u8"игрок_Ж_café");
+  std::error_code ec;
+  fs::remove_all(base, ec);
+  fs::create_directories(unicode_dir, ec);
+  CHECK(!ec);
+  const fs::path ini_path = unicode_dir / "config.ini";
+  {
+    std::ofstream out(ini_path, std::ios::binary | std::ios::trunc);
+    out.write(bom_ini.data(), static_cast<std::streamsize>(bom_ini.size()));
+  }
+  std::string err;
+  gp7::SettingsValues loaded = gp7::LoadSettingsFromUserDir(unicode_dir, &err);
+  CHECK(err.empty());
+  CHECK(loaded.resolution == "1920x1080");
+  CHECK(loaded.backend == "D3D12");
+  loaded.resolution = "2560x1440";
+  CHECK(gp7::SaveSettingsToUserDir(unicode_dir, loaded, &err));
+  CHECK(err.empty());
+  const std::string saved = ReadAll(ini_path);
+  CHECK(saved.rfind("\xEF\xBB\xBF", 0) != 0);
+  CHECK(saved.find("[Video]") == 0);
+  CHECK(saved.find("[Video]", 1) == std::string::npos);
+  CHECK(saved.find("resolution=2560x1440\n") != std::string::npos);
+  fs::remove_all(base, ec);
 }
 
 }  // namespace
@@ -377,6 +427,7 @@ int main() {
   TestDefaultsAndPresets();
   TestPreserveUnknownKeysAndSections();
   TestAtomicRoundTrip();
+  TestUtf8BomAndNonAsciiPath();
   if (g_failures == 0) {
     const auto live = gp7::LocalAddresses();
     std::printf("PASS: settings_config_test\n");

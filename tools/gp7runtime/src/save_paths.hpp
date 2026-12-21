@@ -27,6 +27,10 @@ struct SaveRootResult {
   std::string reason;          // for "[native] saves: <folder> (<reason>)"
 };
 
+// Converts a filesystem path to UTF-8 without using the Windows ANSI code page
+// (never throws for characters outside ACP).
+std::string PathToUtf8(const std::filesystem::path &path);
+
 // Queries the OS Documents folder (SHGetKnownFolderPath(FOLDERID_Documents) on Windows,
 // $HOME/Documents on POSIX). Empty if unavailable.
 std::filesystem::path SystemDocumentsDir();

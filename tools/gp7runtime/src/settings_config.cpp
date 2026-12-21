@@ -71,8 +71,20 @@ bool IsOneOf(std::string_view v, std::initializer_list<std::string_view> list) {
   return std::find(list.begin(), list.end(), v) != list.end();
 }
 
+std::string_view StripUtf8Bom(std::string_view sv) {
+  if (sv.size() >= 3 && static_cast<unsigned char>(sv[0]) == 0xEF &&
+      static_cast<unsigned char>(sv[1]) == 0xBB && static_cast<unsigned char>(sv[2]) == 0xBF)
+    return sv.substr(3);
+  return sv;
+}
+
+std::string PathToUtf8(const std::filesystem::path &p) {
+  const std::u8string u8 = p.u8string();
+  return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
+}
+
 void ParseSettingsFromText(const std::string &text, SettingsValues &values) {
-  std::istringstream in(text);
+  std::istringstream in(std::string(StripUtf8Bom(text)));
   std::string line;
   std::string section;
   while (std::getline(in, line)) {
@@ -167,19 +179,19 @@ void ParseSettingsFromText(const std::string &text, SettingsValues &values) {
   }
 }
 
-std::vector<std::string> SplitLines(const std::string &text) {
+std::vector<std::string> SplitLines(std::string_view text) {
   std::vector<std::string> lines;
   std::size_t pos = 0;
   while (pos < text.size()) {
     const std::size_t nl = text.find('\n', pos);
-    if (nl == std::string::npos) {
-      std::string line = text.substr(pos);
+    if (nl == std::string_view::npos) {
+      std::string line(text.substr(pos));
       if (!line.empty() && line.back() == '\r')
         line.pop_back();
       lines.push_back(std::move(line));
       break;
     }
-    std::string line = text.substr(pos, nl - pos);
+    std::string line(text.substr(pos, nl - pos));
     if (!line.empty() && line.back() == '\r')
       line.pop_back();
     lines.push_back(std::move(line));
@@ -200,6 +212,9 @@ bool IsValidNetplayAddress(std::string_view address) {
 
 bool IsValidNetplayNickname(std::string_view nickname) {
   if (nickname.empty() || nickname.size() > 30)
+    return false;
+  if (std::isspace(static_cast<unsigned char>(nickname.front())) ||
+      std::isspace(static_cast<unsigned char>(nickname.back())))
     return false;
   return std::all_of(nickname.begin(), nickname.end(),
                      [](unsigned char c) { return c >= 0x20 && c < 0x7f; });
@@ -297,7 +312,7 @@ std::optional<PerformancePreset> DetectPerformancePreset(const SettingsValues &v
 
 std::string ApplyIniUpdatesToText(const std::string &existing_text,
                                   const std::vector<IniUpdate> &updates) {
-  std::vector<std::string> lines = SplitLines(existing_text);
+  std::vector<std::string> lines = SplitLines(StripUtf8Bom(existing_text));
 
   for (const IniUpdate &upd : updates) {
     const std::string target_sec = Lower(Trim(upd.section));
@@ -379,7 +394,7 @@ bool UpdateIniFileAtomic(const std::filesystem::path &ini_path,
     std::ifstream in(ini_path, std::ios::binary);
     if (!in) {
       if (error)
-        *error = "could not read " + ini_path.string();
+        *error = "could not read " + PathToUtf8(ini_path);
       return false;
     }
     base_text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -389,14 +404,15 @@ bool UpdateIniFileAtomic(const std::filesystem::path &ini_path,
 
   const std::string final_text = ApplyIniUpdatesToText(base_text, updates);
 
-  const fs::path tmp_path = ini_path.string() + ".tmp";
+  fs::path tmp_path = ini_path;
+  tmp_path += ".tmp";
   {
     std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
     out.write(final_text.data(), static_cast<std::streamsize>(final_text.size()));
     out.flush();
     if (!out.good()) {
       if (error)
-        *error = "could not write " + tmp_path.string();
+        *error = "could not write " + PathToUtf8(tmp_path);
       fs::remove(tmp_path, ec);
       return false;
     }
@@ -405,7 +421,7 @@ bool UpdateIniFileAtomic(const std::filesystem::path &ini_path,
   fs::rename(tmp_path, ini_path, ec);
   if (ec) {
     if (error)
-      *error = "could not replace " + ini_path.string() + ": " + ec.message();
+      *error = "could not replace " + PathToUtf8(ini_path) + ": " + ec.message();
     fs::remove(tmp_path, ec);
     return false;
   }
@@ -423,7 +439,7 @@ SettingsValues LoadSettingsFromUserDir(const std::filesystem::path &user_dir,
   std::ifstream in(ini_path, std::ios::binary);
   if (!in) {
     if (error)
-      *error = "could not open " + ini_path.string();
+      *error = "could not open " + PathToUtf8(ini_path);
     return values;
   }
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

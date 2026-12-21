@@ -18,6 +18,7 @@
 #include "mp7_start_at_core.hpp"
 #include "mic_cubeb.hpp"
 #include "netplay.hpp"
+#include "save_paths.hpp"
 #include "window_sdl.hpp"
 
 namespace gp7 {
@@ -26,6 +27,7 @@ class NativeHost final : public mp7::host::Host {
 public:
   // `save_root` is the folder holding GC/ (USA/Card A, SRAM.raw, Backups); empty for no card.
   NativeHost(Core &core, const std::filesystem::path &save_root);
+  ~NativeHost() override;
   Core &GetCore() { return m_core; }
   // The pad lines and "end" of a replay script (tests/replay); the other lines
   // are left to the runner. False, with `error`, if it can't be read.
@@ -115,8 +117,11 @@ public:
   // Slot A is a folder of save files, <save_root>/GC/USA/Card A/, as the runner's
   // default; without a save root there is no card.
   bool SlotAIsGciFolder() override { return !m_save_root.empty(); }
+  std::filesystem::path GciFolderPath() const {
+    return m_card_folder.empty() ? m_save_root / "GC" / "USA" / "Card A" : m_card_folder;
+  }
   std::string GciFolder() override {
-    return (m_card_folder.empty() ? m_save_root / "GC" / "USA" / "Card A" : m_card_folder).string() + '/';
+    return PathToUtf8(GciFolderPath()) + '/';
   }
   // Netplay save sync (card_sync.hpp): the joiner plays on a session copy of the host's
   // card in `folder` (its own Card A is left alone) and with the host's settings memory.

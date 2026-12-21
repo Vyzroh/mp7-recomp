@@ -8,6 +8,7 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <limits>
 #include <thread>
 
 #ifdef _WIN32
@@ -27,17 +28,56 @@ constexpr std::uint64_t kGciHeaderSize = 64;
 constexpr std::uint64_t kGciBlockSize = 8192;
 
 bool HasGciExtension(const fs::path &path) {
-  std::string ext = path.extension().string();
+  std::string ext = PathToUtf8(path.extension());
   for (char &c : ext)
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (c >= 'A' && c <= 'Z')
+      c = static_cast<char>(c - 'A' + 'a');
   return ext == ".gci";
 }
 
 bool NameMentionsGp7e(const fs::path &path) {
-  std::string name = path.filename().string();
+  std::string name = PathToUtf8(path.filename());
   for (char &c : name)
-    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (c >= 'a' && c <= 'z')
+      c = static_cast<char>(c - 'a' + 'A');
   return name.find("GP7E") != std::string::npos;
+}
+
+struct BackupStamp {
+  std::string base;
+  std::uint64_t suffix = 0;
+};
+
+bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
+
+std::optional<BackupStamp> ParseBackupStamp(const std::string &name) {
+  if (name.size() < 15)
+    return std::nullopt;
+  for (int i = 0; i < 8; ++i)
+    if (!IsAsciiDigit(name[i]))
+      return std::nullopt;
+  if (name[8] != '-')
+    return std::nullopt;
+  for (int i = 9; i < 15; ++i)
+    if (!IsAsciiDigit(name[i]))
+      return std::nullopt;
+  BackupStamp stamp;
+  stamp.base = name.substr(0, 15);
+  if (name.size() == 15)
+    return stamp;
+  if (name[15] != '-' || name.size() == 16)
+    return std::nullopt;
+  std::uint64_t n = 0;
+  for (std::size_t i = 16; i < name.size(); ++i) {
+    if (!IsAsciiDigit(name[i]))
+      return std::nullopt;
+    const std::uint64_t digit = static_cast<std::uint64_t>(name[i] - '0');
+    if (n > (std::numeric_limits<std::uint64_t>::max() - digit) / 10)
+      return std::nullopt;
+    n = n * 10 + digit;
+  }
+  stamp.suffix = n;
+  return stamp;
 }
 
 bool SamePath(const fs::path &a, const fs::path &b) {
@@ -176,6 +216,25 @@ bool HasAnyValidMp7Gci(const fs::path &card_dir) {
 
 } // namespace
 
+std::string PathToUtf8(const fs::path &path) {
+#ifdef _WIN32
+  const std::wstring &w = path.native();
+  if (w.empty())
+    return {};
+  const int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                                         nullptr, 0, nullptr, nullptr);
+  if (needed <= 0)
+    return {};
+  std::string out(static_cast<std::size_t>(needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                      out.data(), needed, nullptr, nullptr);
+  return out;
+#else
+  const std::u8string u8 = path.u8string();
+  return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
+#endif
+}
+
 fs::path SystemDocumentsDir() {
 #ifdef _WIN32
   PWSTR wide = nullptr;
@@ -301,7 +360,7 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
         std::string reason;
         const GciCheck status = InspectGci(p, &reason);
         if (status == GciCheck::InvalidMp7) {
-          log("[native] saves: skipping invalid save " + p.string() + " (" + reason + ")");
+          log("[native] saves: skipping invalid save " + PathToUtf8(p) + " (" + reason + ")");
         } else if (status == GciCheck::ValidMp7) {
           const fs::file_time_type mtime = fs::last_write_time(p, ec);
           if (!ec && (found.valid_gcis.empty() || mtime > found.newest_time))
@@ -318,9 +377,9 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
       const fs::path raw_card = cand_gc / "MemoryCardA.USA.raw";
       if (fs::is_regular_file(raw_card, ec)) {
         result.raw_card_hints.push_back(raw_card);
-        log("[native] saves: found raw memory card " + raw_card.string() +
+        log("[native] saves: found raw memory card " + PathToUtf8(raw_card) +
             " (not imported automatically; export its .gci in Dolphin Memory Card Manager into " +
-            dest_card.string() + ")");
+            PathToUtf8(dest_card) + ")");
       }
     }
   }
@@ -330,7 +389,7 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
 
   fs::create_directories(dest_card, ec);
   if (ec) {
-    log("[native] saves: could not create " + dest_card.string() + ": " + ec.message());
+    log("[native] saves: could not create " + PathToUtf8(dest_card) + ": " + ec.message());
     return result;
   }
 
@@ -340,12 +399,12 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
       continue;
     fs::copy_file(src, dst, fs::copy_options::none, ec);
     if (ec) {
-      log("[native] saves: failed to copy " + src.string() + " -> " + dst.string() + ": " + ec.message());
+      log("[native] saves: failed to copy " + PathToUtf8(src) + " -> " + PathToUtf8(dst) + ": " + ec.message());
       ec.clear();
       continue;
     }
-    log("[native] saves: migrated " + src.string() + " -> " + dst.string());
-    result.copied_files.push_back("USA/Card A/" + src.filename().string());
+    log("[native] saves: migrated " + PathToUtf8(src) + " -> " + PathToUtf8(dst));
+    result.copied_files.push_back("USA/Card A/" + PathToUtf8(src.filename()));
   }
 
   const fs::path src_sram = best->root / "GC" / "SRAM.raw";
@@ -353,10 +412,10 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
   if (fs::is_regular_file(src_sram, ec) && !fs::exists(dst_sram, ec)) {
     fs::copy_file(src_sram, dst_sram, fs::copy_options::none, ec);
     if (ec) {
-      log("[native] saves: failed to copy " + src_sram.string() + " -> " + dst_sram.string() + ": " + ec.message());
+      log("[native] saves: failed to copy " + PathToUtf8(src_sram) + " -> " + PathToUtf8(dst_sram) + ": " + ec.message());
       ec.clear();
     } else {
-      log("[native] saves: migrated " + src_sram.string() + " -> " + dst_sram.string());
+      log("[native] saves: migrated " + PathToUtf8(src_sram) + " -> " + PathToUtf8(dst_sram));
       result.copied_files.push_back("SRAM.raw");
     }
   }
@@ -366,7 +425,7 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
     result.source_root = best->root;
     std::ofstream marker(dest_gc / "migrated-from.txt", std::ios::trunc);
     if (marker) {
-      marker << "source: " << best->root.string() << "\n";
+      marker << "source: " << PathToUtf8(best->root) << "\n";
       marker << "date: " << FormatTimestamp("%Y-%m-%d %H:%M:%S") << "\n";
       marker << "files:\n";
       for (const std::string &f : result.copied_files)
@@ -408,7 +467,7 @@ bool WriteSramAtomic(const fs::path &save_root,
     }
   }
   if (!ok || !ReplaceFileAtomic(tmp, dst)) {
-    std::fprintf(stderr, "[native] saves: could not write %s\n", dst.string().c_str());
+    std::fprintf(stderr, "[native] saves: could not write %s\n", PathToUtf8(dst).c_str());
     fs::remove(tmp, ec);
     return false;
   }
@@ -464,24 +523,38 @@ bool BackupSaves(const fs::path &save_root, int max_backups, const std::string &
     else
       ec.clear();
   }
-  std::fprintf(stderr, "[native] saves: backed up %d file(s) to %s\n", copied, backup_dir.string().c_str());
+  if (copied == 0) {
+    fs::remove_all(backup_dir, ec);
+    return false;
+  }
+  std::fprintf(stderr, "[native] saves: backed up %d file(s) to %s\n", copied, PathToUtf8(backup_dir).c_str());
 
-  // Rotate: keep the newest `max_backups` folders inside GC/Backups only.
+  // Rotate: keep the newest `max_backups` auto-generated timestamp folders inside GC/Backups only.
   if (max_backups > 0) {
-    std::vector<fs::path> dirs;
+    struct BackupEntry {
+      fs::path path;
+      BackupStamp stamp;
+    };
+    std::vector<BackupEntry> dirs;
     for (auto it = fs::directory_iterator(backups_root, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-      if (it->is_directory(ec) && !it->is_symlink(ec))
-        dirs.push_back(it->path());
+      if (it->is_directory(ec) && !it->is_symlink(ec)) {
+        if (auto stamp = ParseBackupStamp(PathToUtf8(it->path().filename())))
+          dirs.push_back({it->path(), std::move(*stamp)});
+      }
     }
-    std::sort(dirs.begin(), dirs.end(), [](const fs::path &a, const fs::path &b) {
-      return a.filename().string() > b.filename().string();
+    std::sort(dirs.begin(), dirs.end(), [](const BackupEntry &a, const BackupEntry &b) {
+      if (a.stamp.base != b.stamp.base)
+        return a.stamp.base > b.stamp.base;
+      if (a.stamp.suffix != b.stamp.suffix)
+        return a.stamp.suffix > b.stamp.suffix;
+      return a.path.native() > b.path.native();
     });
     for (std::size_t i = static_cast<std::size_t>(max_backups); i < dirs.size(); ++i) {
-      fs::remove_all(dirs[i], ec);
+      fs::remove_all(dirs[i].path, ec);
       ec.clear();
     }
   }
-  return copied > 0;
+  return true;
 }
 
 } // namespace gp7

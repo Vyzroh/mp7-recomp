@@ -474,6 +474,16 @@ class ManifestStartsTheNativeHostTest(unittest.TestCase):
         self.assertIn("TCP", play_mode["help"])
         self.assertNotIn("UDP", play_mode["help"])
 
+    def test_auto_show_settings_skips_automated_runs(self):
+        import re
+        main = (REPO_ROOT / "tools" / "gp7runtime" / "src" / "main.cpp").read_text(encoding="utf-8")
+        m = re.search(r"const bool auto_show_settings\s*=\s*([^;]+);", main)
+        self.assertIsNotNone(m)
+        expr = m.group(1)
+        for guard in ("script.empty()", "start_at.empty()", "!deterministic_flag",
+                      "automation.empty()", "!seconds_set", "!headless_set"):
+            self.assertIn(guard, expr, guard)
+
 
 if __name__ == "__main__":
     unittest.main()

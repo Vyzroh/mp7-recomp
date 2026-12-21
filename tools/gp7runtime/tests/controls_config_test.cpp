@@ -291,6 +291,11 @@ void TestIni() {
   CHECK(p.keys[static_cast<std::size_t>(PadAction::StickDown)][1] == 0);  // explicit None
   CHECK(p.keys[static_cast<std::size_t>(PadAction::StickUp)][1] == SDL_SCANCODE_UP);  // untouched
 
+  // A leading UTF-8 BOM must not hide the [Controls] section.
+  ControlBindings bom_parsed = def;
+  gp7::ParseControlsFromText("\xEF\xBB\xBF[Controls]\nkb_a=Space\n", bom_parsed);
+  CHECK(bom_parsed.keys[static_cast<std::size_t>(PadAction::A)][0] == SDL_SCANCODE_SPACE);
+
   // An empty file is the defaults.
   ControlBindings q = def;
   gp7::ParseControlsFromText("", q);

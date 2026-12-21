@@ -16,6 +16,10 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -309,6 +313,102 @@ int main() {
     // Original saves untouched.
     CHECK(ReadBytes(root / "GC" / "USA" / "Card A" / "01-GP7E-MARIPA7.gci") == save_bytes);
     CHECK(ReadBytes(root / "GC" / "SRAM.raw") == sram_bytes);
+  }
+
+  // 9. Backup rotation ignores user folders and sorts numeric -N suffixes properly.
+  {
+    const fs::path root = tmp.path / "backups_rotation";
+    const auto save_bytes = MakeGci("GP7E", 6, 0x33);
+    WriteBytes(root / "GC" / "USA" / "Card A" / "01-GP7E-MARIPA7.gci", save_bytes);
+
+    const fs::path backups_dir = root / "GC" / "Backups";
+    const fs::path keep_user = backups_dir / "00-keep";
+    const fs::path keep_manual = backups_dir / "2025-manual";
+    const fs::path keep_bad_suffix = backups_dir / "20261220-000012-keep";
+    const fs::path keep_non_ascii = backups_dir / fs::path(L"\u0431\u044D\u043A\u0430\u043F-\u00E9");
+    fs::create_directories(keep_user);
+    fs::create_directories(keep_manual);
+    fs::create_directories(keep_bad_suffix);
+    fs::create_directories(keep_non_ascii);
+    WriteBytes(keep_user / "note.txt", {'o', 'k'});
+
+    // Create 20261220-000012, -2, -3, ..., -10 first without pruning.
+    for (int i = 1; i <= 10; ++i)
+      CHECK(gp7::BackupSaves(root, 20, "20261220-000012"));
+    // Now rotate to 2: numeric sort keeps -11 and -10 (not -9/-2).
+    CHECK(gp7::BackupSaves(root, 2, "20261220-000012"));
+
+    CHECK(fs::is_directory(keep_user));
+    CHECK(fs::is_regular_file(keep_user / "note.txt"));
+    CHECK(fs::is_directory(keep_manual));
+    CHECK(fs::is_directory(keep_bad_suffix));
+    CHECK(fs::is_directory(keep_non_ascii));
+    CHECK(fs::is_directory(backups_dir / "20261220-000012-11"));
+    CHECK(fs::is_directory(backups_dir / "20261220-000012-10"));
+    CHECK(!fs::exists(backups_dir / "20261220-000012"));
+    CHECK(!fs::exists(backups_dir / "20261220-000012-2"));
+    CHECK(!fs::exists(backups_dir / "20261220-000012-9"));
+  }
+
+  // 10. Failed backup (copied == 0) removes empty folder and does not rotate existing backups.
+  {
+    const fs::path root = tmp.path / "backups_copy_fail";
+    const fs::path backups_dir = root / "GC" / "Backups";
+    const fs::path existing = backups_dir / "20261220-000001";
+    const fs::path sram_path = root / "GC" / "SRAM.raw";
+    WriteBytes(existing / "SRAM.raw", std::vector<std::uint8_t>(68, 0x11));
+    WriteBytes(sram_path, std::vector<std::uint8_t>(68, 0x22));
+
+#ifdef _WIN32
+    HANDLE locked = CreateFileW(sram_path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(locked != INVALID_HANDLE_VALUE);
+    const bool ok = gp7::BackupSaves(root, 1, "20261220-000002");
+    if (locked != INVALID_HANDLE_VALUE)
+      CloseHandle(locked);
+    CHECK(!ok);
+    CHECK(!fs::exists(backups_dir / "20261220-000002"));
+    CHECK(fs::is_directory(existing));
+    CHECK(fs::is_regular_file(existing / "SRAM.raw"));
+#endif
+  }
+
+  // 11. Non-ASCII (accented + Cyrillic) save root: PathToUtf8, resolve, migrate, SRAM, backup.
+  {
+    const fs::path case_dir = tmp.path / fs::path(L"Jos\u00E9_\u0416_saves");
+    const fs::path docs = case_dir / fs::path(L"\u0414\u043E\u043A\u00E9");
+    const fs::path user_dir = case_dir / fs::path(L"User_\u0416\u00E9");
+    const fs::path local_app = case_dir / fs::path(L"Local_\u00E9\u0416");
+    const gp7::SavePathEnv env{docs, local_app};
+
+    const auto resolved = gp7::ResolveSaveRoot({{}, user_dir, true}, env);
+    const fs::path save_root = resolved.root;
+    const std::string utf8_root = gp7::PathToUtf8(save_root);
+    CHECK(!utf8_root.empty());
+    CHECK(utf8_root.find("\xC3\xA9") != std::string::npos); // UTF-8 'é'
+    CHECK(utf8_root.find("\xD0\x96") != std::string::npos); // UTF-8 'Ж'
+
+    const auto save_bytes = MakeGci("GP7E", 6, 0xAB);
+    const std::vector<std::uint8_t> old_sram(68, 0xCD);
+    const fs::path src_gci = user_dir / "GC" / "USA" / "Card A" / fs::path(L"01-GP7E-\u00E9\u0416.gci");
+    WriteBytes(src_gci, save_bytes);
+    WriteBytes(user_dir / "GC" / "SRAM.raw", old_sram);
+
+    const auto mig = gp7::MigrateSavesIfNeeded(save_root, user_dir, case_dir / "Exe", env);
+    CHECK(mig.migrated);
+    const fs::path dst_gci = save_root / "GC" / "USA" / "Card A" / fs::path(L"01-GP7E-\u00E9\u0416.gci");
+    CHECK(fs::is_regular_file(dst_gci) && ReadBytes(dst_gci) == save_bytes);
+    CHECK(fs::is_regular_file(save_root / "GC" / "migrated-from.txt"));
+
+    const std::array<std::uint8_t, 4> prefix = {1, 2, 3, 4};
+    std::array<std::uint8_t, 64> sram{};
+    sram.fill(0x5A);
+    CHECK(gp7::WriteSramAtomic(save_root, prefix, sram));
+    CHECK(ReadBytes(save_root / "GC" / "SRAM.raw").size() == 68);
+
+    CHECK(gp7::BackupSaves(save_root, 10, "20261220-120000"));
+    CHECK(fs::is_regular_file(save_root / "GC" / "Backups" / "20261220-120000" / fs::path(L"01-GP7E-\u00E9\u0416.gci")));
+    CHECK(fs::is_regular_file(save_root / "GC" / "Backups" / "20261220-120000" / "SRAM.raw"));
   }
 
   if (g_failed) {

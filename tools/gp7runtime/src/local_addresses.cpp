@@ -178,6 +178,13 @@ std::optional<ParsedIpv4> FindFirstIpv4(std::string_view text) {
     if (pos < text.size() && (IsDigitChar(text[pos]) || text[pos] == '.'))
       continue;
 
+    const std::uint32_t ipv4 = (static_cast<std::uint32_t>(a) << 24) |
+                               (static_cast<std::uint32_t>(b) << 16) |
+                               (static_cast<std::uint32_t>(c) << 8) |
+                               static_cast<std::uint32_t>(d);
+    if (!IsUsableIpv4(ipv4))
+      continue;
+
     ParsedIpv4 result;
     result.ip = std::to_string(a) + "." + std::to_string(b) + "." + std::to_string(c) + "." +
                 std::to_string(d);
@@ -272,12 +279,17 @@ std::vector<LocalAddress> FilterAndSortAddresses(const std::vector<AdapterSample
 std::vector<LocalAddress> LocalAddresses(std::size_t limit) {
   std::vector<AdapterSample> samples;
 #if defined(_WIN32)
-  ULONG size = 0;
+  ULONG size = 15000;
   const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-  GetAdaptersAddresses(AF_INET, flags, nullptr, nullptr, &size);
-  std::vector<std::uint8_t> buffer(size ? size : 1);
-  auto *adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES *>(buffer.data());
-  if (size && GetAdaptersAddresses(AF_INET, flags, nullptr, adapters, &size) == NO_ERROR) {
+  std::vector<std::uint8_t> buffer;
+  ULONG ret = ERROR_BUFFER_OVERFLOW;
+  for (int attempt = 0; attempt < 3 && ret == ERROR_BUFFER_OVERFLOW; ++attempt) {
+    buffer.resize(size ? size : 1);
+    auto *adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES *>(buffer.data());
+    ret = GetAdaptersAddresses(AF_INET, flags, nullptr, adapters, &size);
+  }
+  if (ret == NO_ERROR) {
+    auto *adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES *>(buffer.data());
     for (auto *a = adapters; a; a = a->Next) {
       const std::string friendly = WideToUtf8(a->FriendlyName);
       const std::string desc = WideToUtf8(a->Description);

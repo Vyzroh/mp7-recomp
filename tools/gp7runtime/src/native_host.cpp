@@ -40,10 +40,13 @@ NativeHost::NativeHost(Core &core, const std::filesystem::path &save_root)
   }
 }
 
+NativeHost::~NativeHost() { FlushSram(); }
+
 void NativeHost::OnSramWritten() {
   if (m_save_root.empty() || !m_sram_writable)
     return;
   m_sram_dirty = true;
+  m_core.SetFieldHook(OnField, this);
   const auto now = std::chrono::steady_clock::now();
   if (m_last_sram_write.time_since_epoch().count() == 0 ||
       now - m_last_sram_write >= std::chrono::seconds(1)) {
@@ -63,6 +66,7 @@ void NativeHost::FlushSram() {
 void NativeHost::BackupSavesBeforeWrite() {
   if (m_save_root.empty() || !m_card_folder.empty())
     return;
+  FlushSram();
   BackupSaves(m_save_root, 10);
 }
 
@@ -268,6 +272,10 @@ void NativeHost::OnField(void *context, u64 field) {
       self->m_core.RequestStop();
     }
   }
+  if (self->m_sram_dirty &&
+      std::chrono::steady_clock::now() - self->m_last_sram_write >= std::chrono::seconds(1)) {
+    self->FlushSram();
+  }
   if (self->m_window && !self->m_window->Pump()) {
     std::fprintf(stderr, "[native] the window was closed\n");
     self->m_core.RequestStop();
@@ -398,7 +406,8 @@ void Install(NativeHost &host, mp7::hle::Options options) {
   hle::Functions functions;
   if (on.card) {
     if (host.SlotAIsGciFolder()) {
-      std::filesystem::create_directories(host.GciFolder());
+      std::error_code ec;
+      std::filesystem::create_directories(host.GciFolderPath(), ec);
       hle::AddCard(&functions);
     } else {
       std::fprintf(stderr, "[native] card: no save folder, so no memory card\n");

@@ -7,11 +7,13 @@
 #include <SDL3/SDL.h>
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -446,6 +448,9 @@ bool DrawPillCombo(const char *id, const ChoiceItem (&choices)[N], std::string &
           changed = true;
         }
         ImGui::CloseCurrentPopup();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(4);
+        break;
       }
       if (selected)
         ImGui::SetItemDefaultFocus();
@@ -1286,10 +1291,11 @@ int DrawMultiplayerTab(SettingsValues &settings, NetplayUi &ui, const std::strin
     DrawChoiceRow("Input Buffer", buffer_help, "net_buffer", kNetBufferChoices, settings.netplay_buffer,
                   fonts, s, row_pad_y, true);
   } else {
-    const std::string custom_label = settings.netplay_buffer + " frames";
+    const std::string custom_val = settings.netplay_buffer;
+    const std::string custom_label = custom_val + " frames";
     ChoiceItem custom[6] = {kNetBufferChoices[0], kNetBufferChoices[1], kNetBufferChoices[2],
                             kNetBufferChoices[3], kNetBufferChoices[4],
-                            {settings.netplay_buffer.c_str(), custom_label.c_str()}};
+                            {custom_val.c_str(), custom_label.c_str()}};
     DrawChoiceRow("Input Buffer", buffer_help, "net_buffer", custom, settings.netplay_buffer, fonts, s,
                   row_pad_y, true);
   }
@@ -1556,8 +1562,22 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
   ApplyStyle(display_scale);
   const UiFonts fonts = LoadFonts(io);
 
-  ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
-  ImGui_ImplSDLRenderer3_Init(renderer);
+  const bool sdl_init_ok = ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+  const bool renderer_init_ok = sdl_init_ok && ImGui_ImplSDLRenderer3_Init(renderer);
+  if (!sdl_init_ok || !renderer_init_ok) {
+    std::fprintf(stderr, "[settings] ImGui backend init failed\n");
+    if (renderer_init_ok)
+      ImGui_ImplSDLRenderer3_Shutdown();
+    if (sdl_init_ok)
+      ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext();
+    for (SDL_Gamepad *pad : pads)
+      SDL_CloseGamepad(pad);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+    return SettingsResult::Error;
+  }
 
   SettingsValues settings = LoadSettingsFromUserDir(user_dir);
   ControlBindings controls = LoadControlsFromUserDir(user_dir);
@@ -1659,6 +1679,8 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
           ParsePortText(net_ui.port, &fallback_port);
           if (const auto extracted = ExtractInviteAddress(clip, net_ui.has_tailscale, fallback_port)) {
             std::snprintf(net_ui.address, sizeof(net_ui.address), "%s", extracted->c_str());
+            // Clear the active input so ImGui reloads net_ui.address instead of keeping its stale TextA.
+            ImGui::ClearActiveID();
             SDL_free(clip);
             continue;
           }
@@ -2038,12 +2060,22 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
       // Host / Join everything the session needs must be.
       int port = settings.netplay_port;
       const bool port_ok = ParsePortText(net_ui.port, &port);
-      const bool nick_ok = IsValidNetplayNickname(net_ui.nickname);
+      std::string nick = net_ui.nickname;
+      {
+        std::size_t start = 0;
+        while (start < nick.size() && std::isspace(static_cast<unsigned char>(nick[start])))
+          ++start;
+        std::size_t end = nick.size();
+        while (end > start && std::isspace(static_cast<unsigned char>(nick[end - 1])))
+          --end;
+        nick = nick.substr(start, end - start);
+      }
+      const bool nick_ok = IsValidNetplayNickname(nick);
       std::string host_address;
       int host_port = 0;
       const bool addr_ok = ParseHostAddress(net_ui.address, &host_address, &host_port);
       if (nick_ok)
-        settings.netplay_nickname = net_ui.nickname;
+        settings.netplay_nickname = nick;
       if (port_ok)
         settings.netplay_port = port;
       if (net == 2 && addr_ok) {

@@ -368,7 +368,11 @@ void AssignGamepad(ControlBindings &bindings, PadAction action, int slot, const 
 }
 
 void ParseControlsFromText(const std::string &text, ControlBindings &bindings) {
-  std::istringstream in(text);
+  std::string_view body = text;
+  if (body.size() >= 3 && static_cast<unsigned char>(body[0]) == 0xEF &&
+      static_cast<unsigned char>(body[1]) == 0xBB && static_cast<unsigned char>(body[2]) == 0xBF)
+    body = body.substr(3);
+  std::istringstream in{std::string(body)};
   std::string line;
   std::string section;
   while (std::getline(in, line)) {

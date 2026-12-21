@@ -54,6 +54,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 #endif
 
 #include "audio_gp7.hpp"
@@ -620,7 +621,8 @@ int Run(int argc, char **argv) {
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
     const bool auto_show_settings =
         windowed && !skip_settings && !netplay_on && !netplay_menu && automation.empty() &&
-        !seconds_set && !headless_set && !precompile_shaders && ui_settings.settings_at_start;
+        !seconds_set && script.empty() && start_at.empty() && !deterministic_flag &&
+        !headless_set && !precompile_shaders && ui_settings.settings_at_start;
     if (force_settings || auto_show_settings) {
       gp7::SettingsScreenOptions s_opts;
 #ifdef MP7_RECOMP_VERSION
@@ -925,15 +927,28 @@ int Run(int argc, char **argv) {
       windowed && !seconds_set && script.empty() && automation.empty() &&
       !deterministic_flag && start_at.empty() && !precompile_shaders &&
       !headless_set && !netplay_check_set && !std::getenv("GP7_NETPLAY_TEST_POKE");
+  fs::path save_dir_path = save_dir.empty() ? fs::path() : fs::path(save_dir);
+#ifdef _WIN32
+  if (!save_dir.empty()) {
+    int wargc = 0;
+    if (LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc)) {
+      for (int i = 1; i + 1 < wargc; ++i) {
+        if (std::wstring_view(wargv[i]) == L"--save-dir")
+          save_dir_path = wargv[++i];
+      }
+      LocalFree(wargv);
+    }
+  }
+#endif
   const gp7::SaveRootResult save_resolved = gp7::ResolveSaveRoot(
-      {save_dir.empty() ? fs::path() : fs::path(save_dir),
+      {save_dir_path,
        user.empty() ? fs::path() : fs::path(user),
        interactive_saves});
   const fs::path save_root = save_resolved.root;
   std::printf("[native] saves: %s (%s)\n",
-              save_root.empty() ? "none" : (save_root / "GC").string().c_str(),
+              save_root.empty() ? "none" : gp7::PathToUtf8(save_root / "GC").c_str(),
               save_resolved.reason.c_str());
-  if (!save_root.empty() && (interactive_saves || !save_dir.empty()))
+  if (!save_root.empty() && (interactive_saves || !save_dir_path.empty()))
     gp7::MigrateSavesIfNeeded(save_root, user.empty() ? fs::path() : fs::path(user), exe_dir);
   gp7::NativeHost host(core, save_root);
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
@@ -1022,7 +1037,7 @@ int Run(int argc, char **argv) {
         gp7::card_sync::Card card;
         card.present = true;
         std::string card_error;
-        card_line = gp7::card_sync::Collect(host.GciFolder(), desc->game_id, &card.files, &card_error)
+        card_line = gp7::card_sync::Collect(host.GciFolderPath(), desc->game_id, &card.files, &card_error)
                         ? Hex(gp7::card_sync::Hash(card)) + " files=" + std::to_string(card.files.size())
                         : "unreadable (" + card_error + ")";
       }
@@ -1042,7 +1057,7 @@ int Run(int argc, char **argv) {
       card->present = host.SlotAIsGciFolder();
       card->sram = host.Sram();
       std::string card_error;
-      if (card->present && !gp7::card_sync::Collect(host.GciFolder(), desc->game_id, &card->files, &card_error)) {
+      if (card->present && !gp7::card_sync::Collect(host.GciFolderPath(), desc->game_id, &card->files, &card_error)) {
         std::fprintf(stderr, "netplay: can't send the memory card: %s\n", card_error.c_str());
         return false;
       }
@@ -1063,7 +1078,7 @@ int Run(int argc, char **argv) {
       }
       host.UseCardFolder(session);
       std::fprintf(stderr, "netplay: playing on the host's memory card (copy in %s; your own saves are not used)\n",
-                   session.string().c_str());
+                   gp7::PathToUtf8(session).c_str());
       return true;
     };
     netplay->SetCardExchange(std::move(exchange));
