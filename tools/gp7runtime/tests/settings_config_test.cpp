@@ -1,6 +1,7 @@
 #include "settings_config.hpp"
 
 #include "default_config.hpp"
+#include "local_addresses.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -62,8 +63,42 @@ void TestDefaultsAndPresets() {
   CHECK(v.shader_mode == "hybrid");
   CHECK(gp7::DetectPerformancePreset(v) == gp7::PerformancePreset::High);
 
-  // Tweaking after a preset turns it into Custom (nullopt).
-  v.antialiasing = "msaa8";
+  // Tweaking one field after High turns it into Custom (nullopt).
+  v.anisotropic_filtering = "8x";
+  CHECK(!gp7::DetectPerformancePreset(v).has_value());
+
+  gp7::ApplyPerformancePreset(v, gp7::PerformancePreset::Ultra);
+  CHECK(v.resolution == "3840x2160");
+  CHECK(v.antialiasing == "msaa8");
+  CHECK(v.anisotropic_filtering == "16x");
+  CHECK(v.frame_rate_cap == 60);
+  CHECK(v.shader_mode == "hybrid");
+  CHECK(gp7::DetectPerformancePreset(v) == gp7::PerformancePreset::Ultra);
+
+  // Tweaking any preset-controlled field after Ultra turns it into Custom (nullopt).
+  v.antialiasing = "msaa4";
+  CHECK(!gp7::DetectPerformancePreset(v).has_value());
+  gp7::ApplyPerformancePreset(v, gp7::PerformancePreset::Ultra);
+  v.resolution = "2560x1440";
+  CHECK(!gp7::DetectPerformancePreset(v).has_value());
+  gp7::ApplyPerformancePreset(v, gp7::PerformancePreset::Ultra);
+  v.frame_rate_cap = 30;
+  CHECK(!gp7::DetectPerformancePreset(v).has_value());
+  gp7::ApplyPerformancePreset(v, gp7::PerformancePreset::Ultra);
+  v.shader_mode = "async_skip";
+  CHECK(!gp7::DetectPerformancePreset(v).has_value());
+
+  // Changing a non-preset field keeps the preset highlighted.
+  gp7::ApplyPerformancePreset(v, gp7::PerformancePreset::Ultra);
+  v.backend = "D3D12";
+  v.audio_volume = 40;
+  v.show_fps_in_title = true;
+  CHECK(gp7::DetectPerformancePreset(v) == gp7::PerformancePreset::Ultra);
+
+  // Balanced also detects changes to scaling_filter.
+  v = def;
+  CHECK(gp7::DetectPerformancePreset(v) == gp7::PerformancePreset::Balanced);
+  v.scaling_filter = "bicubic";
   CHECK(!gp7::DetectPerformancePreset(v).has_value());
 }
 
@@ -188,14 +223,165 @@ void TestAtomicRoundTrip() {
   fs::remove_all(temp_dir, ec);
 }
 
+void TestNetplaySettings() {
+  namespace fs = std::filesystem;
+  const gp7::SettingsValues def = gp7::DefaultSettingsValues();
+  CHECK(def.netplay_nickname == "Player");
+  CHECK(def.netplay_address == "127.0.0.1");
+  CHECK(def.netplay_port == 2626);
+  CHECK(def.netplay_buffer == "auto");
+
+  CHECK(gp7::IsValidNetplayAddress("192.168.1.20"));
+  CHECK(gp7::IsValidNetplayAddress("my-host_1.example.com"));
+  CHECK(!gp7::IsValidNetplayAddress(""));
+  CHECK(!gp7::IsValidNetplayAddress("1.2.3.4:2626"));
+  CHECK(!gp7::IsValidNetplayAddress("a b"));
+  CHECK(gp7::IsValidNetplayNickname("Mario"));
+  CHECK(!gp7::IsValidNetplayNickname(""));
+  CHECK(!gp7::IsValidNetplayNickname(std::string(31, 'x')));
+  CHECK(gp7::IsValidNetplayNickname(std::string(30, 'x')));
+  CHECK(gp7::IsValidNetplayBuffer("auto") && gp7::IsValidNetplayBuffer("2") && gp7::IsValidNetplayBuffer("20"));
+  CHECK(!gp7::IsValidNetplayBuffer("0") && !gp7::IsValidNetplayBuffer("21") && !gp7::IsValidNetplayBuffer("x"));
+
+  std::string host;
+  int port = -1;
+  CHECK(gp7::ParseHostAddress("192.168.1.20", &host, &port) && host == "192.168.1.20" && port == 0);
+  CHECK(gp7::ParseHostAddress("  10.0.0.5:3000 ", &host, &port) && host == "10.0.0.5" && port == 3000);
+  CHECK(gp7::ParseHostAddress("friend.example.com:2626", &host, &port) && host == "friend.example.com" && port == 2626);
+  CHECK(!gp7::ParseHostAddress("", &host, &port));
+  CHECK(!gp7::ParseHostAddress(":2626", &host, &port));
+  CHECK(!gp7::ParseHostAddress("10.0.0.5:", &host, &port));
+  CHECK(!gp7::ParseHostAddress("10.0.0.5:70000", &host, &port));
+  CHECK(!gp7::ParseHostAddress("10.0.0.5:0", &host, &port));
+  CHECK(!gp7::ParseHostAddress("10.0.0.5:abc", &host, &port));
+  CHECK(!gp7::ParseHostAddress("bad host", &host, &port));
+
+  const fs::path dir = fs::temp_directory_path() / "gp7_settings_netplay_test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+  {
+    std::ofstream out(dir / "config.ini");
+    out << "[Netplay]\nnickname=Luigi\naddress=10.1.2.3\nport=3333\nbuffer=6\n";
+  }
+  gp7::SettingsValues v = gp7::LoadSettingsFromUserDir(dir);
+  CHECK(v.netplay_nickname == "Luigi" && v.netplay_address == "10.1.2.3" && v.netplay_port == 3333 &&
+        v.netplay_buffer == "6");
+  {
+    std::ofstream out(dir / "config.ini");
+    out << "[Netplay]\nnickname=\naddress=bad:addr\nport=99999\nbuffer=40\n";
+  }
+  v = gp7::LoadSettingsFromUserDir(dir);  // invalid values fall back to the defaults
+  CHECK(v.netplay_nickname == "Player" && v.netplay_address == "127.0.0.1" && v.netplay_port == 2626 &&
+        v.netplay_buffer == "auto");
+
+  // Saving writes valid values and leaves what is in the file for invalid ones, so a typo
+  // in the window can never make config.ini unreadable for the game.
+  {
+    std::ofstream out(dir / "config.ini");
+    out << "[Netplay]\nnickname=Luigi\naddress=10.1.2.3\nport=3333\nbuffer=6\n";
+  }
+  v = gp7::LoadSettingsFromUserDir(dir);
+  v.netplay_nickname = "Peach";
+  v.netplay_address = "not valid!";
+  v.netplay_port = 0;
+  v.netplay_buffer = "4";
+  std::string err;
+  CHECK(gp7::SaveSettingsToUserDir(dir, v, &err));
+  const gp7::SettingsValues r = gp7::LoadSettingsFromUserDir(dir);
+  CHECK(r.netplay_nickname == "Peach" && r.netplay_address == "10.1.2.3" && r.netplay_port == 3333 &&
+        r.netplay_buffer == "4");
+  fs::remove_all(dir, ec);
+}
+
+std::uint32_t Ipv4(unsigned a, unsigned b, unsigned c, unsigned d) {
+  return (a << 24) | (b << 16) | (c << 8) | d;
+}
+
+void TestLocalAddressesAndInvite() {
+  using gp7::AdapterSample;
+  using gp7::AddressKind;
+
+  // Classification of individual samples.
+  CHECK(gp7::ClassifyAdapterAddress({Ipv4(192, 168, 1, 195), "Ethernet", "Realtek PCIe GbE", false, false, true}) ==
+        AddressKind::Lan);
+  CHECK(gp7::ClassifyAdapterAddress({Ipv4(10, 0, 0, 42), "Wi-Fi", "Intel Wi-Fi 6E", false, false, true}) ==
+        AddressKind::Lan);
+  CHECK(gp7::ClassifyAdapterAddress({Ipv4(100, 101, 102, 103), "Tailscale", "Tailscale Tunnel", false, true, true}) ==
+        AddressKind::Tailscale);
+  CHECK(gp7::ClassifyAdapterAddress({Ipv4(100, 64, 0, 1), "Unknown", "Wintun Userspace Tunnel", false, true, true}) ==
+        AddressKind::Tailscale);
+  // Virtual / WSL / Hyper-V / VirtualBox / VMware / Docker / loopback / link-local / down.
+  CHECK(!gp7::ClassifyAdapterAddress({Ipv4(172, 22, 240, 1), "vEthernet (WSL (Hyper-V firewall))",
+                                      "Hyper-V Virtual Ethernet Adapter", false, false, true})
+             .has_value());
+  CHECK(!gp7::ClassifyAdapterAddress({Ipv4(192, 168, 56, 1), "Ethernet 2",
+                                      "VirtualBox Host-Only Ethernet Adapter", false, false, true})
+             .has_value());
+  CHECK(!gp7::ClassifyAdapterAddress({Ipv4(192, 168, 100, 1), "VMware Network Adapter VMnet1",
+                                      "VMware Virtual Ethernet Adapter", false, false, true})
+             .has_value());
+  CHECK(!gp7::ClassifyAdapterAddress({Ipv4(172, 17, 0, 1), "docker0", "Docker NAT", false, false, true}).has_value());
+  CHECK(!gp7::ClassifyAdapterAddress({Ipv4(127, 0, 0, 1), "Loopback", "Loopback", true, false, true}).has_value());
+  CHECK(!gp7::ClassifyAdapterAddress({Ipv4(169, 254, 10, 20), "Ethernet", "Realtek PCIe GbE", false, false, true})
+             .has_value());
+  CHECK(!gp7::ClassifyAdapterAddress({Ipv4(192, 168, 1, 50), "Ethernet", "Realtek PCIe GbE", false, false, false})
+             .has_value());
+  // Non-Tailscale tunnel is hidden.
+  CHECK(!gp7::ClassifyAdapterAddress({Ipv4(10, 8, 0, 2), "VPN", "Some Tunnel", false, true, true}).has_value());
+
+  const std::vector<AdapterSample> samples = {
+      {Ipv4(172, 22, 240, 1), "vEthernet (WSL)", "Hyper-V Virtual Ethernet Adapter", false, false, true},
+      {Ipv4(100, 101, 102, 103), "Tailscale", "Tailscale Tunnel", false, true, true},
+      {Ipv4(192, 168, 1, 195), "Ethernet", "Realtek PCIe GbE", false, false, true},
+      {Ipv4(127, 0, 0, 1), "Loopback", "Loopback", true, false, true},
+      {Ipv4(192, 168, 1, 195), "Ethernet", "Duplicate", false, false, true},
+  };
+  const auto filtered = gp7::FilterAndSortAddresses(samples);
+  CHECK(filtered.size() == 2);
+  CHECK(filtered[0].ip == "192.168.1.195" && filtered[0].kind == AddressKind::Lan && filtered[0].label == "LAN");
+  CHECK(filtered[1].ip == "100.101.102.103" && filtered[1].kind == AddressKind::Tailscale &&
+        filtered[1].label == "Tailscale");
+
+  // Invite formatting.
+  const std::string invite = gp7::FormatNetplayInvite(filtered, 2626, "0.1.0");
+  CHECK(invite.find("Mario Party 7 Recompiled netplay invite\n") == 0);
+  CHECK(invite.find("Address: 192.168.1.195:2626   (LAN)\n") != std::string::npos);
+  CHECK(invite.find("Tailscale: 100.101.102.103:2626\n") != std::string::npos);
+  CHECK(invite.find("Internet: <your public IP>:2626") != std::string::npos);
+  CHECK(invite.find("Version: 0.1.0\n") != std::string::npos);
+  CHECK(invite.find("Paste this whole message into Join a party") != std::string::npos);
+
+  // Invite with LAN only omits Tailscale line.
+  const std::string lan_only = gp7::FormatNetplayInvite({filtered[0]}, 3000, "");
+  CHECK(lan_only.find("Tailscale:") == std::string::npos);
+  CHECK(lan_only.find("Version:") == std::string::npos);
+  CHECK(lan_only.find("Address: 192.168.1.195:3000   (LAN)\n") != std::string::npos);
+
+  // Invite parser: whole invite (prefer Tailscale vs LAN), bare ip, ip:port, garbage -> nullopt.
+  CHECK(gp7::ExtractInviteAddress(invite, true, 2626) == "100.101.102.103:2626");
+  CHECK(gp7::ExtractInviteAddress(invite, false, 2626) == "192.168.1.195:2626");
+  CHECK(gp7::ExtractInviteAddress("192.168.1.20", false, 2626) == "192.168.1.20:2626");
+  CHECK(gp7::ExtractInviteAddress("192.168.1.20", false, 0) == "192.168.1.20");
+  CHECK(gp7::ExtractInviteAddress("10.0.0.5:4444", true, 2626) == "10.0.0.5:4444");
+  CHECK(!gp7::ExtractInviteAddress("not an invite at all 0.1.0", true, 2626).has_value());
+  CHECK(!gp7::ExtractInviteAddress("999.999.999.999:2626", false, 2626).has_value());
+  CHECK(!gp7::ExtractInviteAddress("", false, 2626).has_value());
+}
+
 }  // namespace
 
 int main() {
+  TestNetplaySettings();
+  TestLocalAddressesAndInvite();
   TestDefaultsAndPresets();
   TestPreserveUnknownKeysAndSections();
   TestAtomicRoundTrip();
   if (g_failures == 0) {
+    const auto live = gp7::LocalAddresses();
     std::printf("PASS: settings_config_test\n");
+    std::printf("--- live invite on this PC ---\n%s\n------------------------------\n",
+                gp7::FormatNetplayInvite(live, 2626, "dev").c_str());
     return 0;
   }
   std::fprintf(stderr, "FAILED: %d check(s)\n", g_failures);

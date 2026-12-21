@@ -41,6 +41,21 @@ bool ParseBool(std::string_view sv, bool *out) {
   return false;
 }
 
+bool ParseDecimal(std::string_view sv, int min, int max, int *out) {
+  if (sv.empty() || sv.size() > 9)
+    return false;
+  int value = 0;
+  for (char c : sv) {
+    if (c < '0' || c > '9')
+      return false;
+    value = value * 10 + (c - '0');
+  }
+  if (value < min || value > max)
+    return false;
+  *out = value;
+  return true;
+}
+
 std::string NormalizeBackend(std::string_view sv) {
   const std::string low = Lower(Trim(sv));
   if (low == "vulkan")
@@ -129,6 +144,21 @@ void ParseSettingsFromText(const std::string &text, SettingsValues &values) {
       } else if (key == "microphone") {
         ParseBool(val, &values.audio_microphone);
       }
+    } else if (section == "netplay") {
+      if (key == "nickname") {
+        if (IsValidNetplayNickname(raw_val))
+          values.netplay_nickname = raw_val;
+      } else if (key == "address") {
+        if (IsValidNetplayAddress(raw_val))
+          values.netplay_address = raw_val;
+      } else if (key == "port") {
+        int port = 0;
+        if (ParseDecimal(raw_val, 1, 65535, &port))
+          values.netplay_port = port;
+      } else if (key == "buffer") {
+        if (IsValidNetplayBuffer(val))
+          values.netplay_buffer = val;
+      }
     } else if (section == "ui") {
       if (key == "settings_at_start") {
         ParseBool(val, &values.settings_at_start);
@@ -159,6 +189,42 @@ std::vector<std::string> SplitLines(const std::string &text) {
 }
 
 }  // namespace
+
+bool IsValidNetplayAddress(std::string_view address) {
+  if (address.empty() || address.size() > 253)
+    return false;
+  return std::all_of(address.begin(), address.end(), [](unsigned char c) {
+    return std::isalnum(c) || c == '.' || c == '-' || c == '_';
+  });
+}
+
+bool IsValidNetplayNickname(std::string_view nickname) {
+  if (nickname.empty() || nickname.size() > 30)
+    return false;
+  return std::all_of(nickname.begin(), nickname.end(),
+                     [](unsigned char c) { return c >= 0x20 && c < 0x7f; });
+}
+
+bool IsValidNetplayBuffer(std::string_view buffer) {
+  int frames = 0;
+  return buffer == "auto" || ParseDecimal(buffer, 1, 20, &frames);
+}
+
+bool ParseHostAddress(std::string_view text, std::string *address, int *port) {
+  const std::string trimmed = Trim(text);
+  const std::size_t colon = trimmed.rfind(':');
+  std::string host = colon == std::string::npos ? trimmed : trimmed.substr(0, colon);
+  int parsed_port = 0;
+  if (colon != std::string::npos && !ParseDecimal(trimmed.substr(colon + 1), 1, 65535, &parsed_port))
+    return false;
+  if (!IsValidNetplayAddress(host))
+    return false;
+  if (address)
+    *address = std::move(host);
+  if (port)
+    *port = parsed_port;
+  return true;
+}
 
 SettingsValues DefaultSettingsValues() {
   SettingsValues values;
@@ -192,6 +258,13 @@ void ApplyPerformancePreset(SettingsValues &values, PerformancePreset preset) {
       values.frame_rate_cap = 60;
       values.shader_mode = "hybrid";
       break;
+    case PerformancePreset::Ultra:
+      values.resolution = "3840x2160";
+      values.antialiasing = "msaa8";
+      values.anisotropic_filtering = "16x";
+      values.frame_rate_cap = 60;
+      values.shader_mode = "hybrid";
+      break;
   }
 }
 
@@ -213,6 +286,11 @@ std::optional<PerformancePreset> DetectPerformancePreset(const SettingsValues &v
       values.anisotropic_filtering == "16x" && values.frame_rate_cap == 60 &&
       values.shader_mode == "hybrid") {
     return PerformancePreset::High;
+  }
+  if (values.resolution == "3840x2160" && values.antialiasing == "msaa8" &&
+      values.anisotropic_filtering == "16x" && values.frame_rate_cap == 60 &&
+      values.shader_mode == "hybrid") {
+    return PerformancePreset::Ultra;
   }
   return std::nullopt;
 }
@@ -373,7 +451,18 @@ bool SaveSettingsToUserDir(const std::filesystem::path &user_dir,
       {"Audio", "microphone", values.audio_microphone ? "true" : "false"},
       {"UI", "settings_at_start", values.settings_at_start ? "true" : "false"},
   };
-  return UpdateIniFileAtomic(user_dir / "config.ini", updates, kDefaultConfigIni, error);
+  std::vector<IniUpdate> all = updates;
+  // Netplay: only what config.ini's reader accepts (a bad value would stop the game from
+  // starting), so an invalid entry keeps the value already in the file.
+  if (IsValidNetplayNickname(values.netplay_nickname))
+    all.push_back({"Netplay", "nickname", values.netplay_nickname});
+  if (IsValidNetplayAddress(values.netplay_address))
+    all.push_back({"Netplay", "address", values.netplay_address});
+  if (values.netplay_port >= 1 && values.netplay_port <= 65535)
+    all.push_back({"Netplay", "port", std::to_string(values.netplay_port)});
+  if (IsValidNetplayBuffer(values.netplay_buffer))
+    all.push_back({"Netplay", "buffer", values.netplay_buffer});
+  return UpdateIniFileAtomic(user_dir / "config.ini", all, kDefaultConfigIni, error);
 }
 
 }  // namespace gp7

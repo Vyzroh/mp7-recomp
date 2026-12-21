@@ -101,7 +101,7 @@ if(WIN32)
 endif()
 target_link_libraries(gp7-native PRIVATE common gp7audio_core cubeb::cubeb rl_achievements)  # cubeb: sound output
 if(WIN32)
-  target_link_libraries(gp7-native PRIVATE ws2_32 powrprof shell32 ole32)  # netplay.cpp; diag.cpp; save_paths.cpp
+  target_link_libraries(gp7-native PRIVATE ws2_32 iphlpapi powrprof shell32 ole32)  # netplay.cpp; diag.cpp; save_paths.cpp; local_addresses.cpp
 endif()
 target_include_directories(gp7-native PRIVATE "${GP7RUNTIME_ROOT}/tools/gp7audio")
 if(TARGET SDL3::SDL3)
@@ -121,6 +121,8 @@ if(GP7RUNTIME_WITH_GP7VIDEO)
     src/shader_cache.cpp
     src/window_sdl.cpp
     src/lobby_sdl.cpp
+    src/controls_config.cpp
+    src/local_addresses.cpp
     src/settings_ui.cpp
     third_party/imgui_backends/imgui_impl_sdl3.cpp
     third_party/imgui_backends/imgui_impl_sdlrenderer3.cpp)
@@ -170,18 +172,25 @@ target_include_directories(gp7-card-sync-test PRIVATE "${CMAKE_CURRENT_SOURCE_DI
 # Startup settings screen: config.ini helper unit test and standalone UI demo.
 add_executable(gp7-settings-config-test
   tests/settings_config_test.cpp
-  src/settings_config.cpp)
+  src/settings_config.cpp
+  src/local_addresses.cpp)
 set_target_properties(gp7-settings-config-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
   CXX_STANDARD 23
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF)
 target_include_directories(gp7-settings-config-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(WIN32)
+  target_compile_definitions(gp7-settings-config-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  target_link_libraries(gp7-settings-config-test PRIVATE ws2_32 iphlpapi)
+endif()
 
 if(TARGET imgui AND (TARGET SDL3::SDL3 OR TARGET SDL3::SDL3-static OR TARGET SDL3::SDL3-shared))
   add_executable(gp7-settings-ui-demo
     tests/settings_ui_demo.cpp
     src/settings_config.cpp
+    src/controls_config.cpp
+    src/local_addresses.cpp
     src/settings_ui.cpp
     third_party/imgui_backends/imgui_impl_sdl3.cpp
     third_party/imgui_backends/imgui_impl_sdlrenderer3.cpp)
@@ -213,12 +222,54 @@ if(TARGET imgui AND (TARGET SDL3::SDL3 OR TARGET SDL3::SDL3-static OR TARGET SDL
     endif()
   endif()
   target_link_libraries(gp7-settings-ui-demo PRIVATE imgui common)
+  if(WIN32)
+    target_link_libraries(gp7-settings-ui-demo PRIVATE ws2_32 iphlpapi)  # local_addresses.cpp
+  endif()
   if(TARGET SDL3::SDL3)
     target_link_libraries(gp7-settings-ui-demo PRIVATE SDL3::SDL3)
   elseif(TARGET SDL3::SDL3-static)
     target_link_libraries(gp7-settings-ui-demo PRIVATE SDL3::SDL3-static)
   elseif(TARGET SDL3::SDL3-shared)
     target_link_libraries(gp7-settings-ui-demo PRIVATE SDL3::SDL3-shared)
+  endif()
+endif()
+
+# Control bindings: names, [Controls] parse/serialise, defaults, and the key / gamepad lookup
+# (tests/controls_config_test.cpp). Needs SDL3 for scancode names only (no window is made).
+if(TARGET SDL3::SDL3 OR TARGET SDL3::SDL3-static OR TARGET SDL3::SDL3-shared)
+  add_executable(gp7-controls-test
+    tests/controls_config_test.cpp
+    src/controls_config.cpp
+    src/settings_config.cpp)
+  set_target_properties(gp7-controls-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    CXX_STANDARD 23
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF)
+  target_include_directories(gp7-controls-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${GP7RUNTIME_DOLPHIN}/Source/Core")
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_compile_definitions(gp7-controls-test PRIVATE _ARCH_64=1)
+  endif()
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|amd64|AMD64")
+    target_compile_definitions(gp7-controls-test PRIVATE _M_X86_64=1)
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+    target_compile_definitions(gp7-controls-test PRIVATE _M_ARM_64=1)
+  endif()
+  if(WIN32)
+    target_compile_definitions(gp7-controls-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    if(MSVC)
+      target_compile_options(gp7-controls-test PRIVATE /Zc:preprocessor)
+    endif()
+  endif()
+  target_link_libraries(gp7-controls-test PRIVATE common)
+  if(TARGET SDL3::SDL3)
+    target_link_libraries(gp7-controls-test PRIVATE SDL3::SDL3)
+  elseif(TARGET SDL3::SDL3-static)
+    target_link_libraries(gp7-controls-test PRIVATE SDL3::SDL3-static)
+  else()
+    target_link_libraries(gp7-controls-test PRIVATE SDL3::SDL3-shared)
   endif()
 endif()
 

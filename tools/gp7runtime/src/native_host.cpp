@@ -362,6 +362,20 @@ GCPadStatus NativeHost::LocalPad(u32 port, u64 field) {
       else if (name == "c_y") status.substickY = axis(value);
     }
   }
+  // GP7_LOG_PAD=1: a line whenever a local pad's buttons or sticks change (to check a
+  // key or gamepad remap without a controller in hand).
+  static const bool log_pad = std::getenv("GP7_LOG_PAD") != nullptr;
+  if (log_pad && port < 4) {
+    static u64 last[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+    const u64 key = status.button | (u64(status.stickX) << 16) | (u64(status.stickY) << 24) |
+                    (u64(status.substickX) << 32) | (u64(status.substickY) << 40);
+    if (key != last[port]) {
+      last[port] = key;
+      std::fprintf(stderr, "[pad] port %u field %llu buttons=0x%04x stick=%u,%u cstick=%u,%u\n", port,
+                   static_cast<unsigned long long>(field), status.button, status.stickX, status.stickY,
+                   status.substickX, status.substickY);
+    }
+  }
   return status;
 }
 

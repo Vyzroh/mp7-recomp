@@ -63,6 +63,7 @@ Thumbs.db
 # Working notes stay local: no markdown in the repository except the README.
 *.md
 !/README.md
+!/docs/NETPLAY.md
 
 # Shader caches the renderer writes into the working folder
 /*.cache

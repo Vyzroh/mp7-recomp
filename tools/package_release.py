@@ -239,6 +239,7 @@ def collect_release_files() -> list[tuple[Path, str]]:
     files: list[tuple[Path, str]] = [
         (MANIFEST_PATH, "recomplauncher.json"),
         (REPO_ROOT / "LICENSE", "LICENSE"),
+        (REPO_ROOT / "docs" / "NETPLAY.md", "NETPLAY.md"),
     ]
     for name in (f"{program}{exe}" for program in PROGRAMS):
         p = BUILD_DIR / name

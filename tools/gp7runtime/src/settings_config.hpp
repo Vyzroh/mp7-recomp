@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace gp7 {
@@ -11,6 +12,7 @@ enum class PerformancePreset {
   LowEnd,
   Balanced,
   High,
+  Ultra,
 };
 
 struct SettingsValues {
@@ -32,9 +34,27 @@ struct SettingsValues {
   bool audio_mute = false;
   bool audio_microphone = true;
 
+  // [Netplay]
+  std::string netplay_nickname = "Player";
+  std::string netplay_address = "127.0.0.1";
+  int netplay_port = 2626;
+  std::string netplay_buffer = "auto";  // "auto" or "1".."20" frames of input delay
+
   // [UI]
   bool settings_at_start = true;
 };
+
+constexpr int kDefaultNetplayPort = 2626;
+
+// config.ini's Netplay/address accepts an IPv4 address or host name (letters, digits . - _).
+bool IsValidNetplayAddress(std::string_view address);
+// Netplay/nickname: 1 to 30 printable characters.
+bool IsValidNetplayNickname(std::string_view nickname);
+// Netplay/buffer: "auto" or 1 to 20.
+bool IsValidNetplayBuffer(std::string_view buffer);
+// What the "Join" field accepts: "address" or "address:port". `*port` is 0 when no port was
+// given. False for an empty or invalid address, or a port outside 1..65535.
+bool ParseHostAddress(std::string_view text, std::string *address, int *port);
 
 struct IniUpdate {
   std::string section;

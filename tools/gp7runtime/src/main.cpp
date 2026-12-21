@@ -633,6 +633,14 @@ int Run(int argc, char **argv) {
       }
       if (s_res == gp7::SettingsResult::Error)  // never block the game on the settings window
         std::fprintf(stderr, "settings: could not open the settings window; starting with config.ini\n");
+      // Host / Join: start netplay as --netplay-host / --netplay-join would, with the
+      // nickname, port, buffer (and address) the window just saved to config.ini. The
+      // game still starts offline until the lobby's Start Party.
+      if (s_res == gp7::SettingsResult::Host || s_res == gp7::SettingsResult::Join) {
+        netplay_on = true;
+        netplay_options.host = s_res == gp7::SettingsResult::Host;
+        std::printf("[native] settings: %s a netplay party\n", netplay_options.host ? "hosting" : "joining");
+      }
       // Re-read config.ini after Play so any changed options take effect immediately.
       ui_settings = gp7::LoadSettingsFromUserDir(fs::path(user));
     }
@@ -705,8 +713,17 @@ int Run(int argc, char **argv) {
       config.netplay_port = static_cast<std::uint16_t>(choice.port);
       config.netplay_nickname = choice.nickname;
       config.netplay_buffer = choice.buffer;
+      // Only the Netplay keys change; frontend::SaveConfig would rewrite the whole file and
+      // drop the sections it doesn't know ([Controls], [Audio], [UI]).
       std::string save_error;
-      if (!moderngekko::frontend::SaveConfig(user, config, &save_error))
+      const std::vector<gp7::IniUpdate> updates = {
+          {"Netplay", "nickname", choice.nickname},
+          {"Netplay", "address", choice.address},
+          {"Netplay", "port", std::to_string(choice.port)},
+          {"Netplay", "buffer", choice.buffer},
+      };
+      if (!gp7::UpdateIniFileAtomic(std::filesystem::path(user) / "config.ini", updates, gp7::kDefaultConfigIni,
+                                    &save_error))
         std::fprintf(stderr, "netplay: could not save config.ini: %s\n", save_error.c_str());
     }
 #else
@@ -874,7 +891,10 @@ int Run(int argc, char **argv) {
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
     if (windowed) {
       const bool wide = aspect == "16:9" || aspect == "stretch";
-      window = gp7::Window::Open("Mario Party 7", wide ? 1280 : 960, 720, fullscreen);
+      // Key and gamepad layout: config.ini [Controls] (local only, never sent to a peer).
+      window = gp7::Window::Open("Mario Party 7", wide ? 1280 : 960, 720, fullscreen,
+                                 user.empty() ? gp7::DefaultControlBindings()
+                                              : gp7::LoadControlsFromUserDir(fs::path(user)));
       if (!window)
         return kCouldNotStart;
     }
