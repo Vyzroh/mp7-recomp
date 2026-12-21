@@ -59,3 +59,6 @@ Thumbs.db
 .vs/
 .vscode/
 *.user
+
+# AI planning notes (superpowers plugin)
+docs/superpowers/
