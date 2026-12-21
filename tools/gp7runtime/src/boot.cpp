@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "devices.hpp"
+#include "save_paths.hpp"
 
 namespace gp7 {
 namespace {
@@ -46,7 +47,7 @@ bool Boot(Core &core, const std::filesystem::path &game, u64 time_base) {
   const std::vector<u8> dol = ReadFile(sys / "main.dol");
   if (header.size() < 0x440 || dol.size() < 0x100 || fst.empty()) {
     std::fprintf(stderr, "[boot] %s has no sys/boot.bin, sys/fst.bin or sys/main.dol\n",
-                 game.string().c_str());
+                 PathToUtf8(game).c_str());
     return false;
   }
 

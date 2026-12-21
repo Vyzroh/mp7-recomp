@@ -6,6 +6,7 @@
 
 #include "audio_hle_internal.hpp"
 #include "audio_out.hpp"
+#include "save_paths.hpp"
 
 namespace gp7 {
 namespace {
@@ -57,8 +58,8 @@ public:
   std::vector<std::string> CoefficientPaths() override {
     std::vector<std::string> paths;
     if (!s_context.user.empty())
-      paths.push_back((s_context.user / "GC" / "dsp_coef.bin").string());
-    paths.push_back((s_context.program / "Sys" / "GC" / "dsp_coef.bin").string());
+      paths.push_back(PathToUtf8(s_context.user / "GC" / "dsp_coef.bin"));
+    paths.push_back(PathToUtf8(s_context.program / "Sys" / "GC" / "dsp_coef.bin"));
     return paths;
   }
 

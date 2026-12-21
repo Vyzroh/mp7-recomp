@@ -1,5 +1,5 @@
 diff --git a/GXRuntime/include/core/cpu.h b/GXRuntime/include/core/cpu.h
-index e242b00..91b9a8b 100644
+index e242b00259cae86c82cf30cdf93b01122f6fb217..91b9a8be359fe333639a4615ea8c2c862978fb4b 100644
 --- a/GXRuntime/include/core/cpu.h
 +++ b/GXRuntime/include/core/cpu.h
 @@ -34,6 +34,12 @@ extern "C" {
@@ -312,7 +312,7 @@ index e3fe16ab80b642ac831a59b2fcd2e1de0bab53f5..cd15212659a12bd5a5297be344222c9d
      if (exp > 896 || (x & ~0x8000000000000000ull) == 0)
          return (u32)(((x >> 32) & 0xC0000000u) | ((x >> 29) & 0x3FFFFFFFu));
 diff --git a/GXRuntime/src/core/cpu.c b/GXRuntime/src/core/cpu.c
-index 345b960..fca0055 100644
+index 345b9602dd02a9f93d5957ff0a9fbb1a4b4f1598..fca005568ccaf6e684fe76fc6fbc25c3035dbc0d 100644
 --- a/GXRuntime/src/core/cpu.c
 +++ b/GXRuntime/src/core/cpu.c
 @@ -24,7 +24,7 @@
@@ -928,6 +928,29 @@ index a73f961a0332c14e5970dbbb8f1028f179433304..972d4c53c3dfe16b9663a3e3b80d19ec
  }
  
  void ppc_ps_sum0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
+diff --git a/Source/Core/Common/DynamicLibrary.cpp b/Source/Core/Common/DynamicLibrary.cpp
+index ca6c17be6dd93d13fccc5389191e2ee41c177ca7..3094fff875b045cd1b7a44d42ccfcf097e7b4faf 100644
+--- a/Source/Core/Common/DynamicLibrary.cpp
++++ b/Source/Core/Common/DynamicLibrary.cpp
+@@ -6,6 +6,7 @@
+ #include <cstring>
+ 
+ #include <fmt/format.h>
++#include "Common/StringUtil.h"
+ 
+ #ifdef _WIN32
+ #include <windows.h>
+@@ -80,7 +81,9 @@ std::string DynamicLibrary::GetVersionedFilename(const char* libname, int major,
+ bool DynamicLibrary::Open(const char* filename)
+ {
+ #ifdef _WIN32
+-  m_handle = reinterpret_cast<void*>(LoadLibraryA(filename));
++  // Callers pass UTF-8 paths (Dolphin's File functions use StringToPath), so convert to
++  // UTF-16 before LoadLibrary: LoadLibraryA would read them in the ANSI code page.
++  m_handle = reinterpret_cast<void*>(LoadLibraryW(StringToPath(filename).c_str()));
+ #else
+   m_handle = dlopen(filename, RTLD_NOW);
+ #endif
 diff --git a/Source/Core/Core/CMakeLists.txt b/Source/Core/Core/CMakeLists.txt
 index f30654ce5d07c00a821e7e9481b8aad218f2bfd0..59211e46bb1a6bb0389e99e1b053c6be88622a28 100644
 --- a/Source/Core/Core/CMakeLists.txt
@@ -2155,8 +2178,25 @@ index ec06f4a606dc9db6c023622d4d790398b7f7f673..862dcf9a917f590c190609f83a0d7af0
  #ifdef __APPLE__
    bool bNoMipmapping = false;  // Used by macOS fifoci to work around an M1 bug
  #endif
+diff --git a/module-template/CMakeLists.txt b/module-template/CMakeLists.txt
+index dac92e812dfb9b31a02fb524f045f4748c9107c4..dae9e46cbca049339978fbe09f84719f3bb3df50 100644
+--- a/module-template/CMakeLists.txt
++++ b/module-template/CMakeLists.txt
+@@ -172,3 +172,12 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+   target_compile_options(${MODULE_NAME} PRIVATE
+     -O${RECOMPCORE_MODULE_OPT_LEVEL} -ffp-contract=off -fno-fast-math)
+ endif()
++
++# Optional CPU target for the module, e.g. "native" (this PC; the module is then not portable
++# to older CPUs). Guest results must not depend on it: -ffp-contract=off above stops the
++# compiler from fusing multiply-adds, and only the explicit PowerPC fused-op helpers use FMA.
++set(RECOMPCORE_MODULE_MARCH "" CACHE STRING
++    "-march= value for the module's translation units (empty: baseline)")
++if(RECOMPCORE_MODULE_MARCH AND NOT MSVC)
++  target_compile_options(${MODULE_NAME} PRIVATE -march=${RECOMPCORE_MODULE_MARCH})
++endif()
 diff --git a/module-template/module.exports b/module-template/module.exports
-index 6a4e9ca..2d3e0ff 100644
+index 6a4e9cad0513d03a116ae71c91090c2a0f7d0b2b..2d3e0ff17e9182d2d2b6f2e7c378b293cd6b379c 100644
 --- a/module-template/module.exports
 +++ b/module-template/module.exports
 @@ -8,6 +8,8 @@
@@ -3566,20 +3606,3 @@ index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0c
 +  u64 m_mismatches = 0;
 +  u64 m_patches = 0;
 +};
-diff --git a/module-template/CMakeLists.txt b/module-template/CMakeLists.txt
-index dac92e8..dae9e46 100644
---- a/module-template/CMakeLists.txt
-+++ b/module-template/CMakeLists.txt
-@@ -172,3 +172,12 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
-   target_compile_options(${MODULE_NAME} PRIVATE
-     -O${RECOMPCORE_MODULE_OPT_LEVEL} -ffp-contract=off -fno-fast-math)
- endif()
-+
-+# Optional CPU target for the module, e.g. "native" (this PC; the module is then not portable
-+# to older CPUs). Guest results must not depend on it: -ffp-contract=off above stops the
-+# compiler from fusing multiply-adds, and only the explicit PowerPC fused-op helpers use FMA.
-+set(RECOMPCORE_MODULE_MARCH "" CACHE STRING
-+    "-march= value for the module's translation units (empty: baseline)")
-+if(RECOMPCORE_MODULE_MARCH AND NOT MSVC)
-+  target_compile_options(${MODULE_NAME} PRIVATE -march=${RECOMPCORE_MODULE_MARCH})
-+endif()

@@ -209,7 +209,7 @@ class RealGameTest(unittest.TestCase):
         self.assertEqual((info["address"], info["guards_matched"]), ("0x804DCFA0", info["guards"]))
         self.assertEqual({e["target"]["rel"] for e in self.effects if e["class"] == "overlay"},
                          {"instdll.rel", "mgfreedll.rel", "mdsel7dll.rel", "fileseldll.rel",
-                          "m769Dll.rel"})
+                          "m701DLL.rel", "m769Dll.rel"})
 
     def test_caller_check_in_main_dol(self):
         insert, = [e for e in self.effects if e.get("hook") == "0x8004DFFC"]

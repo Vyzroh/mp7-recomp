@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -17,7 +18,7 @@ class Window;
 // set, holds the renderer's shader caches (one per run instead of the working folder).
 // `graphics`: config.ini's other [Video] options (video_options.hpp).
 std::unique_ptr<VideoPort> MakeGp7Video(Core &core, const std::string &backend, Window *window,
-                                        bool gpu_thread, const std::string &user_dir = {},
+                                        bool gpu_thread, const std::filesystem::path &user_dir = {},
                                         const std::string &aspect = "auto",
                                         bool fps_overlay = false,
                                         const VideoOptions &graphics = {});
@@ -25,7 +26,7 @@ std::unique_ptr<VideoPort> MakeGp7Video(Core &core, const std::string &backend, 
 // --precompile-shaders: starts the renderer without a window or game, compiles every pipeline
 // the caches in <user_dir>/Cache know (after merging the shader seed, SetShaderSeed), writes the
 // caches and stops. Prints `progress <0-1> <text>` lines as setup does. 0 on success.
-int PrecompileShaders(const std::string &backend, const std::string &user_dir, const std::string &aspect,
-                      const VideoOptions &graphics);
+int PrecompileShaders(const std::string &backend, const std::filesystem::path &user_dir,
+                      const std::string &aspect, const VideoOptions &graphics);
 
 } // namespace gp7

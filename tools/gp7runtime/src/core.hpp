@@ -127,6 +127,12 @@ private:
   void PublishTimebase();
   static bool ReadsTimebase(const u8 *bytes, u32 length);
   void EndDispatch();
+  // Local jump tables (DolRecomp emitter.c): cpu.cycle_budget is the downcount the
+  // running dispatch may jump locally above, and gathers the cycles of the segments
+  // already run. These put those cycles on the clock and stop further local jumps.
+  void StopLocalJumps();      // no-op off the guest thread
+  void StopLocalJumpsHere();  // guest thread only
+  void SetLocalBudget(u64 limit);
   void RunDueEvents();
   void TakeException(u32 vector);
   bool Dispatch(u32 pc);
@@ -193,6 +199,8 @@ private:
   bool m_tb_stale = false;  // m_cpu.timebase is behind m_cycles (see PublishTimebase)
   u64 m_order = 0;
   s64 m_credited = 0;  // of the running dispatch's charge, already on the clock
+  s64 m_budget_base = 0;     // cpu.cycle_budget as set at the start of the dispatch
+  bool m_local_jumps = true;  // GP7_NO_LOCAL_JUMPS=1: never let the module jump locally
   std::vector<Event> m_events;  // a heap by (when, order)
   std::mutex m_posted_mutex;
   std::vector<Event> m_posted;  // from other threads; `when` is relative

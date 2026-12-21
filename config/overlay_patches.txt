@@ -2,7 +2,7 @@
 # write: section, offset, new value. insert: section, offset, inserted words.
 # In main.dol the section is 0 and the offset is an address. Numbers are hexadecimal.
 format 1
-codes 657b398acdc1dddd7aeee7681573ff65e00f1cbd
+codes 75f8d72ca07930b3c9b4674a4914ecc673af4d2e
 code 16:9 Widescreen
 file d4e5a0f8b4b1a6b6ab67d0514b7696e64072167e main.dol
 write 0 801555C4 C3A30000
@@ -40,3 +40,7 @@ insert 1 00004D88 3C60C2C0 9061000C C021000C EC3F082A D3E10008
 file 2401f214c775e6d0b82d3ab975211e9c69402557 m769Dll.rel
 insert 1 0000D8A0 C3FF0004 3C803FAB 9081FFFC C041FFFC EFE207F2 3C80C2C0 9081FFFC C041FFFC EFE2F82A
 insert 1 0000DABC C03F0010 3C803FAB 9081FFFC C041FFFC EC220072 3C80C2C0 9081FFFC C041FFFC EC22082A
+file b8d1ecd5e4f240f54d68d26cd8c91435344265d0 m701DLL.rel
+write 1 0000CAC4 3860004C
+write 1 0000CAC8 388000FF
+write 1 0000CACC 38A000A6

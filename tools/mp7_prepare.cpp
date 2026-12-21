@@ -208,7 +208,6 @@ void EnsureDataDirectories(const fs::path& data_dir)
 {
   std::error_code ec;
   fs::create_directories(data_dir / "Cache" / "Shaders", ec);
-  fs::create_directories(data_dir / "Mods", ec);
   fs::create_directories(data_dir / "Logs", ec);
   fs::create_directories(data_dir / "GameSettings", ec);
 }

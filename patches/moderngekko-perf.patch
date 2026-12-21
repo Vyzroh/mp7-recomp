@@ -372,10 +372,25 @@ index 3b18d05cc59ea3e15696ff0b212415ff5c6d26c6..5e7a3749c8e82d97b49236122bd3f519
  
    explicit operator bool() const { return error.empty(); }
 diff --git a/tools/moderngekko_port.cpp b/tools/moderngekko_port.cpp
-index 631f9d7..881b411 100644
+index 631f9d73d5c8ef2b92c1bf386836dca59b73e69d..5d013330f4194a5f7e4aca93681b5567685b1e4c 100644
 --- a/tools/moderngekko_port.cpp
 +++ b/tools/moderngekko_port.cpp
-@@ -636,12 +636,22 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+@@ -453,11 +453,12 @@ fs::path SiblingExecutable(const char* argv0, std::string name)
+ 
+ std::string DolRecompCodegenIdentity()
+ {
+-  constexpr std::array<const char*, 8> names = {
++  constexpr std::array<const char*, 9> names = {
+       "DOLRECOMP_C_CHUNK_INSTRUCTIONS", "DOLRECOMP_LLVM_CHUNK_INSTRUCTIONS",
+       "DOLRECOMP_LLVM_CPU",             "DOLRECOMP_LLVM_FEATURES",
+       "DOLRECOMP_LLVM_TARGET",          "DOLRECOMP_DISPATCH_LOOKUP",
+-      "DOLRECOMP_UNSAFE_DIRECT_CALLS", "DOLRECOMP_LLVM_WRITE_JOURNAL"};
++      "DOLRECOMP_UNSAFE_DIRECT_CALLS", "DOLRECOMP_LLVM_WRITE_JOURNAL",
++      "DOLRECOMP_C_JUMP_TABLES"};
+   std::string identity;
+   for (const char* name : names)
+   {
+@@ -636,12 +637,22 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
    constexpr std::string_view architecture = "unsupported";
  #endif
    const std::string opt = options.opt_level.empty() ? std::string("2") : options.opt_level;
@@ -400,7 +415,7 @@ index 631f9d7..881b411 100644
  #if defined(__linux__)
      flags += " -fuse-ld=lld";
  #endif
-@@ -649,7 +659,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+@@ -649,7 +660,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
    else if (compiler == "gcc")
    {
      flags = "compile:-O" + opt +
@@ -410,7 +425,7 @@ index 631f9d7..881b411 100644
    }
    else
    {
-@@ -670,6 +681,18 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+@@ -670,6 +682,18 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
        pgo_compile_flags += " -Werror=profile-instr-out-of-date";
    }
  
@@ -429,7 +444,7 @@ index 631f9d7..881b411 100644
    const std::string identity = std::string(RECOMPCORE_REVISION) + "|dolrecomp=" +
        std::string(DOLRECOMP_REVISION) + "|module-abi=" +
        std::to_string(MODERNGEKKO_MODULE_ABI_VERSION) + "|cpu-abi=" +
-@@ -678,7 +701,7 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+@@ -678,7 +702,7 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
        (options.state_in_memory ? std::string("|state_in_memory=1") : std::string()) +
        "|patches=" + patches.fingerprint + "|dolrecomp_binary=" +
        *dolrecomp_hash + "|" + moderngekko::pgo::PgoCacheIdentity(options.pgo) +
@@ -438,7 +453,7 @@ index 631f9d7..881b411 100644
    std::ostringstream key_tail;
    key_tail << std::hex << std::setfill('0') << std::setw(16) << Fnv1a(identity);
    const std::string cache_key = game.dol_sha256 + "-" + key_tail.str();
-@@ -761,6 +784,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+@@ -761,6 +785,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
                           " --backend=" + options.backend + " ";
    if (options.state_in_memory)
      generate += "--state-in-memory ";
@@ -447,7 +462,7 @@ index 631f9d7..881b411 100644
    if (game.platform == moderngekko::GamePlatform::GameCube)
      generate += "--cpu gekko --gamecube " + Quote(recomp_dol) + " " + Quote(generated_parent);
    else
-@@ -798,7 +823,10 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+@@ -798,7 +824,10 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
    else
      std::ofstream{normalized_smc};
  
@@ -459,7 +474,7 @@ index 631f9d7..881b411 100644
    std::string configure = "cmake -E env CMAKE_NINJA_FORCE_RESPONSE_FILE=1 cmake -S " +
        Quote(source_root / "vendor/dolphin/module-template") +
        " -B " + Quote(module_build) + " -G Ninja -DCMAKE_BUILD_TYPE=Release" +
-@@ -810,6 +838,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+@@ -810,6 +839,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
             : " -DRECOMPCORE_MODULE_OPT_LEVEL=" + options.opt_level) +
        " -DCHASSIS_ABI_DIR=" +
        Quote(source_root / "vendor/dolphin/Source/Core/Core/PowerPC/StaticRecomp");
@@ -468,7 +483,7 @@ index 631f9d7..881b411 100644
    if (!pgo_compile_flags.empty())
      configure += " -DCMAKE_C_FLAGS=" + QuoteText(pgo_compile_flags) +
                   " -DCMAKE_SHARED_LINKER_FLAGS=" + QuoteText(pgo_compile_flags);
-@@ -1124,7 +1154,7 @@ int PgoRun(const char* argv0, const fs::path& root, BuildOptions options,
+@@ -1124,7 +1155,7 @@ int PgoRun(const char* argv0, const fs::path& root, BuildOptions options,
  void Usage()
  {
    std::cerr << "usage: moderngekko-port inspect <game-root>\n"

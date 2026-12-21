@@ -242,7 +242,7 @@ std::uint64_t HashFolder(const std::filesystem::path &folder, bool contents) {
 }
 
 // The overlay library's stamp file (<library>.version), as the runner's check.
-std::string OverlayStamp(const std::string &library) {
+std::string OverlayStamp(const std::filesystem::path &library) {
   if (library.empty())
     return "none";
   std::filesystem::path stamp = library;
@@ -269,7 +269,7 @@ int CheckDisc(const std::filesystem::path &game) {
   std::ifstream in(game / "sys" / "boot.bin", std::ios::binary);
   char header[8] = {};
   if (!in.read(header, sizeof(header))) {
-    std::fprintf(stderr, "invalid game: %s has no sys/boot.bin\n", game.string().c_str());
+    std::fprintf(stderr, "invalid game: %s has no sys/boot.bin\n", gp7::PathToUtf8(game).c_str());
     return kBadGame;
   }
   const std::string id = Printable(std::string(header, 6));
@@ -366,10 +366,10 @@ std::filesystem::path FindModule(const std::filesystem::path &user, const std::f
 
 // Player cheat codes from {user}/GameSettings/GP7E01.ini (Dolphin's file and format).
 // Writes into main.dol's recompiled code or a linked REL's code are refused.
-void LoadCheats(gp7::cheats::Engine &engine, const gp7::Core &core, const std::string &user) {
+void LoadCheats(gp7::cheats::Engine &engine, const gp7::Core &core, const std::filesystem::path &user) {
   if (user.empty())
     return;
-  const std::filesystem::path ini = std::filesystem::path(user) / "GameSettings" / "GP7E01.ini";
+  const std::filesystem::path ini = user / "GameSettings" / "GP7E01.ini";
   std::ifstream in(ini);
   if (!in)
     return;
@@ -395,10 +395,10 @@ void LoadCheats(gp7::cheats::Engine &engine, const gp7::Core &core, const std::s
 
 // Code mods (.mgm) were the runner's; their hooks need the emulator's fallback to
 // interpreted code, which the native host doesn't have. Say so instead of ignoring them.
-void ReportMods(const std::string &user, const std::filesystem::path &exe_dir) {
+void ReportMods(const std::filesystem::path &user, const std::filesystem::path &exe_dir) {
   std::vector<std::filesystem::path> folders{exe_dir / "Mods"};
   if (!user.empty())
-    folders.push_back(std::filesystem::path(user) / "Mods");
+    folders.push_back(user / "Mods");
   for (const std::filesystem::path &folder : folders) {
     std::error_code ec;
     for (const auto &entry : std::filesystem::directory_iterator(folder, ec)) {
@@ -437,6 +437,23 @@ std::string HostBackend(const std::string &configured) {
 
 int Run(int argc, char **argv);
 
+#ifdef _WIN32
+// A flag's value from the wide Windows command line (argv is in the ANSI code page), so
+// folder names with characters outside that code page work.
+std::filesystem::path WideOption(const wchar_t *flag) {
+  std::filesystem::path value;
+  int wargc = 0;
+  if (LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc)) {
+    for (int i = 1; i + 1 < wargc; ++i) {
+      if (std::wstring_view(wargv[i]) == flag)
+        value = wargv[++i];
+    }
+    LocalFree(wargv);
+  }
+  return value;
+}
+#endif
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -447,9 +464,14 @@ int main(int argc, char **argv) {
     if (std::string_view(argv[i]) == "--user-dir" && i + 1 < argc)
       user_dir = argv[i + 1];
   }
-  if (!user_dir.empty()) {
+#ifdef _WIN32
+  const std::filesystem::path user_dir_path = WideOption(L"--user-dir").empty() ? std::filesystem::path(user_dir) : WideOption(L"--user-dir");
+#else
+  const std::filesystem::path user_dir_path = user_dir;
+#endif
+  if (!user_dir_path.empty()) {
     std::error_code ec;
-    const std::filesystem::path user = std::filesystem::absolute(user_dir, ec);
+    const std::filesystem::path user = std::filesystem::absolute(user_dir_path, ec);
     gp7::HostLog::Get().Start();
     gp7::HostLog::Get().Open(user / "Logs", command_line);
   }
@@ -474,7 +496,8 @@ int Run(int argc, char **argv) {
   // Runs after main's objects are gone: a run that hangs after this line hangs in
   // library or driver unloading, not in this program's shutdown.
   std::atexit([] { std::fprintf(stderr, "[native] shutdown done\n"); });
-  std::string aspect = "auto", automation, start_at, script, shots, game, module, overlays, user, save_dir, video_backend, audio = "none", parts = "all,audio";
+  std::string aspect = "auto", automation, start_at, script, shots, user, save_dir, video_backend, audio = "none", parts = "all,audio";
+  std::filesystem::path game, module, overlays;
   bool aspect_set = false, audio_set = false, mute = false, mute_set = false, volume_set = false, netplay_port_set = false;
   int volume = 100;  // --volume <0-100>
   bool fps_overlay = false;  // --fps-overlay: on-screen FPS and frame times (F10 toggles)
@@ -606,16 +629,23 @@ int Run(int argc, char **argv) {
   namespace fs = std::filesystem;
   std::error_code ec;
   const fs::path exe_dir = ExecutableDirectory(argv[0]);
+#ifdef _WIN32
+  fs::path user_path = user.empty() ? fs::path() : WideOption(L"--user-dir");
+  if (user_path.empty())
+    user_path = user;
+#else
+  const fs::path user_path = user;
+#endif
 
   // config.ini in the user folder (the launcher writes it), read by the runner's reader;
   // command-line flags win.
   moderngekko::frontend::ConfigResult config;
   gp7::SettingsValues ui_settings = gp7::DefaultSettingsValues();
   bool have_config = false;
-  if (!user.empty() && !fs::exists(fs::path(user) / "config.ini", ec))
-    WriteDefaultConfig(fs::path(user));
-  if (!user.empty() && fs::is_regular_file(fs::path(user) / "config.ini", ec)) {
-    ui_settings = gp7::LoadSettingsFromUserDir(fs::path(user));
+  if (!user_path.empty() && !fs::exists(user_path / "config.ini", ec))
+    WriteDefaultConfig(user_path);
+  if (!user_path.empty() && fs::is_regular_file(user_path / "config.ini", ec)) {
+    ui_settings = gp7::LoadSettingsFromUserDir(user_path);
     // Startup settings window: shown before the game and before shader-cache init so
     // backend/option changes need no restart. Skipped for launcher/netplay/automation/timed/headless runs.
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
@@ -628,7 +658,7 @@ int Run(int argc, char **argv) {
 #ifdef MP7_RECOMP_VERSION
       s_opts.version = MP7_RECOMP_VERSION;
 #endif
-      const gp7::SettingsResult s_res = gp7::RunSettingsScreen(fs::path(user), s_opts);
+      const gp7::SettingsResult s_res = gp7::RunSettingsScreen(user_path, s_opts);
       if (s_res == gp7::SettingsResult::Quit) {
         std::printf("[native] settings: cancelled\n");
         return gp7::kExitOk;
@@ -644,10 +674,10 @@ int Run(int argc, char **argv) {
         std::printf("[native] settings: %s a netplay party\n", netplay_options.host ? "hosting" : "joining");
       }
       // Re-read config.ini after Play so any changed options take effect immediately.
-      ui_settings = gp7::LoadSettingsFromUserDir(fs::path(user));
+      ui_settings = gp7::LoadSettingsFromUserDir(user_path);
     }
 #endif
-    config = moderngekko::frontend::LoadConfig(user, false);
+    config = moderngekko::frontend::LoadConfig(user_path, false);
     if (!config) {
       std::fprintf(stderr, "invalid config.ini: %s\n", config.error.c_str());
       return kCouldNotStart;
@@ -724,7 +754,7 @@ int Run(int argc, char **argv) {
           {"Netplay", "port", std::to_string(choice.port)},
           {"Netplay", "buffer", choice.buffer},
       };
-      if (!gp7::UpdateIniFileAtomic(std::filesystem::path(user) / "config.ini", updates, gp7::kDefaultConfigIni,
+      if (!gp7::UpdateIniFileAtomic(user_path / "config.ini", updates, gp7::kDefaultConfigIni,
                                     &save_error))
         std::fprintf(stderr, "netplay: could not save config.ini: %s\n", save_error.c_str());
     }
@@ -828,10 +858,10 @@ int Run(int argc, char **argv) {
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
   gp7::SetShaderSeed(gp7::FindShaderSeed(shader_seed, exe_dir));
   if (precompile_shaders)  // no game: only the renderer and the caches in {user}/Cache
-    return gp7::PrecompileShaders(video_backend, user, aspect, graphics);
+    return gp7::PrecompileShaders(video_backend, user_path, aspect, graphics);
 #endif
-  if (game.empty() && !user.empty())
-    game = DefaultGame(user, exe_dir).string();
+  if (game.empty() && !user_path.empty())
+    game = DefaultGame(user_path, exe_dir);
   if (game.empty()) {
     std::fprintf(stderr, "no game configured; use --game, or --user-dir with a Game folder or default-game.txt\n");
     return Usage();
@@ -842,14 +872,14 @@ int Run(int argc, char **argv) {
   // library must both exist. An explicit --module keeps the overlays optional, as before.
   const bool lookup = module.empty();
   if (lookup) {
-    module = FindModule(user, exe_dir).string();
+    module = FindModule(user_path, exe_dir);
     if (module.empty()) {
       std::fprintf(stderr, "the game's native code (gGP7E01_recomp%s) is missing; run setup again "
                            "(or use --module)\n", LibrarySuffix());
       return kNativeCodeMissing;
     }
     if (overlays.empty()) {
-      overlays = FindOverlays(user, module).string();
+      overlays = FindOverlays(user_path, module);
       if (overlays.empty()) {
         std::fprintf(stderr, "the game's native overlay library (gGP7E01_overlays%s) is missing; run setup again\n",
                      LibrarySuffix());
@@ -881,10 +911,11 @@ int Run(int argc, char **argv) {
   if (!options.disc)
     std::fprintf(stderr, "[native] without the disc part there is no drive; the game will wait\n");
   options.game_root = game;
-  options.user_directory = user;
+  options.user_directory = user_path;
 
   gp7::Core core;
-  if (!core.LoadModule(module, overlays, aspect == "16:9" ? "16:9 Widescreen" : ""))
+  if (!core.LoadModule(gp7::PathToUtf8(module), gp7::PathToUtf8(overlays),
+                       aspect == "16:9" ? "16:9 Widescreen" : ""))
     return kNativeCodeMissing;  // the module or the overlay library doesn't load or doesn't fit
   std::unique_ptr<gp7::Window> window;  // before the renderer, so it goes after it
   std::unique_ptr<gp7::VideoPort> video;
@@ -895,12 +926,12 @@ int Run(int argc, char **argv) {
       const bool wide = aspect == "16:9" || aspect == "stretch";
       // Key and gamepad layout: config.ini [Controls] (local only, never sent to a peer).
       window = gp7::Window::Open("Mario Party 7", wide ? 1280 : 960, 720, fullscreen,
-                                 user.empty() ? gp7::DefaultControlBindings()
-                                              : gp7::LoadControlsFromUserDir(fs::path(user)));
+                                 user_path.empty() ? gp7::DefaultControlBindings()
+                                                   : gp7::LoadControlsFromUserDir(user_path));
       if (!window)
         return kCouldNotStart;
     }
-    video = gp7::MakeGp7Video(core, video_backend, window.get(), gpu_thread && !run.deterministic, user, aspect,
+    video = gp7::MakeGp7Video(core, video_backend, window.get(), gpu_thread && !run.deterministic, user_path, aspect,
                               fps_overlay, graphics);
     if (!video)
       return kCouldNotStart;
@@ -917,7 +948,7 @@ int Run(int argc, char **argv) {
     std::fprintf(stderr, "--audio: none, cubeb or sdl (= cubeb)\n");
     return kCouldNotStart;
   }
-  gp7::SetAudioMachine(core, *devices, user, exe_dir,
+  gp7::SetAudioMachine(core, *devices, user_path, exe_dir,
                        audio == "cubeb", static_cast<float>(volume) / 100.0f);
   // The time base counts 40.5 MHz ticks; the library's clock adds the bias at 0x800030D8.
   if (!gp7::Boot(core, game, rtc * (gp7::Machine::kCyclesPerSecond / 12)))
@@ -929,27 +960,19 @@ int Run(int argc, char **argv) {
       !headless_set && !netplay_check_set && !std::getenv("GP7_NETPLAY_TEST_POKE");
   fs::path save_dir_path = save_dir.empty() ? fs::path() : fs::path(save_dir);
 #ifdef _WIN32
-  if (!save_dir.empty()) {
-    int wargc = 0;
-    if (LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc)) {
-      for (int i = 1; i + 1 < wargc; ++i) {
-        if (std::wstring_view(wargv[i]) == L"--save-dir")
-          save_dir_path = wargv[++i];
-      }
-      LocalFree(wargv);
-    }
-  }
+  if (!save_dir.empty())
+    save_dir_path = WideOption(L"--save-dir");
 #endif
   const gp7::SaveRootResult save_resolved = gp7::ResolveSaveRoot(
       {save_dir_path,
-       user.empty() ? fs::path() : fs::path(user),
+       user_path,
        interactive_saves});
   const fs::path save_root = save_resolved.root;
   std::printf("[native] saves: %s (%s)\n",
               save_root.empty() ? "none" : gp7::PathToUtf8(save_root / "GC").c_str(),
               save_resolved.reason.c_str());
   if (!save_root.empty() && (interactive_saves || !save_dir_path.empty()))
-    gp7::MigrateSavesIfNeeded(save_root, user.empty() ? fs::path() : fs::path(user), exe_dir);
+    gp7::MigrateSavesIfNeeded(save_root, user_path, exe_dir);
   gp7::NativeHost host(core, save_root);
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
   // Shots of the script go next to it as <shot dir>/<name>.png (--shots <folder>).
@@ -970,7 +993,7 @@ int Run(int argc, char **argv) {
   if (window) {
     host.SetWindow(window.get());
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
-    host.SetWindowExtras(user.empty() ? fs::path() : fs::path(user) / "ScreenShots", show_fps,
+    host.SetWindowExtras(user_path.empty() ? fs::path() : user_path / "ScreenShots", show_fps,
                          [] { gp7video::SurfaceResized(); },
                          [] { gp7video::SetPerformanceOverlay(!gp7video::PerformanceOverlay()); });
 #endif
@@ -983,10 +1006,10 @@ int Run(int argc, char **argv) {
   const std::string native_io = parts;
   gp7::Install(host, std::move(options));
   gp7::cheats::Engine cheats;
-  LoadCheats(cheats, core, user);
+  LoadCheats(cheats, core, user_path);
   if (cheats.Any())
     host.SetCheats(&cheats);
-  ReportMods(user, exe_dir);
+  ReportMods(user_path, exe_dir);
 
   std::unique_ptr<gp7::Netplay> netplay;
   if (netplay_on) {
@@ -1002,9 +1025,9 @@ int Run(int argc, char **argv) {
       std::string text;
       text += "protocol=gp7-netplay 2\n";
       text += "game_id=" + std::string(desc->game_id) + "\n";
-      text += "game_sys=" + Hex(HashFolder(std::filesystem::path(game) / "sys", true)) + "\n";
-      text += "game_files=" + Hex(HashFolder(std::filesystem::path(game) / "files", false)) + "\n";
-      text += "module=" + std::filesystem::path(module).parent_path().filename().string() +
+      text += "game_sys=" + Hex(HashFolder(game / "sys", true)) + "\n";
+      text += "game_files=" + Hex(HashFolder(game / "files", false)) + "\n";
+      text += "module=" + gp7::PathToUtf8(module.parent_path().filename()) +
               " chunks=" + std::to_string(desc->num_chunk_ranges) + " code=" + Hex(chunks) + "\n";
       text += "overlays=" + OverlayStamp(overlays) + "\n";
       text += "patch_set=" + std::string(aspect == "16:9" ? "16:9 Widescreen" : "none") + "\n";
@@ -1104,8 +1127,9 @@ int Run(int argc, char **argv) {
   host.ShutdownAchievements();
   if (result == gp7::kExitNativeMiss) {
     const std::string file = gp7::HostLog::Get().WriteMissReport(
-        core.MissLine(), "game: " + std::string("GP7E01") + " revision 1\nmodule: " + module + "\noverlays: " +
-                             (overlays.empty() ? std::string("none") : overlays) + "\n");
+        core.MissLine(), "game: " + std::string("GP7E01") + " revision 1\nmodule: " +
+                             gp7::PathToUtf8(module) + "\noverlays: " +
+                             (overlays.empty() ? std::string("none") : gp7::PathToUtf8(overlays)) + "\n");
     if (!file.empty())
       std::fprintf(stderr, "[native] wrote Logs/%s\n", file.c_str());
   }

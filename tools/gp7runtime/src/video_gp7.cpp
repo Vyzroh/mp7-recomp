@@ -13,6 +13,7 @@
 #include "gp7video/video_core.hpp"
 #include "gp7video/video_host.hpp"
 #include "precise_sleep.hpp"
+#include "save_paths.hpp"
 #include "shader_cache.hpp"
 #include "thread_placement.hpp"
 #include "window_sdl.hpp"
@@ -82,8 +83,9 @@ public:
     if (gp7video::IsInitialized())
       gp7video::Shutdown();
   }
-  bool Init(const std::string &backend, Window *window, bool gpu_thread, const std::string &user_dir,
-            const std::string &aspect, bool fps_overlay, const VideoOptions &graphics) {
+  bool Init(const std::string &backend, Window *window, bool gpu_thread,
+            const std::filesystem::path &user_dir, const std::string &aspect, bool fps_overlay,
+            const VideoOptions &graphics) {
     gp7video::InitOptions options;
     options.performance_overlay = fps_overlay;
     options.backend = backend;
@@ -104,7 +106,7 @@ public:
       const std::filesystem::path user = std::filesystem::absolute(user_dir);
       std::error_code ec;  // the renderer creates only the last folder of its cache path
       std::filesystem::create_directories(user / "Cache" / "Shaders", ec);
-      options.user_dir = user.generic_string() + "/";
+      options.user_dir = PathToUtf8(user) + "/";
       // The seed's pipelines are compiled with the known ones before the game starts.
       MergeShaderSeed(ShaderSeed(), user);
     }
@@ -198,8 +200,8 @@ private:
 
 } // namespace
 
-int PrecompileShaders(const std::string &backend, const std::string &user_dir, const std::string &aspect,
-                      const VideoOptions &graphics) {
+int PrecompileShaders(const std::string &backend, const std::filesystem::path &user_dir,
+                      const std::string &aspect, const VideoOptions &graphics) {
   if (user_dir.empty()) {
     std::fprintf(stderr, "--precompile-shaders needs --user-dir\n");
     return 1;
@@ -223,7 +225,7 @@ int PrecompileShaders(const std::string &backend, const std::string &user_dir, c
   options.shader_mode = graphics.shader_mode;
   options.gpu = graphics.gpu;
   options.gpu_source = graphics.gpu_source;
-  options.user_dir = user.generic_string() + "/";
+  options.user_dir = PathToUtf8(user) + "/";
   options.dual_core = false;
   options.precompile_shaders = true;
   std::size_t last = static_cast<std::size_t>(-1);
@@ -260,7 +262,7 @@ int PrecompileShaders(const std::string &backend, const std::string &user_dir, c
 }
 
 std::unique_ptr<VideoPort> MakeGp7Video(Core &core, const std::string &backend, Window *window,
-                                        bool gpu_thread, const std::string &user_dir,
+                                        bool gpu_thread, const std::filesystem::path &user_dir,
                                         const std::string &aspect,
                                         bool fps_overlay, const VideoOptions &graphics) {
   auto port = std::make_unique<Gp7VideoPort>(core);

@@ -145,6 +145,7 @@ bool Core::LoadModule(const std::string &path, const std::string &overlays,
 
 int Core::TimedHle(CPUState *cpu, u32 address) {
   Core &core = Of(cpu);
+  core.StopLocalJumpsHere();
   // The replaced functions may read cpu->timebase (mp7_hle_card Now): EndDispatch leaves it stale.
   core.PublishTimebase();
   if (!core.m_profile.on)
@@ -182,12 +183,14 @@ void Core::AttachHleHook(int (*hook)(CPUState *cpu, u32 address)) {
 }
 
 void Core::SetTimeBase(u64 ticks) {
+  StopLocalJumps();
   m_tb_start = ticks - m_cycles / kTimerRatio;
   m_cpu.timebase = ticks;
   m_tb_stale = false;
 }
 
 void Core::ExecutableReloaded() {
+  StopLocalJumps();
   std::fill(m_chunk_state.begin(), m_chunk_state.end(), kUnverified);
   m_chunk_hashes.assign(m_module->chunk_hashes, m_module->chunk_hashes + m_module->num_chunk_ranges);
   m_overlays.Reset();
@@ -195,6 +198,7 @@ void Core::ExecutableReloaded() {
 }
 
 void Core::InvalidateCode(u32 address, u32 length) {
+  StopLocalJumps();
   if (!m_module || length == 0)
     return;
   const StaticRecompRange *chunks = m_module->chunk_ranges;
@@ -207,7 +211,48 @@ void Core::InvalidateCode(u32 address, u32 length) {
 
 // ---- clock and events -------------------------------------------------------
 
-u64 Core::Cycles() { return m_cycles; }
+namespace {
+thread_local bool t_guest_thread = false;  // set by Run
+}
+
+// A local jump (DolRecomp's jump tables) starts a new segment of the dispatch the way a
+// new dispatch would: it adds the cycles spent so far to cpu.cycle_budget and resets the
+// downcount. Whatever reads the clock or can change what happens at the next dispatch
+// boundary (hooks, scheduling, interrupts, code invalidation) calls this first, so the
+// clock is where it would be without the jump and the rest of the dispatch stays put.
+inline void Core::StopLocalJumpsHere() {
+  const s64 carried = m_cpu.cycle_budget - m_budget_base;
+  if (carried > 0)
+    m_cycles += static_cast<u64>(carried);
+  m_cpu.cycle_budget = 0;
+  m_budget_base = 0;
+}
+
+void Core::StopLocalJumps() {
+  if (t_guest_thread)
+    StopLocalJumpsHere();
+}
+
+// Before a dispatch: the module may jump locally while the dispatch has spent fewer
+// cycles than are left before the next event or the time limit (no boundary in between
+// would have done anything). Posted events and timebase/overlay dispatches get 0.
+void Core::SetLocalBudget(u64 limit) {
+  s64 budget = 0;
+  if (m_local_jumps && !m_has_posted.load(std::memory_order_relaxed)) {
+    u64 horizon = limit;
+    if (!m_events.empty() && m_events.front().when < horizon)
+      horizon = m_events.front().when;
+    if (horizon > m_cycles)
+      budget = -static_cast<s64>(std::min<u64>(horizon - m_cycles, u64{1} << 62));
+  }
+  m_cpu.cycle_budget = budget;
+  m_budget_base = budget;
+}
+
+u64 Core::Cycles() {
+  StopLocalJumps();
+  return m_cycles;
+}
 
 // The generated code leaves its back-edge check to the downcount (it returns
 // at -256), so this mustn't reset it in the middle of a dispatch.
@@ -220,6 +265,7 @@ inline void Core::ChargeCycles() {
 }
 
 void Core::Flush() {
+  StopLocalJumpsHere();
   ChargeCycles();
   m_cpu.timebase = m_tb_start + m_cycles / kTimerRatio;
   m_tb_stale = false;
@@ -236,6 +282,7 @@ void Core::PublishTimebase() {
 }
 
 void Core::EndDispatch() {
+  StopLocalJumpsHere();
   if (m_cpu.downcount >= 0 && m_credited == 0)
     m_cpu.downcount = -1;  // every dispatch costs at least one cycle
   ChargeCycles();
@@ -245,6 +292,7 @@ void Core::EndDispatch() {
 }
 
 void Core::Schedule(s64 cycles, Callback callback, void *context, u64 userdata) {
+  StopLocalJumps();
   m_events.push_back({m_cycles + static_cast<u64>(std::max<s64>(cycles, 0)), m_order++, callback,
                       context, userdata});
   std::push_heap(m_events.begin(), m_events.end(), [](auto &a, auto &b) { return Earlier(a, b); });
@@ -257,6 +305,7 @@ void Core::Post(s64 cycles, Callback callback, void *context, u64 userdata) {
 }
 
 void Core::Cancel(Callback callback, void *context) {
+  StopLocalJumps();
   const auto before = m_events.size();
   std::erase_if(m_events, [&](const Event &e) {
     return e.callback == callback && e.context == context;
@@ -300,6 +349,7 @@ void Core::RunDueEvents() {
 // ---- interrupts -------------------------------------------------------------
 
 void Core::SetInterrupt(u32 cause, bool asserted) {
+  StopLocalJumps();
   if (asserted)
     m_cause |= cause;
   else
@@ -671,10 +721,12 @@ inline bool Core::Dispatch(u32 pc) {
     if (state == kVerified) [[likely]]
       return m_module->dispatch(&m_cpu, pc) != 0;
     if (state == kVerifiedTb) {
+      StopLocalJumpsHere();  // the chunk's timebase reads see the dispatch's start
       PublishTimebase();
       return m_module->dispatch(&m_cpu, pc) != 0;
     }
   }
+  StopLocalJumpsHere();
   return DispatchSlow(pc, index);
 }
 
@@ -1191,6 +1243,9 @@ int Core::Run(const RunOptions &options) {
   int result = 0;
   const bool poll_skip = m_options.poll_skip;
   const u32 idle_pc = m_options.idle_pc;
+  t_guest_thread = true;
+  if (const char *off = std::getenv("GP7_NO_LOCAL_JUMPS"); off && *off && *off != '0')
+    m_local_jumps = false;
   while (!m_stop && m_cycles < limit) {
     if (m_cpu.msr & PPC_MSR_EE) {
       if (m_cause & m_mask & 0xFFFF)
@@ -1206,6 +1261,7 @@ int Core::Run(const RunOptions &options) {
       if (m_profile.on)
         ++m_window_pc_samples[pc];
     }
+    SetLocalBudget(limit);
     if (!Dispatch(pc)) {
       // main() puts this line in Logs/native-miss-<time>.txt (HostLog::WriteMissReport).
       const int chunk = pc >= 0x80000000u ? ChunkIndex(pc) : -1;

@@ -126,7 +126,7 @@ index 3805129388d536399d0858fd90347084469fad8e..aaf3d151854424b913e43fe2fc785cf8
          print_database_missing_notice();
          effective_gamecube_mode = 1;
 diff --git a/src/app/pipeline.c b/src/app/pipeline.c
-index 9526e457ac1d904f1b6c5c8ab609823471f0566a..2e262c3eb70762bb0e911612e4c15cbda6dc42a5 100644
+index 9526e457ac1d904f1b6c5c8ab609823471f0566a..0ad1f152e744953b32b8f03924ec0d20c8ad6a54 100644
 --- a/src/app/pipeline.c
 +++ b/src/app/pipeline.c
 @@ -1432,6 +1432,9 @@ int emit_code_sections_split(const LoadedCodeSection* sections,
@@ -156,7 +156,43 @@ index 9526e457ac1d904f1b6c5c8ab609823471f0566a..2e262c3eb70762bb0e911612e4c15cbd
          if (embedded != 0) {
              printf("  %u decoded, %u known, %u embedded data, %u unknown\n",
                     decoded, decoded - embedded - unknown, embedded, unknown);
-@@ -1734,11 +1747,43 @@ int emit_rel_split(const RELFile* rel, const char* output_path,
+@@ -1680,9 +1693,32 @@ int emit_dol_split(const DOLFile* dol, const char* output_path,
+         section->embedded_data_mode = EMBEDDED_DATA_DOL;
+     }
+ 
+-    return emit_code_sections_split(sections, section_count, output_path, cpu,
+-                                    dol->header.entry_point, jobs,
+-                                    local_chunks_dir, symbols, options);
++    // Jump tables live in the data sections; the C backend reads them from the
++    // whole image (emit_set_jump_table_image).
++    EmitImageSection image[DOL_NUM_TEXT + DOL_NUM_DATA];
++    u32 image_count = 0;
++    for (u32 i = 0; i < DOL_NUM_TEXT; i++) {
++        const u8* data = dol->header.text_sizes[i] ? dol_get_text_section(dol, (int)i) : NULL;
++        if (!data)
++            continue;
++        image[image_count].address = dol->header.text_addresses[i];
++        image[image_count].size = dol->header.text_sizes[i];
++        image[image_count++].data = data;
++    }
++    for (u32 i = 0; i < DOL_NUM_DATA; i++) {
++        const u8* data = dol->header.data_sizes[i] ? dol_get_data_section(dol, (int)i) : NULL;
++        if (!data)
++            continue;
++        image[image_count].address = dol->header.data_addresses[i];
++        image[image_count].size = dol->header.data_sizes[i];
++        image[image_count++].data = data;
++    }
++    emit_set_jump_table_image(image, image_count);
++    int result = emit_code_sections_split(sections, section_count, output_path, cpu,
++                                          dol->header.entry_point, jobs,
++                                          local_chunks_dir, symbols, options);
++    emit_set_jump_table_image(NULL, 0);
++    return result;
+ }
+ 
+ int emit_rpx_split(const RPXFile* rpx, const char* output_path,
+@@ -1734,11 +1770,43 @@ int emit_rel_split(const RELFile* rel, const char* output_path,
          section->address = rel_section->address;
          section->size = rel_section->size;
          section->embedded_data_mode = EMBEDDED_DATA_DOL;
@@ -201,7 +237,7 @@ index 9526e457ac1d904f1b6c5c8ab609823471f0566a..2e262c3eb70762bb0e911612e4c15cbd
      return ok;
  }
 diff --git a/src/backend/emitter.c b/src/backend/emitter.c
-index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7373fd1aa 100644
+index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..04204357bedf711b1833e2a63c33a6161d1de67e 100644
 --- a/src/backend/emitter.c
 +++ b/src/backend/emitter.c
 @@ -4,6 +4,9 @@
@@ -502,7 +538,283 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
      }
      fprintf(out, "            ctx->pc = target;\n");
      if (route_local_returns)
-@@ -526,24 +657,54 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+@@ -435,6 +566,275 @@ static void emit_dynamic_branch(FILE* out, const PPCInst* inst,
+     fprintf(out, "    }\n");
+ }
+ 
++// ---- local jump tables -------------------------------------------------------
++//
++// A `bctr` returns to the host, which calls the same chunk again when the target
++// is inside it. For a `bctr` fed by a jump table (lis/addi base, slwi index,
++// lwzx, mtctr), the emitter lists the table's entries that are labels of this
++// chunk and lets the generated code jump to them directly, but only while the
++// host says nothing would happen at that dispatch boundary:
++//
++//     ctx->downcount < 0 && ctx->downcount > ctx->cycle_budget
++//
++// The host sets cycle_budget before each dispatch to -(cycles until its next
++// event or time limit), and to 0 (never true) whenever it is entered during the
++// dispatch (MMIO, SPR, HLE, scheduling, code invalidation). A host that never
++// writes cycle_budget (it is zero-initialized) keeps the old behaviour. The
++// jump then starts a new segment exactly like a new dispatch would: the spent
++// cycles move into cycle_budget (the host reads them back from there) and
++// downcount restarts at 0, so every later budget check in generated code sees
++// the same values as before. The target must be a block leader with a non-zero
++// cost and no host hook, so the host's "at least one cycle per dispatch" rule
++// can't apply to the segment. Which entries are listed only affects speed: the
++// switch compares the real CTR value, anything else returns as before.
++// Off by default (no measurable speed gain on MP7, 2026-12-21); DOLRECOMP_C_JUMP_TABLES=1 turns it on.
++
++typedef struct {
++    u32 address;
++    u32 size;
++    const u8* data;
++} EmitImageRange;
++
++static EmitImageRange* g_image = NULL;
++static u32 g_image_count = 0;
++
++void emit_set_jump_table_image(const EmitImageSection* sections, u32 count) {
++    free(g_image);
++    g_image = NULL;
++    g_image_count = 0;
++    const char* configured = getenv("DOLRECOMP_C_JUMP_TABLES");
++    if (!count || !configured || strcmp(configured, "1") != 0)
++        return;
++    g_image = (EmitImageRange*)calloc(count, sizeof(*g_image));
++    if (!g_image)
++        return;
++    for (u32 i = 0; i < count; ++i) {
++        g_image[i].address = sections[i].address;
++        g_image[i].size = sections[i].size;
++        g_image[i].data = sections[i].data;
++    }
++    g_image_count = count;
++}
++
++static bool image_read32(u32 address, u32* value) {
++    for (u32 i = 0; i < g_image_count; ++i) {
++        const EmitImageRange* r = &g_image[i];
++        if (r->data && r->size >= 4u && address >= r->address &&
++            address - r->address <= r->size - 4u) {
++            *value = read_be32(r->data + (address - r->address));
++            return true;
++        }
++    }
++    return false;
++}
++
++#define JT_SCAN_LIMIT 24u
++#define JT_MAX_ENTRIES 512u
++
++static bool jt_writes_reg(const PPCInst* inst, u8 reg) {
++    switch (inst->op) {
++    case PPC_OP_ORI: case PPC_OP_ORIS: case PPC_OP_XORI: case PPC_OP_XORIS:
++    case PPC_OP_ANDI: case PPC_OP_ANDIS: case PPC_OP_RLWINM: case PPC_OP_RLWNM:
++    case PPC_OP_RLWIMI: case PPC_OP_AND: case PPC_OP_ANDC: case PPC_OP_OR:
++    case PPC_OP_ORC: case PPC_OP_XOR: case PPC_OP_NAND: case PPC_OP_NOR:
++    case PPC_OP_EQV: case PPC_OP_SLW: case PPC_OP_SRW: case PPC_OP_SRAW:
++    case PPC_OP_SRAWI: case PPC_OP_CNTLZW: case PPC_OP_EXTSB: case PPC_OP_EXTSH:
++        return inst->rA == reg;
++    case PPC_OP_CMPI: case PPC_OP_CMPLI: case PPC_OP_CMP: case PPC_OP_CMPL:
++    case PPC_OP_B: case PPC_OP_BC: case PPC_OP_MTSPR:
++    case PPC_OP_STW: case PPC_OP_STB: case PPC_OP_STH:
++        return false;
++    default:
++        // Everything else is treated as writing rD; unknown shapes only make
++        // the scan give up, which costs speed, not correctness.
++        return inst->rD == reg;
++    }
++}
++
++static bool jt_stops_scan(const PPCInst* inst) {
++    return inst->embedded_data || inst->op == PPC_OP_B || inst->op == PPC_OP_BCLR ||
++           inst->op == PPC_OP_BCCTR || inst->op == PPC_OP_UNKNOWN || inst->lk;
++}
++
++// The value of `reg` just before insts[at], if built by lis/addi/ori.
++static bool jt_resolve_reg(const PPCInst* insts, u32 at, u8 reg, u32 depth, u32* value) {
++    if (depth > 3u)
++        return false;
++    u32 lowest = at > JT_SCAN_LIMIT ? at - JT_SCAN_LIMIT : 0u;
++    for (u32 k = at; k-- > lowest;) {
++        const PPCInst* inst = &insts[k];
++        if (jt_stops_scan(inst))
++            return false;
++        if (!jt_writes_reg(inst, reg))
++            continue;
++        u32 base = 0;
++        switch (inst->op) {
++        case PPC_OP_ADDI:
++            if (inst->rA && !jt_resolve_reg(insts, k, inst->rA, depth + 1u, &base))
++                return false;
++            *value = base + (u32)(s32)inst->simm;
++            return true;
++        case PPC_OP_ADDIS:
++            if (inst->rA && !jt_resolve_reg(insts, k, inst->rA, depth + 1u, &base))
++                return false;
++            *value = base + ((u32)(u16)inst->simm << 16);
++            return true;
++        case PPC_OP_ORI:
++            if (!jt_resolve_reg(insts, k, inst->rS, depth + 1u, &base))
++                return false;
++            *value = base | inst->uimm;
++            return true;
++        default:
++            return false;
++        }
++    }
++    return false;
++}
++
++// Number of table entries from `cmplwi rI, N` guarding the index (N + 1), or 0.
++static u32 jt_bound(const PPCInst* insts, u32 at, u8 index_reg) {
++    u32 lowest = at > JT_SCAN_LIMIT ? at - JT_SCAN_LIMIT : 0u;
++    u8 source = 0xFF;
++    for (u32 k = at; k-- > lowest;) {
++        const PPCInst* inst = &insts[k];
++        if (jt_stops_scan(inst))
++            return 0;
++        if (source == 0xFF) {
++            if (!jt_writes_reg(inst, index_reg))
++                continue;
++            // slwi rB, rI, 2 == rlwinm rB, rI, 2, 0, 29
++            if (inst->op != PPC_OP_RLWINM || inst->sh != 2u || inst->mb != 0u ||
++                inst->me != 29u)
++                return 0;
++            source = inst->rS;
++            continue;
++        }
++        if (inst->op == PPC_OP_CMPLI && inst->rA == source && !inst->l)
++            return (u32)inst->uimm + 1u;
++        if (jt_writes_reg(inst, source))
++            return 0;
++    }
++    return 0;
++}
++
++static bool g_jump_hook_lookup(u32 address);
++
++typedef struct {
++    u32 table;
++    u32 entries;
++    u32 count;
++    u32* targets;
++} JumpTableSite;
++
++static EMIT_THREAD_LOCAL const JumpTableSite* g_current_jump_table = NULL;
++
++static int compare_u32_values(const void* a, const void* b) {
++    u32 left = *(const u32*)a, right = *(const u32*)b;
++    return left < right ? -1 : left > right;
++}
++
++// Finds the table behind insts[b] (an unconditional bctr) and keeps its usable
++// local entries. Returns false when there is nothing to convert.
++static bool jt_analyze(const PPCInst* insts, const CFunctionCFG* cfg, u32 func_addr,
++                       u32 b, JumpTableSite* site) {
++    memset(site, 0, sizeof(*site));
++    const PPCInst* bctr = &insts[b];
++    if (bctr->op != PPC_OP_BCCTR || bctr->lk || (bctr->bo & 0x14u) != 0x14u)
++        return false;
++    u32 lowest = b > JT_SCAN_LIMIT ? b - JT_SCAN_LIMIT : 0u;
++    u8 ctr_reg = 0xFF;
++    u32 k = b;
++    while (k-- > lowest) {
++        const PPCInst* inst = &insts[k];
++        if (jt_stops_scan(inst))
++            return false;
++        if (inst->op == PPC_OP_MTSPR && inst->spr == 9u) {
++            ctr_reg = inst->rS;
++            break;
++        }
++    }
++    if (ctr_reg == 0xFF)
++        return false;
++    while (k-- > lowest) {
++        const PPCInst* inst = &insts[k];
++        if (jt_stops_scan(inst))
++            return false;
++        if (!jt_writes_reg(inst, ctr_reg))
++            continue;
++        if (inst->op != PPC_OP_LWZX || inst->rA == 0)
++            return false;
++        u32 table = 0;
++        if (!jt_resolve_reg(insts, k, inst->rA, 0, &table))
++            return false;
++        u32 entries = jt_bound(insts, k, inst->rB);
++        bool bounded = entries != 0;
++        if (!bounded || entries > JT_MAX_ENTRIES)
++            entries = JT_MAX_ENTRIES;
++        site->targets = (u32*)malloc(entries * sizeof(u32));
++        if (!site->targets)
++            return false;
++        site->table = table;
++        u32 n = 0;
++        for (; n < entries; ++n) {
++            u32 target = 0;
++            if (!image_read32(table + n * 4u, &target))
++                break;
++            if (!c_function_cfg_contains(cfg, func_addr, target)) {
++                if (!bounded)
++                    break;  // unbounded: the table ends at the first foreign word
++                continue;
++            }
++            u32 index = (target - func_addr) / 4u;
++            if (insts[index].embedded_data || !cfg->leaders[index] ||
++                cfg->block_cycles[index] == 0 || g_jump_hook_lookup(target))
++                continue;
++            site->targets[site->count++] = target;
++        }
++        site->entries = n;
++        if (site->count) {
++            qsort(site->targets, site->count, sizeof(u32), compare_u32_values);
++            u32 unique = 1;
++            for (u32 i = 1; i < site->count; ++i)
++                if (site->targets[i] != site->targets[unique - 1u])
++                    site->targets[unique++] = site->targets[i];
++            site->count = unique;
++            return true;
++        }
++        free(site->targets);
++        site->targets = NULL;
++        return false;
++    }
++    return false;
++}
++
++static void emit_local_jump_table(FILE* out, const PPCInst* inst,
++                                  const JumpTableSite* site) {
++    fprintf(out, "    // jump table 0x%08X: %u entries, %u local targets\n", site->table,
++            site->entries, site->count);
++    fprintf(out, "    {\n");
++    fprintf(out, "        u32 target = ctx->ctr & ~3u;\n");
++    fprintf(out, "        ctx->pc = target;\n");
++    fprintf(out, "        if (ctx->downcount < 0 && ctx->downcount > ctx->cycle_budget) {\n");
++    fprintf(out, "            switch (target) {\n");
++    for (u32 i = 0; i < site->count; ++i)
++        fprintf(out, "            case 0x%08Xu:\n", site->targets[i]);
++    fprintf(out, "                ctx->cycle_budget -= ctx->downcount;\n");
++    fprintf(out, "                ctx->downcount = 0;\n");
++    fprintf(out, "                switch (target) {\n");
++    for (u32 i = 0; i < site->count; ++i)
++        fprintf(out, "                case 0x%08Xu: goto label_%08X;\n", site->targets[i],
++                site->targets[i]);
++    fprintf(out, "                }\n");
++    fprintf(out, "                break;\n");
++    fprintf(out, "            default:\n");
++    fprintf(out, "                break;\n");
++    fprintf(out, "            }\n");
++    fprintf(out, "        }\n");
++    fprintf(out, "        return;\n");
++    fprintf(out, "    }\n");
++    (void)inst;
++}
++
+ static void emit_cr_logical(FILE* out, const PPCInst* inst, const char* expr) {
+     fprintf(out, "    {\n");
+     fprintf(out, "        u32 a = (ctx->cr >> (31u - %uu)) & 1u;\n", inst->rA);
+@@ -526,24 +926,54 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
          "}\n"
          "\n"
          // Preserve the PPC bit-level single conversion, including denormals.
@@ -568,7 +880,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          "    } else {\n"
          "        u64 y = exp >> 7;\n"
          "        u64 z = (y << 61) | (y << 60) | (y << 59);\n"
-@@ -555,9 +716,10 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+@@ -555,9 +985,10 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
          "    return value;\n"
          "}\n"
          "\n"
@@ -580,7 +892,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          "    u32 exp = (u32)((bits >> 52) & 0x7FFu);\n"
          "    if (exp > 896 || (bits & 0x7FFFFFFFFFFFFFFFull) == 0) {\n"
          "        return (u32)(((bits >> 32) & 0xC0000000u) |\n"
-@@ -600,6 +762,24 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+@@ -600,6 +1031,24 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
          emit_cpu_label(cpu));
  }
  
@@ -605,7 +917,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
  void emit_header(FILE* out) {
      emit_header_for_cpu(out, DOLRECOMP_CPU_GEKKO);
  }
-@@ -608,10 +788,10 @@ void emit_footer(FILE* out) {
+@@ -608,10 +1057,10 @@ void emit_footer(FILE* out) {
      fprintf(out, "\n#endif /* RECOMP_GENERATED_H */\n\n// end\n");
  }
  
@@ -620,7 +932,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
      char disasm[64];
      ppc_disasm(disasm, sizeof(disasm), inst);
      fprintf(out, "    // %08X: %s\n", inst->address, disasm);
-@@ -622,18 +802,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -622,18 +1071,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      }
  
      if (ppc_op_uses_fpu(inst->op))
@@ -644,7 +956,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, "        ctx->gpr[%u] = (u32)res;\n", inst->rD);
          fprintf(out, "        ctx->xer = (ctx->xer & ~0x20000000u) | (((u32)(res >> 32) & 1u) << 29);\n");
          fprintf(out, "    }\n");
-@@ -641,11 +821,11 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -641,11 +1090,11 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
  
      case PPC_OP_ADDI:
          if (inst->rA == 0) {
@@ -660,7 +972,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          }
          break;
  
-@@ -653,7 +833,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -653,7 +1102,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      case PPC_OP_ADDIC_DOT:
          fprintf(out, "    {\n");
          fprintf(out, "        u64 a = ctx->gpr[%u];\n", inst->rA);
@@ -669,7 +981,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, "        u64 res = a + b;\n");
          fprintf(out, "        ctx->gpr[%u] = (u32)res;\n", inst->rD);
          fprintf(out, "        ctx->xer = (ctx->xer & ~0x20000000u) | (((u32)(res >> 32) & 1u) << 29);\n");
-@@ -665,18 +845,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -665,18 +1114,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
  
      case PPC_OP_ADDIS:
          if (inst->rA == 0) {
@@ -694,7 +1006,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
              char lhs[32];
              snprintf(lhs, sizeof(lhs), "ctx->gpr[%u]", inst->rA);
              emit_compare_s32(out, inst->crfD, lhs, rhs);
-@@ -685,8 +865,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -685,8 +1134,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
  
      case PPC_OP_CMPLI:
          {
@@ -705,7 +1017,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
              char lhs[32];
              snprintf(lhs, sizeof(lhs), "ctx->gpr[%u]", inst->rA);
              emit_compare_u32(out, inst->crfD, lhs, rhs);
-@@ -712,41 +892,42 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -712,41 +1161,42 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          break;
  
      case PPC_OP_ORI:
@@ -761,7 +1073,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          emit_set_cr0_from_gpr(out, inst->rA);
          fprintf(out, "    }\n");
          break;
-@@ -1324,25 +1505,25 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1324,25 +1774,25 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          break;
  
      case PPC_OP_PS_NEG:
@@ -793,7 +1105,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
                  inst->rD, inst->rB);
          if (inst->rc) emit_set_cr1_from_fpscr(out);
          break;
-@@ -1423,9 +1604,9 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1423,9 +1873,9 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      }
  
      case PPC_OP_PS_SEL:
@@ -805,7 +1117,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
                  inst->rD, inst->rA, inst->rC, inst->rB);
          if (inst->rc) emit_set_cr1_from_fpscr(out);
          break;
-@@ -1530,8 +1711,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1530,8 +1980,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
              fprintf(out, "        for (u32 r = 0; r < reg_count; r++) {\n");
              fprintf(out, "            u32 reg = (%uu + r) & 31u;\n", inst->rD);
              fprintf(out, "            if (reg == %uu || reg == %uu) {\n", inst->rA, inst->rB);
@@ -816,7 +1128,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
              fprintf(out, "                return;\n");
              fprintf(out, "            }\n");
              fprintf(out, "        }\n");
-@@ -1602,7 +1783,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1602,7 +2052,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          fprintf(out, "        u32 ea = ");
          emit_xform_ea(out, inst->rA, inst->rB, false);
          fprintf(out, ";\n");
@@ -825,7 +1137,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, "        if (ctx->exception) return;\n");
          fprintf(out, "    }\n");
          break;
-@@ -1611,9 +1792,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1611,9 +2061,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      case PPC_OP_DCBF:
      case PPC_OP_DCBI:
      case PPC_OP_ICBI:
@@ -836,7 +1148,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          break;
  
      case PPC_OP_DCBTST:
-@@ -1624,7 +1803,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1624,7 +2072,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      case PPC_OP_LMW:
          fprintf(out, "    {\n");
          fprintf(out, "        u32 ea = ");
@@ -845,7 +1157,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, ";\n");
          fprintf(out, "        for (u32 r = %u; r < 32; r++, ea += 4) ctx->gpr[r] = mem_read32(ctx, ea);\n",
                  inst->rD);
-@@ -1634,7 +1813,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1634,7 +2082,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      case PPC_OP_STMW:
          fprintf(out, "    {\n");
          fprintf(out, "        u32 ea = ");
@@ -854,7 +1166,15 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, ";\n");
          fprintf(out, "        for (u32 r = %u; r < 32; r++, ea += 4) mem_write32(ctx, ea, ctx->gpr[r]);\n",
                  inst->rS);
-@@ -1670,9 +1849,9 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1666,13 +2114,16 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         break;
+ 
+     case PPC_OP_BCCTR:
+-        emit_dynamic_branch(out, inst, "ctx->ctr & ~3u", false, func_start);
++        if (g_current_jump_table)
++            emit_local_jump_table(out, inst, g_current_jump_table);
++        else
++            emit_dynamic_branch(out, inst, "ctx->ctr & ~3u", false, func_start);
          break;
  
      case PPC_OP_TWI:
@@ -867,7 +1187,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, "        return;\n");
          fprintf(out, "    }\n");
          break;
-@@ -1680,18 +1859,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1680,18 +2131,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      case PPC_OP_TW:
          fprintf(out, "    if (ppc_trap_condition(%uu, ctx->gpr[%u], ctx->gpr[%u])) {\n",
                  inst->to, inst->rA, inst->rB);
@@ -889,7 +1209,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, "    return;\n");
          break;
  
-@@ -1772,8 +1951,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1772,8 +2223,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          break;
  
      case PPC_OP_MFTB:
@@ -900,7 +1220,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, "    if (ctx->exception) return;\n");
          break;
  
-@@ -1786,8 +1965,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1786,8 +2237,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          case 27: fprintf(out, "    ctx->gpr[%u] = ctx->srr1;\n", inst->rD); break;
          case 268:
          case 269:
@@ -911,7 +1231,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
              fprintf(out, "    if (ctx->exception) return;\n");
              break;
          case 912: fprintf(out, "    ctx->gpr[%u] = ctx->gqr[0];\n", inst->rD); break;
-@@ -1801,9 +1980,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1801,9 +2252,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          case 282: fprintf(out, "    ctx->gpr[%u] = ctx->ear;\n", inst->rD); break;
          case 920: fprintf(out, "    ctx->gpr[%u] = ctx->hid2;\n", inst->rD); break;
          default:
@@ -922,7 +1242,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
              break;
          }
          break;
-@@ -1826,15 +2003,13 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1826,15 +2275,13 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          case 919: fprintf(out, "    ctx->gqr[7] = ctx->gpr[%u];\n", inst->rS); break;
          case 920: fprintf(out, "    ctx->hid2 = ctx->gpr[%u];\n", inst->rS); break;
          default:
@@ -940,7 +1260,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, "    if (ctx->exception) return;\n");
          break;
  
-@@ -1850,7 +2025,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1850,7 +2297,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          fprintf(out, "        u32 ea = ");
          emit_xform_ea(out, inst->rA, inst->rB, false);
          fprintf(out, ";\n");
@@ -949,7 +1269,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, "        if (ctx->exception) return;\n");
          fprintf(out, "        ctx->gpr[%u] = value;\n", inst->rD);
          fprintf(out, "    }\n");
-@@ -1861,15 +2036,15 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1861,15 +2308,15 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          fprintf(out, "        u32 ea = ");
          emit_xform_ea(out, inst->rA, inst->rB, false);
          fprintf(out, ";\n");
@@ -969,7 +1289,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          fprintf(out, "    return;\n");
          break;
      }
-@@ -1877,11 +2052,93 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1877,11 +2324,98 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      fprintf(out, "\n");
  }
  
@@ -990,17 +1310,22 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
  void emit_instruction(FILE* out, const PPCInst* inst) {
 -    emit_instruction_with_range(out, inst, 0, (u32)-1, false, false);
 +    (void)emit_instruction_with_range(out, inst, 0, (u32)-1, false, false);
-+}
-+
+ }
+ 
+-static void emit_counted_loop(FILE* out, const PPCInst* insts,
 +static u32* g_hooks;
 +static u32 g_hook_count;
 +
 +static int compare_addresses(const void* a, const void* b) {
 +    u32 left = *(const u32*)a, right = *(const u32*)b;
 +    return left < right ? -1 : left > right;
- }
- 
--static void emit_counted_loop(FILE* out, const PPCInst* insts,
++}
++
++static bool g_jump_hook_lookup(u32 address) {
++    return g_hook_count && bsearch(&address, g_hooks, g_hook_count, sizeof(*g_hooks),
++                                   compare_addresses);
++}
++
 +bool emit_load_hook_list(const char* path) {
 +    FILE* file = fopen(path, "r");
 +    char line[256];
@@ -1065,7 +1390,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
                                const CFunctionCFG* cfg, u32 function_address,
                                u32 function_end, u32 first, u32 last) {
      u32 loop_address = insts[first].address;
-@@ -1892,12 +2149,14 @@ static void emit_counted_loop(FILE* out, const PPCInst* insts,
+@@ -1892,12 +2426,14 @@ static void emit_counted_loop(FILE* out, const PPCInst* insts,
      fprintf(out, "    ctx->downcount -= %u;\n", cfg->block_cycles[first]);
      for (u32 i = first; i <= last; ++i) {
          if (cfg->materialize_pc[i])
@@ -1084,7 +1409,7 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
  }
  
  bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
-@@ -1915,13 +2174,16 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+@@ -1915,13 +2451,16 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
          has_local_returns |= cfg.return_targets[i] != 0;
  
      for (u32 i = 0; i < count; ++i) {
@@ -1105,9 +1430,28 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
      for (u32 i = 0; i < count; i++) {
          fprintf(out, "    case 0x%08Xu: goto label_%08X;\n",
                  insts[i].address, insts[i].address);
-@@ -1931,32 +2193,36 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+@@ -1929,34 +2468,60 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+     fprintf(out, "    default: return;\n");
+     fprintf(out, "    }\n");
  
++    // Local jump tables (see emit_local_jump_table): main-DOL output only, and not
++    // in chunks that read the time base or write the MSR (the host decides those
++    // at dispatch boundaries).
++    bool jump_tables = g_image_count != 0 && !g_relocatable;
++    for (u32 i = 0; jump_tables && i < count; ++i) {
++        const PPCInst* inst = &insts[i];
++        if (inst->embedded_data)
++            continue;
++        if (inst->op == PPC_OP_MTMSR || inst->op == PPC_OP_MFTB ||
++            (inst->op == PPC_OP_MFSPR && (inst->spr == 268 || inst->spr == 269)))
++            jump_tables = false;
++    }
++
      for (u32 i = 0; i < count; i++) {
++        JumpTableSite site;
++        bool local_table = jump_tables && insts[i].op == PPC_OP_BCCTR &&
++                           !insts[i].embedded_data &&
++                           jt_analyze(insts, &cfg, func_addr, i, &site);
          fprintf(out, "label_%08X:\n", insts[i].address);
 +        emit_hook(out, insts[i].address, has_local_returns, func_addr);
          if (cfg.loop_ends[i] != UINT32_MAX) {
@@ -1128,13 +1472,15 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
          if (cfg.leaders[i] && cfg.block_cycles[i] != 0)
              fprintf(out, "    ctx->downcount -= %u;\n", cfg.block_cycles[i]);
 -        emit_instruction_with_range(
--            out, &insts[i], func_addr, func_end,
--            c_function_cfg_can_loop_directly(&cfg, insts, func_addr, i),
--            has_local_returns);
-+        if (!emit_instruction_with_range(
-+                out, &insts[i], func_addr, func_end,
-+                c_function_cfg_can_loop_directly(&cfg, insts, func_addr, i),
-+                has_local_returns)) {
++        g_current_jump_table = local_table ? &site : NULL;
++        bool emitted = emit_instruction_with_range(
+             out, &insts[i], func_addr, func_end,
+             c_function_cfg_can_loop_directly(&cfg, insts, func_addr, i),
+             has_local_returns);
++        g_current_jump_table = NULL;
++        if (local_table)
++            free(site.targets);
++        if (!emitted) {
 +            c_function_cfg_destroy(&cfg);
 +            return false;
 +        }
@@ -1152,10 +1498,10 @@ index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..79b2b15758bad437736b824e92396ed7
              if (cfg.return_targets[i]) {
                  fprintf(out, "    case 0x%08Xu: goto label_%08X;\n",
 diff --git a/src/backend/emitter.h b/src/backend/emitter.h
-index 39d8f3c044726efd21d78fa37e5c927dedcfa921..a726fedb7d4d0097c8e4ac0df4d68ee34ee8cb3b 100644
+index 39d8f3c044726efd21d78fa37e5c927dedcfa921..e8b577bbe3c759860589eb0b5cfa4a5437b8076f 100644
 --- a/src/backend/emitter.h
 +++ b/src/backend/emitter.h
-@@ -23,6 +23,22 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu);
+@@ -23,6 +23,34 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu);
  // passing count == 0 restores the safe return-to-chassis form.
  void emit_set_chunk_table(const u32* starts, u32 count);
  
@@ -1169,6 +1515,18 @@ index 39d8f3c044726efd21d78fa37e5c927dedcfa921..a726fedb7d4d0097c8e4ac0df4d68ee3
 +void emit_set_relocatable_range(bool enabled, u32 start, u32 end,
 +                                const EmitRelocSection* other, u32 other_count);
 +void emit_relocatable_definitions(FILE* out, u32 base_address);
++
++// Memory image (code and data) for jump-table detection in main-DOL output: an
++// unconditional bctr fed by a table whose entries are labels of the same chunk
++// may jump there directly while ctx->cycle_budget allows it (emitter.c, "local
++// jump tables"). Only with DOLRECOMP_C_JUMP_TABLES=1; count == 0 also turns it off.
++// Call before worker emission; the data must stay valid until it is turned off.
++typedef struct EmitImageSection {
++    u32 address;
++    u32 size;
++    const u8* data;
++} EmitImageSection;
++void emit_set_jump_table_image(const EmitImageSection* sections, u32 count);
 +
 +// Addresses where the generated code asks the host first (ppc_hle_hook), so that
 +// the host can replace a function. One "0xADDRESS name" per line, # for comments.
