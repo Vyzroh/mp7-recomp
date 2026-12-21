@@ -11,7 +11,8 @@ void Unsupported(const char *key, const std::string &value) {
 
 } // namespace
 
-VideoOptions VideoOptionsFromConfig(const moderngekko::frontend::ConfigResult &config) {
+VideoOptions VideoOptionsFromConfig(const moderngekko::frontend::ConfigResult &config,
+                                    int frame_rate_cap) {
   VideoOptions options;
 
   // LoadConfig turned the resolution label into Dolphin's EFB scale ("auto" = 0).
@@ -67,6 +68,11 @@ VideoOptions VideoOptionsFromConfig(const moderngekko::frontend::ConfigResult &c
 
   options.vsync = config.vsync;
   std::printf("[native] video: vsync=%s -> GFX_VSYNC=%d\n", config.vsync ? "true" : "false", options.vsync);
+
+  // Only 30 is a cap; any other value presents every field.
+  options.frame_rate_cap = frame_rate_cap == 30 ? 30 : 60;
+  std::printf("[native] video: frame_rate_cap=%d -> present cap %d\n", frame_rate_cap,
+              options.frame_rate_cap);
 
   const std::string &sm = config.shader_mode;
   if (sm == "hybrid" || sm == "async_skip") {

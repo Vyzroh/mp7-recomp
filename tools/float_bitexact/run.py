@@ -145,7 +145,11 @@ def build(name: str, gxruntime: Path, emitter: Path) -> Path:
         newline="\n")
     exe = folder / "harness.exe"
     sources = [str(HERE / "harness.c")] + [str(gxruntime / s) for s in GXRUNTIME_SOURCES]
-    cmd = ["clang", "--target=x86_64-pc-windows-msvc", *CFLAGS,
+    # FLOAT_BITEXACT_NEW_MARCH=native: build only the working tree with -march=..., to prove the
+    # results do not depend on the CPU target the module is compiled for.
+    march = os.environ.get("FLOAT_BITEXACT_NEW_MARCH")
+    extra = [f"-march={march}"] if march and name == "new" else []
+    cmd = ["clang", "--target=x86_64-pc-windows-msvc", *CFLAGS, *extra,
            f"-I{folder}", f"-I{gxruntime / 'include'}", f"-I{gxruntime / 'src' / 'core'}",
            *sources, *LDFLAGS, "-o", str(exe)]
     subprocess.run(cmd, check=True)

@@ -1,8 +1,100 @@
 diff --git a/GXRuntime/include/core/cpu.h b/GXRuntime/include/core/cpu.h
-index e242b00259cae86c82cf30cdf93b01122f6fb217..6bf436df6495dcf651094031b40f5675e5882b21 100644
+index e242b00..91b9a8b 100644
 --- a/GXRuntime/include/core/cpu.h
 +++ b/GXRuntime/include/core/cpu.h
-@@ -418,35 +418,70 @@ bool ppc_psq_store(CPUState* cpu, u8 frS, u32 ea, bool w, u8 gqr, bool indexed,
+@@ -34,6 +34,12 @@ extern "C" {
+ //   field DolRecomp added to its generated-code CPUState in f0a86be. The
+ //   prefix is shared with generated code, so the field must sit at the same
+ //   offset on both sides; hosts that do not meter guest time may ignore it.
++// - Not part of the CPUState ABI: the write-gather pipe fast path (g_gather_pipe_*, set by
++//   the host with ppc_set_gather_pipe, like ppc_set_hle_hook). When installed, stores to the
++//   pipe page (0xCC008000) append big-endian bytes at `g_gather_pipe_base +
++//   *g_gather_pipe_count` inline and call `g_gather_pipe_burst` as soon as 32 or more bytes
++//   are queued, exactly when the host's own pipe write would have burst. NULL (never
++//   installed) keeps the external_write path, so old hosts and old modules still pair up.
+ #define GXRUNTIME_CPU_ABI_VERSION 4u
+ #define GXRUNTIME_CPU_ABI_DOLRECOMP_PREFIX 1u
+ #define GXRUNTIME_CPU_ABI_EXTERNAL_POINTER_EXTENSION 1u
+@@ -165,6 +171,10 @@ struct CPUState {
+     PPCCacheControl cache_control;
+ };
+ 
++extern u8* g_gather_pipe_base;
++extern u64* g_gather_pipe_count;
++extern void (*g_gather_pipe_burst)(void);
++
+ #include <stdio.h>
+ 
+ typedef void (*PPCMemWriteJournal)(u32 offset, u32 size, void* user);
+@@ -193,6 +203,31 @@ static GXRUNTIME_ALWAYS_INLINE u8* get_ram_ptr(CPUState* cpu, u32 addr, u32 size
+     return NULL;
+ }
+ 
++/* Write-gather pipe store (0xCC008000 page). Only reached after get_ram_ptr missed, so
++ * RAM stores pay nothing. Appends the value big-endian like the host's own pipe write and
++ * calls the burst hook once 32 bytes are queued, so FIFO bytes, burst boundaries and the
++ * point at which a burst happens are the same as through external_write. */
++static GXRUNTIME_ALWAYS_INLINE bool gather_pipe_store(CPUState* cpu, u32 addr, u64 value, u32 size) {
++    if ((addr & 0xFFFFF000u) != 0xCC008000u)
++        return false;
++    u64* count = g_gather_pipe_count;
++    if (count == NULL)
++        return false;
++    u64 n = *count;
++    u8* p = g_gather_pipe_base + n;
++    switch (size) {
++    case 1: *p = (u8)value; break;
++    case 2: write_be16(p, (u16)value); break;
++    case 4: write_be32(p, (u32)value); break;
++    default: write_be64(p, value); break;
++    }
++    n += size;
++    *count = n;
++    if (n >= 32u)
++        g_gather_pipe_burst();
++    return true;
++}
++
+ static GXRUNTIME_ALWAYS_INLINE void clear_matching_reservation(CPUState* cpu, u32 addr) {
+     u32 reserve_addr = cpu->reserve_addr & ~0x40000000u;
+     u32 store_addr = addr & ~0x40000000u;
+@@ -214,6 +249,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write64(CPUState* cpu, u32 addr, u64 val
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 8, &offset);
+     if (ptr == NULL) {
++        if (gather_pipe_store(cpu, addr, value, 8))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 8);
+         }
+@@ -238,6 +275,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write32(CPUState* cpu, u32 addr, u32 val
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 4, &offset);
+     if (ptr == NULL) {
++        if (gather_pipe_store(cpu, addr, value, 4))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 4);
+         }
+@@ -262,6 +301,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write16(CPUState* cpu, u32 addr, u16 val
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 2, &offset);
+     if (ptr == NULL) {
++        if (gather_pipe_store(cpu, addr, value, 2))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 2);
+         }
+@@ -286,6 +327,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write8(CPUState* cpu, u32 addr, u8 value
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 1, &offset);
+     if (ptr == NULL) {
++        if (gather_pipe_store(cpu, addr, value, 1))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 1);
+         }
+@@ -418,35 +461,80 @@ bool ppc_psq_store(CPUState* cpu, u8 frS, u32 ea, bool w, u8 gqr, bool indexed,
   * StaticRecompCore::Run, on top of ppc_psq_load's own frame.
   *
   * Almost all of that is GQR type 0 -- plain IEEE singles, no quantisation and
@@ -80,6 +172,16 @@ index e242b00259cae86c82cf30cdf93b01122f6fb217..6bf436df6495dcf651094031b40f5675
 +                const u32 ps1 = convert_to_single_ftz(f64_bits(cpu->ps1[frS]));
 +                clear_matching_reservation(cpu, ea + 4u);
 +                write_be64(ptr, ((u64)ps0 << 32) | ps1);
++            }
++            return true;
++        }
++        if (g_gather_pipe_count != NULL && (ea & 0xFFFFF000u) == 0xCC008000u) {
++            /* Same two (or one) 4-byte pipe stores ppc_psq_store would make. */
++            const u32 ps0 = convert_to_single_ftz(f64_bits(cpu->fpr[frS]));
++            mem_write32(cpu, ea, ps0);
++            if (!w) {
++                const u32 ps1 = convert_to_single_ftz(f64_bits(cpu->ps1[frS]));
++                mem_write32(cpu, ea + 4u, ps1);
 +            }
 +            return true;
 +        }
@@ -210,7 +312,7 @@ index e3fe16ab80b642ac831a59b2fcd2e1de0bab53f5..cd15212659a12bd5a5297be344222c9d
      if (exp > 896 || (x & ~0x8000000000000000ull) == 0)
          return (u32)(((x >> 32) & 0xC0000000u) | ((x >> 29) & 0x3FFFFFFFu));
 diff --git a/GXRuntime/src/core/cpu.c b/GXRuntime/src/core/cpu.c
-index 345b9602dd02a9f93d5957ff0a9fbb1a4b4f1598..9f4738ca9f86a89b3ad4de0e66489f396293dde3 100644
+index 345b960..fca0055 100644
 --- a/GXRuntime/src/core/cpu.c
 +++ b/GXRuntime/src/core/cpu.c
 @@ -24,7 +24,7 @@
@@ -222,7 +324,7 @@ index 345b9602dd02a9f93d5957ff0a9fbb1a4b4f1598..9f4738ca9f86a89b3ad4de0e66489f39
  __declspec(dllexport) void ppc_set_mem_write_journal(PPCMemWriteJournal fn, void* user) {
  #else
  __attribute__((visibility("default"))) void ppc_set_mem_write_journal(PPCMemWriteJournal fn, void* user) {
-@@ -33,6 +33,18 @@ __attribute__((visibility("default"))) void ppc_set_mem_write_journal(PPCMemWrit
+@@ -33,6 +33,38 @@ __attribute__((visibility("default"))) void ppc_set_mem_write_journal(PPCMemWrit
      g_mem_write_journal_user = user;
  }
  
@@ -238,10 +340,30 @@ index 345b9602dd02a9f93d5957ff0a9fbb1a4b4f1598..9f4738ca9f86a89b3ad4de0e66489f39
 +    ppc_hle_hook = hook;
 +}
 +
++/* --- Write-gather pipe fast path (NOT part of the CPU ABI) -------------------
++ * See cpu.h. The host installs the pipe's buffer, fill count and burst function by
++ * name, like the hooks above; until it does, pipe stores go through external_write. */
++u8* g_gather_pipe_base = NULL;
++u64* g_gather_pipe_count = NULL;
++void (*g_gather_pipe_burst)(void) = NULL;
++#if defined(_WIN32)
++__declspec(dllexport) void ppc_set_gather_pipe(u8* base, u64* count, void (*burst)(void)) {
++#else
++__attribute__((visibility("default"))) void ppc_set_gather_pipe(u8* base, u64* count, void (*burst)(void)) {
++#endif
++    if (base == NULL || count == NULL || burst == NULL) {
++        g_gather_pipe_count = NULL;
++        return;
++    }
++    g_gather_pipe_base = base;
++    g_gather_pipe_burst = burst;
++    g_gather_pipe_count = count;
++}
++
  bool cpu_init(CPUState* cpu) {
      memset(cpu, 0, sizeof(*cpu));
  
-@@ -114,7 +126,7 @@ void ppc_lazy_fp_set_enabled(bool enabled) {
+@@ -114,7 +146,7 @@ void ppc_lazy_fp_set_enabled(bool enabled) {
     turn guest recursion into host recursion, and the chunk headers declare this
     extern so all ~180 chunk translation units share one counter -- as a static
     in the header each would get its own and the guard would bound nothing.
@@ -2034,14 +2156,15 @@ index ec06f4a606dc9db6c023622d4d790398b7f7f673..862dcf9a917f590c190609f83a0d7af0
    bool bNoMipmapping = false;  // Used by macOS fifoci to work around an M1 bug
  #endif
 diff --git a/module-template/module.exports b/module-template/module.exports
-index 6a4e9cad0513d03a116ae71c91090c2a0f7d0b2b..876bcc23e591835689b4f9d42b2b9d7f85bc2f02 100644
+index 6a4e9ca..2d3e0ff 100644
 --- a/module-template/module.exports
 +++ b/module-template/module.exports
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,8 @@
         already (GXRuntime marks it visibility("default")); only this version
         script was hiding it on Linux. */
      ppc_set_mem_write_journal;
 +    ppc_set_hle_hook;
++    ppc_set_gather_pipe;
    local:
      *;
  };
@@ -3443,3 +3566,20 @@ index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0c
 +  u64 m_mismatches = 0;
 +  u64 m_patches = 0;
 +};
+diff --git a/module-template/CMakeLists.txt b/module-template/CMakeLists.txt
+index dac92e8..dae9e46 100644
+--- a/module-template/CMakeLists.txt
++++ b/module-template/CMakeLists.txt
+@@ -172,3 +172,12 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+   target_compile_options(${MODULE_NAME} PRIVATE
+     -O${RECOMPCORE_MODULE_OPT_LEVEL} -ffp-contract=off -fno-fast-math)
+ endif()
++
++# Optional CPU target for the module, e.g. "native" (this PC; the module is then not portable
++# to older CPUs). Guest results must not depend on it: -ffp-contract=off above stops the
++# compiler from fusing multiply-adds, and only the explicit PowerPC fused-op helpers use FMA.
++set(RECOMPCORE_MODULE_MARCH "" CACHE STRING
++    "-march= value for the module's translation units (empty: baseline)")
++if(RECOMPCORE_MODULE_MARCH AND NOT MSVC)
++  target_compile_options(${MODULE_NAME} PRIVATE -march=${RECOMPCORE_MODULE_MARCH})
++endif()

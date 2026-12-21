@@ -49,7 +49,10 @@
       "{data}/Game",
       "--user-dir",
       "{data}",
-      "--window"
+      "--save-dir",
+      "{data}",
+      "--window",
+      "--skip-settings"
     ]
   },
   "config": [
@@ -67,6 +70,7 @@
         "Video/fullscreen": "true",
         "Video/show_fps_in_title": "false",
         "Video/vsync": "false",
+        "Video/frame_rate_cap": "60",
         "Video/shader_mode": "hybrid",
         "Video/aspect_ratio": "auto",
         "Video/antialiasing": "none",
@@ -76,7 +80,11 @@
         "Netplay/address": "127.0.0.1",
         "Netplay/port": "2626",
         "Netplay/buffer": "auto",
-        "Core/native_overlays": "true"
+        "Core/native_overlays": "true",
+        "Audio/volume": "100",
+        "Audio/mute": "false",
+        "Audio/microphone": "true",
+        "UI/settings_at_start": "true"
       },
       "new": {
         "Video/resolution": "1280x720",
@@ -84,6 +92,7 @@
         "Video/fullscreen": "true",
         "Video/show_fps_in_title": "false",
         "Video/vsync": "false",
+        "Video/frame_rate_cap": "60",
         "Video/shader_mode": "hybrid",
         "Video/aspect_ratio": "auto",
         "Video/antialiasing": "none",
@@ -93,7 +102,11 @@
         "Netplay/address": "127.0.0.1",
         "Netplay/port": "2626",
         "Netplay/buffer": "auto",
-        "Core/native_overlays": "true"
+        "Core/native_overlays": "true",
+        "Audio/volume": "100",
+        "Audio/mute": "false",
+        "Audio/microphone": "true",
+        "UI/settings_at_start": "true"
       }
     }
   ],

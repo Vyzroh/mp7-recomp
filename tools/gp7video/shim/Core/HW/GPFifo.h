@@ -32,6 +32,11 @@ public:
 
   bool IsBNE() const;
 
+  // The buffer and its fill count, for the guest thread's inline pipe stores
+  // (GXRuntime cpu.h gather_pipe_store). They behave exactly like Write8..Write64.
+  u8* GatherPipeBuffer() { return m_gather_pipe; }
+  size_t* GatherPipeCount() { return &m_count; }
+
   // Values as the guest stored them; written to the pipe in guest (big-endian) byte order.
   void Write8(u8 value);
   void Write16(u16 value);

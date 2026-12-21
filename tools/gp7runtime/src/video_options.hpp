@@ -20,11 +20,18 @@ struct VideoOptions {
   int anisotropy_log2 = -1;           // 0 (1x) .. 4 (16x); -1 = the game's own
   std::string scaling_filter = "default";  // default, bilinear, bicubic, sharp_bilinear, area
   bool vsync = false;
+  int frame_rate_cap = 60;            // present cap: 60 or 30; the guest stays at 59.94
   std::string shader_mode = "hybrid";  // hybrid or async_skip
+  // --gpu / MP7_GPU: adapter index or part of its name; empty = the default adapter.
+  std::string gpu;
+  std::string gpu_source = "--gpu";    // what the log line names: "--gpu" or "MP7_GPU"
 };
 
 // The options a config.ini asks for. Prints one "[native] video: <key>=<value> -> <setting>"
 // line per key, or "[native] config: <key>=<value> not supported, ignored".
-VideoOptions VideoOptionsFromConfig(const moderngekko::frontend::ConfigResult &config);
+// frame_rate_cap is config.ini's [Video] frame_rate_cap (read by settings_config): 30 or
+// 60; anything else counts as 60.
+VideoOptions VideoOptionsFromConfig(const moderngekko::frontend::ConfigResult &config,
+                                    int frame_rate_cap = 60);
 
 } // namespace gp7

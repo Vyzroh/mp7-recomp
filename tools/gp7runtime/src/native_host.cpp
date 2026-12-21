@@ -3,6 +3,7 @@
 // the pads are neutral, or from a replay script, until an input library is attached.
 #include "native_host.hpp"
 #include "precise_sleep.hpp"
+#include "save_paths.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -26,14 +27,43 @@ constexpr u8 kDefaultSram[64] = {
 
 } // namespace
 
-NativeHost::NativeHost(Core &core, const std::filesystem::path &user) : m_core(core), m_user(user) {
+NativeHost::NativeHost(Core &core, const std::filesystem::path &save_root)
+    : m_core(core), m_save_root(save_root) {
   std::memcpy(m_sram.data(), kDefaultSram, sizeof(kDefaultSram));
-  if (!user.empty()) {
-    std::ifstream file(user / "GC" / "SRAM.raw", std::ios::binary);
+  if (!save_root.empty()) {
+    std::ifstream file(save_root / "GC" / "SRAM.raw", std::ios::binary);
     std::array<char, 4 + 64> raw{};
-    if (file.read(raw.data(), raw.size()))
+    if (file.read(raw.data(), raw.size())) {
+      std::memcpy(m_sram_prefix.data(), raw.data(), m_sram_prefix.size());
       std::memcpy(m_sram.data(), raw.data() + 4, m_sram.size());
+    }
   }
+}
+
+void NativeHost::OnSramWritten() {
+  if (m_save_root.empty() || !m_sram_writable)
+    return;
+  m_sram_dirty = true;
+  const auto now = std::chrono::steady_clock::now();
+  if (m_last_sram_write.time_since_epoch().count() == 0 ||
+      now - m_last_sram_write >= std::chrono::seconds(1)) {
+    FlushSram();
+  }
+}
+
+void NativeHost::FlushSram() {
+  if (!m_sram_dirty || m_save_root.empty() || !m_sram_writable)
+    return;
+  if (WriteSramAtomic(m_save_root, m_sram_prefix, m_sram)) {
+    m_sram_dirty = false;
+    m_last_sram_write = std::chrono::steady_clock::now();
+  }
+}
+
+void NativeHost::BackupSavesBeforeWrite() {
+  if (m_save_root.empty() || !m_card_folder.empty())
+    return;
+  BackupSaves(m_save_root, 10);
 }
 
 int NativeHost::RegisterEvent(const char *, EventCallback callback) {
@@ -357,7 +387,7 @@ void Install(NativeHost &host, mp7::hle::Options options) {
       std::filesystem::create_directories(host.GciFolder());
       hle::AddCard(&functions);
     } else {
-      std::fprintf(stderr, "[native] card: no --user-dir, so no memory card\n");
+      std::fprintf(stderr, "[native] card: no save folder, so no memory card\n");
     }
   }
   if (on.restart)

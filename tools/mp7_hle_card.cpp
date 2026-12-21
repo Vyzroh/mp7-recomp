@@ -101,10 +101,19 @@ bool Commit(std::FILE *file) {
 #endif
 }
 
+void EnsureSessionBackup() {
+  static bool backed_up = false;
+  if (!backed_up && IsWritable()) {
+    backed_up = true;
+    host::Current().BackupSavesBeforeWrite();
+  }
+}
+
 // The old file stays until the new one is completely on the disk.
 bool Store(const Memcard::GCIFile &save) {
   if (!IsWritable())
     return true;
+  EnsureSessionBackup();
   const std::string temporary = save.m_filename + ".tmp";
   File::CreateFullPath(temporary);
   bool written = false;
@@ -128,9 +137,12 @@ bool Store(const Memcard::GCIFile &save) {
 
 // Deleted saves stay in the folder under another name.
 bool Remove(Memcard::GCIFile *save) {
-  if (IsWritable() && !File::Rename(save->m_filename, save->m_filename + ".deleted")) {
-    std::cerr << "card: can't delete " << save->m_filename << '\n';
-    return false;
+  if (IsWritable()) {
+    EnsureSessionBackup();
+    if (!File::Rename(save->m_filename, save->m_filename + ".deleted")) {
+      std::cerr << "card: can't delete " << save->m_filename << '\n';
+      return false;
+    }
   }
   *save = {};
   return true;

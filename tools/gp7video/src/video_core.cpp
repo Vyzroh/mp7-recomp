@@ -4,6 +4,7 @@
 
 #include "gp7video/video_core.hpp"
 
+#include <cctype>
 #include <cstdio>
 #include <vector>
 #include <cmath>
@@ -65,6 +66,8 @@ struct State
   std::thread gpu_thread;
   bool dual_core = false;
   bool initialized = false;
+  int frame_rate_cap = 60;       // 60 or 30 (present only)
+  bool last_presented = false;   // for frame_rate_cap 30: the previous field was presented
   Common::EventHook present_hook;  // feeds the FPS and frame-time stats
   Common::EventHook swap_hook;     // counts every VI swap, duplicates included
   std::atomic<std::uint64_t> swaps{0}, presented{0};
@@ -159,14 +162,83 @@ WindowSystemType ToWindowSystemType(WindowKind kind)
 }
 
 // Same steps as VideoBackendBase::PopulateBackendInfo, which refuses to run once a host is set.
-void SelectBackend(const std::string& name, const WindowSystemInfo& wsi)
+GpuSelection g_gpu_selection;
+
+std::string Lower(std::string text)
 {
+  for (char& c : text)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return text;
+}
+
+// An index into the list, else the first adapter whose name contains `selector` (no case).
+// -1 when nothing fits.
+int FindAdapter(const std::vector<std::string>& adapters, const std::string& selector)
+{
+  if (selector.empty() || adapters.empty())
+    return -1;
+  if (std::all_of(selector.begin(), selector.end(),
+                  [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }) &&
+      selector.size() < 6)
+  {
+    const unsigned long index = std::stoul(selector);
+    return index < adapters.size() ? static_cast<int>(index) : -1;
+  }
+  const std::string wanted = Lower(selector);
+  for (std::size_t i = 0; i < adapters.size(); ++i)
+    if (Lower(adapters[i]).find(wanted) != std::string::npos)
+      return static_cast<int>(i);
+  return -1;
+}
+
+void SelectBackend(const InitOptions& options, const WindowSystemInfo& wsi)
+{
+  g_gpu_selection = {};
   g_Config.Refresh();
   g_backend_info = {};
-  VideoBackendBase::ActivateBackend(name);
+  VideoBackendBase::ActivateBackend(options.backend);
   g_backend_info.DisplayName = g_video_backend->GetDisplayName();
-  g_video_backend->InitBackendInfo(wsi);
+  g_video_backend->InitBackendInfo(wsi);  // lists the adapters (and fills features for adapter 0)
+
+  g_gpu_selection.adapters = g_backend_info.Adapters;
+  int chosen = Config::Get(Config::GFX_ADAPTER);
+  if (!options.gpu.empty())
+  {
+    const int found = FindAdapter(g_backend_info.Adapters, options.gpu);
+    if (found < 0)
+    {
+      std::fprintf(stderr, "[native] gpu: no adapter matches \"%s\" (%s); using the default\n",
+                   options.gpu.c_str(), options.gpu_source.c_str());
+    }
+    else
+    {
+      g_gpu_selection.selector_matched = true;
+      chosen = found;
+      if (found != Config::Get(Config::GFX_ADAPTER))
+      {
+        // The backend's features (and the shader host config) depend on the adapter: list again.
+        Config::SetBase(Config::GFX_ADAPTER, found);
+        g_Config.Refresh();
+        g_backend_info = {};
+        g_backend_info.DisplayName = g_video_backend->GetDisplayName();
+        g_video_backend->InitBackendInfo(wsi);
+      }
+    }
+  }
   g_Config.VerifyValidity();
+  if (!g_gpu_selection.adapters.empty())
+  {
+    if (chosen < 0 || chosen >= static_cast<int>(g_gpu_selection.adapters.size()))
+      chosen = 0;  // as the backends do for an index out of range
+    g_gpu_selection.chosen = chosen;
+    std::string line;
+    for (std::size_t i = 0; i < g_gpu_selection.adapters.size(); ++i)
+      line += (i ? " | " : "") + std::to_string(i) + " " + g_gpu_selection.adapters[i];
+    const std::string how = g_gpu_selection.selector_matched
+                                ? " (" + options.gpu_source + "=" + options.gpu + ")"
+                                : std::string();
+    std::printf("[native] gpu: %s; using %d%s\n", line.c_str(), chosen, how.c_str());
+  }
 }
 }  // namespace
 
@@ -175,6 +247,9 @@ bool Init(VideoHost& host, const InitOptions& options)
   State& state = GetState();
   if (state.initialized)
     return false;
+  // A precompile run never shows a field, so it ignores the cap.
+  state.frame_rate_cap = !options.precompile_shaders && options.frame_rate_cap == 30 ? 30 : 60;
+  state.last_presented = false;
 
   auto& system = Core::System::GetInstance();
   if (!options.user_dir.empty())
@@ -285,7 +360,7 @@ bool Init(VideoHost& host, const InitOptions& options)
   GetState().swap_hook = system.GetVideoEvents().before_present_event.Register(
       [](const PresentInfo&) { GetState().swaps.fetch_add(1, std::memory_order_relaxed); });
 
-  SelectBackend(options.backend, wsi);
+  SelectBackend(options, wsi);
   if (g_video_backend == nullptr)
     return false;
 
@@ -370,6 +445,11 @@ bool Init(VideoHost& host, const InitOptions& options)
   return true;
 }
 
+GpuSelection GetGpuSelection()
+{
+  return g_gpu_selection;
+}
+
 void Shutdown()
 {
   State& state = GetState();
@@ -443,6 +523,17 @@ void PipeWrite(std::uint64_t value, std::uint32_t size)
     }
     return;
   }
+}
+
+static void PipeBurst()
+{
+  Core::System::GetInstance().GetGPFifo().CheckGatherPipe();
+}
+
+GatherPipeAccess GetGatherPipe()
+{
+  auto& gpfifo = Core::System::GetInstance().GetGPFifo();
+  return {gpfifo.GatherPipeBuffer(), gpfifo.GatherPipeCount(), &PipeBurst};
 }
 
 bool PipeHasData()
@@ -521,7 +612,17 @@ void OutputXfb(std::uint32_t xfb_address, std::uint32_t width, std::uint32_t str
       Core::System::GetInstance().GetFifo().RunGpu();
       AsyncRequests::GetInstance()->WaitForEmptyQueue();
     }
-    g_video_backend->Video_OutputXFB(xfb_address, width, stride, height, ticks);
+    // frame_rate_cap 30: present at most every second field by skipping Video_OutputXFB on a
+    // field whose previous field was presented. Only the present changes: the GPU still runs
+    // and AsyncRequests still drains for every field, and the VI retrace and guest timing
+    // stay the same at 59.94 fields a second. Nothing here reaches guest RAM, so netplay's
+    // RAM checks and --deterministic see the same machine.
+    State& state = GetState();
+    const bool present = state.frame_rate_cap != 30 || !state.last_presented;
+    if (state.frame_rate_cap == 30)
+      state.last_presented = present;
+    if (present)
+      g_video_backend->Video_OutputXFB(xfb_address, width, stride, height, ticks);
   }
 }
 

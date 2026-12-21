@@ -145,6 +145,8 @@ bool Core::LoadModule(const std::string &path, const std::string &overlays,
 
 int Core::TimedHle(CPUState *cpu, u32 address) {
   Core &core = Of(cpu);
+  // The replaced functions may read cpu->timebase (mp7_hle_card Now): EndDispatch leaves it stale.
+  core.PublishTimebase();
   if (!core.m_profile.on)
     return core.m_hle_hook(cpu, address);
   if (address == 0x800A8BBCu) {  // DVDLowRead(address, length, offset, callback)
@@ -164,9 +166,9 @@ int Core::TimedHle(CPUState *cpu, u32 address) {
 
 void Core::AttachHleHook(int (*hook)(CPUState *cpu, u32 address)) {
   using SetHook = void (*)(int (*)(CPUState *, u32));
-  // GP7_PROFILE times every replaced call (TimedHle forwards).
+  // TimedHle publishes the timebase before every replaced call and, with GP7_PROFILE, times it.
   m_hle_hook = hook;
-  if (hook && std::getenv("GP7_PROFILE"))
+  if (hook)
     hook = TimedHle;
   const auto attach = [hook](void *symbol, const char *what) {
     if (symbol)
@@ -182,6 +184,7 @@ void Core::AttachHleHook(int (*hook)(CPUState *cpu, u32 address)) {
 void Core::SetTimeBase(u64 ticks) {
   m_tb_start = ticks - m_cycles / kTimerRatio;
   m_cpu.timebase = ticks;
+  m_tb_stale = false;
 }
 
 void Core::ExecutableReloaded() {
@@ -208,19 +211,35 @@ u64 Core::Cycles() { return m_cycles; }
 
 // The generated code leaves its back-edge check to the downcount (it returns
 // at -256), so this mustn't reset it in the middle of a dispatch.
-void Core::Flush() {
+inline void Core::ChargeCycles() {
   const s64 spent = -m_cpu.downcount;
   if (spent > m_credited) {
     m_cycles += static_cast<u64>(spent - m_credited);
     m_credited = spent;
   }
+}
+
+void Core::Flush() {
+  ChargeCycles();
   m_cpu.timebase = m_tb_start + m_cycles / kTimerRatio;
+  m_tb_stale = false;
+}
+
+// cpu->timebase is always tb_start + cycles / 12, but EndDispatch (millions of times a
+// second) leaves it behind m_cycles; whatever can read the field itself (a chunk with an
+// mftb, an overlay, a replaced function) publishes it first, the hooks via Flush.
+void Core::PublishTimebase() {
+  if (m_tb_stale) {
+    m_cpu.timebase = m_tb_start + m_cycles / kTimerRatio;
+    m_tb_stale = false;
+  }
 }
 
 void Core::EndDispatch() {
   if (m_cpu.downcount >= 0 && m_credited == 0)
     m_cpu.downcount = -1;  // every dispatch costs at least one cycle
-  Flush();
+  ChargeCycles();
+  m_tb_stale = true;
   m_cpu.downcount = 0;
   m_credited = 0;
 }
@@ -393,6 +412,27 @@ void Core::WritePhysical(u32 ea, u64 value, u32 size) {
   std::fprintf(stderr,
                "[native] write of %u bytes at 0x%08X (pc 0x%08X lr 0x%08X): nothing there\n", size,
                ea, m_cpu.pc, m_cpu.lr);
+}
+
+// Stores to the gather pipe page append straight to the pipe buffer from the module's
+// memory writes (GXRuntime cpu.h) and only call into the video code when 32 bytes are
+// queued. GP7_SLOW_GATHER_PIPE=1 keeps every store on HookWrite -> VideoPort::PipeWrite.
+// A module or overlay library without ppc_set_gather_pipe keeps the slow path as well.
+void Core::SetVideo(VideoPort *video) {
+  m_video = video;
+  using SetPipe = void (*)(u8 *, u64 *, void (*)());
+  const char *slow = std::getenv("GP7_SLOW_GATHER_PIPE");
+  VideoPort::GatherPipeFast pipe;
+  if (video && !(slow && *slow && *slow != '0'))
+    pipe = video->GatherPipe();
+  static_assert(sizeof(size_t) == sizeof(u64), "the module counts pipe bytes in a u64");
+  const auto attach = [&pipe](void *symbol) {
+    if (symbol)
+      reinterpret_cast<SetPipe>(symbol)(pipe.base, reinterpret_cast<u64 *>(pipe.count), pipe.burst);
+  };
+  attach(m_library.GetSymbolAddress("ppc_set_gather_pipe"));
+  if (m_overlays.IsLoaded())
+    attach(m_overlays.GetSymbol("ppc_set_gather_pipe"));
 }
 
 u64 Core::HookRead(CPUState *cpu, u32 ea, u8 size) { return Of(cpu).ReadPhysical(ea, size); }
@@ -583,6 +623,26 @@ int Core::SearchChunk(u32 address) const {
   return chunk != end && address >= chunk->start ? static_cast<int>(chunk - chunks) : -1;
 }
 
+// Whether any word of the code could be an instruction that reads the timebase by itself
+// (mftb, mfspr TBL/TBU, and the writes too): the generated code reads cpu->timebase without
+// a hook. Data words that look like one only cost a publish.
+bool Core::ReadsTimebase(const u8 *bytes, u32 length) {
+  for (u32 i = 0; i + 4 <= length; i += 4) {
+    const u32 w = u32{bytes[i]} << 24 | u32{bytes[i + 1]} << 16 | u32{bytes[i + 2]} << 8 | bytes[i + 3];
+    if (w >> 26 != 31)
+      continue;
+    const u32 xo = (w >> 1) & 0x3FF;
+    if (xo == 371)  // mftb
+      return true;
+    if (xo == 339 || xo == 467) {  // mfspr, mtspr
+      const u32 spr = ((w >> 16) & 0x1F) | ((w >> 11) & 0x1F) << 5;
+      if (spr == 268 || spr == 269 || spr == 284 || spr == 285)
+        return true;
+    }
+  }
+  return false;
+}
+
 void Core::VerifyChunk(u32 index) {
   const StaticRecompRange &chunk = m_module->chunk_ranges[index];
   const u8 *bytes = RamAt(Physical(chunk.start), chunk.end - chunk.start);
@@ -595,14 +655,30 @@ void Core::VerifyChunk(u32 index) {
     hash = (hash ^ bytes[i]) * 0x100000001B3ull;
   if (m_chunk_hashes[index] == 0)
     m_chunk_hashes[index] = hash;
-  m_chunk_state[index] = hash == m_chunk_hashes[index] ? kVerified : kFailed;
+  m_chunk_state[index] = hash == m_chunk_hashes[index]
+                             ? (ReadsTimebase(bytes, chunk.end - chunk.start) ? kVerifiedTb : kVerified)
+                             : kFailed;
   if (m_chunk_state[index] == kFailed && !m_overlays.HasPatchedCode(chunk.start))
     std::fprintf(stderr, "[native] code at 0x%08X-0x%08X differs from the module\n", chunk.start,
                  chunk.end);
 }
 
-bool Core::Dispatch(u32 pc) {
-  const int index = pc >= 0x80000000u ? ChunkIndex(pc) : -1;
+// The common case (a verified chunk of the main DOL) stays small enough to inline into Run.
+inline bool Core::Dispatch(u32 pc) {
+  const int index = ChunkIndex(pc);  // -1 below 0x80000000: outside every chunk
+  if (index >= 0) [[likely]] {
+    const u8 state = m_chunk_state[index];
+    if (state == kVerified) [[likely]]
+      return m_module->dispatch(&m_cpu, pc) != 0;
+    if (state == kVerifiedTb) {
+      PublishTimebase();
+      return m_module->dispatch(&m_cpu, pc) != 0;
+    }
+  }
+  return DispatchSlow(pc, index);
+}
+
+bool Core::DispatchSlow(u32 pc, int index) {
   if (index >= 0) {
     if (m_chunk_state[index] == kUnverified) {
       const auto t0 = m_profile.on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -611,8 +687,12 @@ bool Core::Dispatch(u32 pc) {
         AddProfileTime(&Profile::verify, &FieldProfile::verify,
                        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     }
-    if (m_chunk_state[index] == kVerified)
+    const u8 state = m_chunk_state[index];
+    if (state == kVerified || state == kVerifiedTb) {
+      if (state == kVerifiedTb)
+        PublishTimebase();
       return m_module->dispatch(&m_cpu, pc) != 0;
+    }
   }
   if (!m_overlays.IsLoaded())
     return false;
@@ -625,11 +705,13 @@ bool Core::Dispatch(u32 pc) {
   } else {
     lookup = m_overlays.Find(pc, m_cpu.msr, Ram(), RamSize());
   }
-  if (lookup == StaticRecompOverlays::Lookup::Dispatchable && m_overlays.Dispatch(&m_cpu, pc)) {
-    ++m_overlay_dispatches;
-    return true;
-  }
-  return false;
+  if (lookup != StaticRecompOverlays::Lookup::Dispatchable)
+    return false;
+  PublishTimebase();  // the overlays aren't scanned for timebase reads
+  if (!m_overlays.Dispatch(&m_cpu, pc))
+    return false;
+  ++m_overlay_dispatches;
+  return true;
 }
 
 void Core::OnField() {
@@ -652,7 +734,7 @@ void Core::OnField() {
                  static_cast<double>(m_cycles) / kCyclesPerSecond);
     m_reported_stuck = false;
   }
-  m_pc_samples.clear();
+  m_pc_sample_count = 0;
   m_note = nullptr;
   ProfileField();
   if (m_options.pace && !m_options.deterministic) {
@@ -795,6 +877,13 @@ void Core::ProfileField() {
       std::fprintf(stderr, "\n");
       m_window_pc_samples.clear();
     }
+    if (p.idle_waits)
+      std::fprintf(stderr,
+                   "[profile]   idle GPU syncs %llu, %llu of them delivered a GPU interrupt (%.0f%% of the "
+                   "idle GPU time)\n",
+                   static_cast<unsigned long long>(p.idle_waits),
+                   static_cast<unsigned long long>(p.idle_waits_irq),
+                   p.idle_wait > 0 ? 100 * p.idle_wait_irq / p.idle_wait : 0.0);
     p = Profile{};
     p.on = true;
     p.start = p.last_field = now;
@@ -803,7 +892,10 @@ void Core::ProfileField() {
 }
 
 void Core::ReportStuck(const char *why) {
-  std::vector<std::pair<u32, u32>> top(m_pc_samples.begin(), m_pc_samples.end());
+  std::unordered_map<u32, u32> counts;
+  for (u32 i = 0; i < std::min(m_pc_sample_count, kPcSamples); ++i)
+    ++counts[m_pc_ring[i]];
+  std::vector<std::pair<u32, u32>> top(counts.begin(), counts.end());
   std::sort(top.begin(), top.end(), [](auto &a, auto &b) { return a.second > b.second; });
   std::fprintf(stderr,
                "[watchdog] %s at %.2f s: pc 0x%08X lr 0x%08X msr 0x%08X; PI cause 0x%05X mask "
@@ -1021,6 +1113,27 @@ void Core::SavePollRegs(PollRegs &regs) const {
   regs.reserve_valid = m_cpu.reserve_valid;
 }
 
+// Before an idle or poll skip: the idle hook lets the GPU thread catch up (with a GPU
+// thread, gp7video::FlushGpu). It has to: MP7 sleeps in GXWaitDrawDone every frame
+// (Hu3DExec), and skipping ahead without it would deliver the PE finish later in guest
+// time than the guest's wait for it. GP7_PROFILE counts how often the wait delivered an
+// interrupt.
+void Core::RunIdleHook() {
+  if (!m_idle_hook)
+    return;
+  const auto t0 = std::chrono::steady_clock::now();
+  m_idle_hook(m_idle_hook_context);
+  if (!m_profile.on)
+    return;
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  AddProfileTime(&Profile::idle_wait, &FieldProfile::idle_wait, seconds);
+  ++m_profile.idle_waits;
+  if (m_has_posted.load(std::memory_order_acquire)) {
+    ++m_profile.idle_waits_irq;
+    m_profile.idle_wait_irq += seconds;
+  }
+}
+
 void Core::PollSkip(u64 limit) {
   if (!PollLoopWaiting()) {
     m_poll.valid = false;
@@ -1045,18 +1158,12 @@ void Core::PollSkip(u64 limit) {
     if (bound > m_cycles + period) {
       // As the idle skip: the GPU thread finishes first, and if that posted an
       // event, it comes now instead of after the skip.
-      if (m_idle_hook) {
-        const auto t0 = std::chrono::steady_clock::now();
-        m_idle_hook(m_idle_hook_context);
-        if (m_profile.on)
-          AddProfileTime(&Profile::idle_wait, &FieldProfile::idle_wait,
-                         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-      }
+      RunIdleHook();
       if (!m_has_posted.load(std::memory_order_acquire)) {
         // The last skipped iteration ends before `bound`, as its every dispatch would.
         const u64 skipped = (bound - 1 - m_cycles) / period * period;
         m_cycles += skipped;
-        m_cpu.timebase = m_tb_start + m_cycles / kTimerRatio;
+        m_tb_stale = true;
         ++m_poll_skips;
         m_poll_skipped_cycles += skipped;
       }
@@ -1082,6 +1189,8 @@ int Core::Run(const RunOptions &options) {
   if (m_module->on_state_loaded)
     m_module->on_state_loaded(&m_cpu);
   int result = 0;
+  const bool poll_skip = m_options.poll_skip;
+  const u32 idle_pc = m_options.idle_pc;
   while (!m_stop && m_cycles < limit) {
     if (m_cpu.msr & PPC_MSR_EE) {
       if (m_cause & m_mask & 0xFFFF)
@@ -1093,7 +1202,7 @@ int Core::Run(const RunOptions &options) {
     }
     const u32 pc = m_cpu.pc;
     if ((m_dispatches & 255) == 0) {
-      ++m_pc_samples[pc];
+      m_pc_ring[m_pc_sample_count++ % kPcSamples] = pc;
       if (m_profile.on)
         ++m_window_pc_samples[pc];
     }
@@ -1102,7 +1211,7 @@ int Core::Run(const RunOptions &options) {
       const int chunk = pc >= 0x80000000u ? ChunkIndex(pc) : -1;
       const char *where = "outside the main DOL and every recompiled REL";
       if (chunk >= 0)
-        where = m_chunk_state[chunk] == kVerified ? "the main DOL (no function there)"
+        where = (m_chunk_state[chunk] == kVerified || m_chunk_state[chunk] == kVerifiedTb) ? "the main DOL (no function there)"
                                                   : "the main DOL (its code differs from the recompiled one)";
       else if (m_overlays.IsLoaded()) {
         const auto lookup = m_overlays.Find(pc, m_cpu.msr, Ram(), RamSize());
@@ -1123,22 +1232,16 @@ int Core::Run(const RunOptions &options) {
     m_cpu.exception = 0;
     m_cpu.program_exception = 0;
     EndDispatch();
-    if ((m_cpu.pc == kGetDriveStatusPc || m_cpu.pc == kBlockStatusPc) && m_options.poll_skip)
+    if (poll_skip && (m_cpu.pc == kGetDriveStatusPc || m_cpu.pc == kBlockStatusPc))
       PollSkip(limit);
-    if (m_cpu.pc == m_options.idle_pc && !m_events.empty() && m_events.front().when > m_cycles &&
+    if (m_cpu.pc == idle_pc && !m_events.empty() && m_events.front().when > m_cycles &&
         !m_has_posted.load(std::memory_order_acquire)) {
-      if (m_idle_hook) {
-        const auto t0 = std::chrono::steady_clock::now();
-        m_idle_hook(m_idle_hook_context);
-        if (m_profile.on)
-          AddProfileTime(&Profile::idle_wait, &FieldProfile::idle_wait,
-                         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-      }
+      RunIdleHook();
       // The GPU thread may have posted an interrupt event (PE finish/token, CP) while
       // flushing; if so, deliver it at the current cycle instead of skipping ahead.
       if (!m_has_posted.load(std::memory_order_acquire)) {
         m_cycles = std::min(m_events.front().when, limit);
-        m_cpu.timebase = m_tb_start + m_cycles / kTimerRatio;
+        m_tb_stale = true;
         ++m_idle_skips;
       }
     }

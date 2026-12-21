@@ -372,10 +372,45 @@ index 3b18d05cc59ea3e15696ff0b212415ff5c6d26c6..5e7a3749c8e82d97b49236122bd3f519
  
    explicit operator bool() const { return error.empty(); }
 diff --git a/tools/moderngekko_port.cpp b/tools/moderngekko_port.cpp
-index 631f9d73d5c8ef2b92c1bf386836dca59b73e69d..60513f3093dbbdce7cd1266044892291b8445d87 100644
+index 631f9d7..881b411 100644
 --- a/tools/moderngekko_port.cpp
 +++ b/tools/moderngekko_port.cpp
-@@ -670,6 +670,18 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+@@ -636,12 +636,22 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+   constexpr std::string_view architecture = "unsupported";
+ #endif
+   const std::string opt = options.opt_level.empty() ? std::string("2") : options.opt_level;
++  // The module is built on the PC that runs it, so it may use that CPU's instructions
++  // (GP7_MODULE_MARCH=baseline turns that off). Results do not change: no FMA contraction
++  // (-ffp-contract=off) and no fast-math. Part of the flags, so it is part of the module's key.
++  std::string march;
++#if defined(__x86_64__) || defined(_M_X64)
++  march = "native";
++#endif
++  if (const char* env = std::getenv("GP7_MODULE_MARCH"))
++    march = std::string(env) == "baseline" ? std::string() : std::string(env);
++  const std::string march_flag = (compiler == "cl" || march.empty()) ? std::string() : " -march=" + march;
+   std::string flags;
+   if (compiler == "clang")
+   {
+     flags = "compile:-O" + opt +
+-            " -flto=thin -fvisibility=hidden -ffp-contract=off -fno-fast-math "
+-            "link:-flto=thin";
++            " -flto=thin -fvisibility=hidden -ffp-contract=off -fno-fast-math" + march_flag +
++            " link:-flto=thin";
+ #if defined(__linux__)
+     flags += " -fuse-ld=lld";
+ #endif
+@@ -649,7 +659,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+   else if (compiler == "gcc")
+   {
+     flags = "compile:-O" + opt +
+-            " -fvisibility=hidden -ffp-contract=off -fno-fast-math link:no-lto";
++            " -fvisibility=hidden -ffp-contract=off -fno-fast-math" + march_flag +
++            " link:no-lto";
+   }
+   else
+   {
+@@ -670,6 +681,18 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
        pgo_compile_flags += " -Werror=profile-instr-out-of-date";
    }
  
@@ -394,7 +429,7 @@ index 631f9d73d5c8ef2b92c1bf386836dca59b73e69d..60513f3093dbbdce7cd1266044892291
    const std::string identity = std::string(RECOMPCORE_REVISION) + "|dolrecomp=" +
        std::string(DOLRECOMP_REVISION) + "|module-abi=" +
        std::to_string(MODERNGEKKO_MODULE_ABI_VERSION) + "|cpu-abi=" +
-@@ -678,7 +690,7 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+@@ -678,7 +701,7 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
        (options.state_in_memory ? std::string("|state_in_memory=1") : std::string()) +
        "|patches=" + patches.fingerprint + "|dolrecomp_binary=" +
        *dolrecomp_hash + "|" + moderngekko::pgo::PgoCacheIdentity(options.pgo) +
@@ -403,7 +438,7 @@ index 631f9d73d5c8ef2b92c1bf386836dca59b73e69d..60513f3093dbbdce7cd1266044892291
    std::ostringstream key_tail;
    key_tail << std::hex << std::setfill('0') << std::setw(16) << Fnv1a(identity);
    const std::string cache_key = game.dol_sha256 + "-" + key_tail.str();
-@@ -761,6 +773,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+@@ -761,6 +784,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
                           " --backend=" + options.backend + " ";
    if (options.state_in_memory)
      generate += "--state-in-memory ";
@@ -412,7 +447,28 @@ index 631f9d73d5c8ef2b92c1bf386836dca59b73e69d..60513f3093dbbdce7cd1266044892291
    if (game.platform == moderngekko::GamePlatform::GameCube)
      generate += "--cpu gekko --gamecube " + Quote(recomp_dol) + " " + Quote(generated_parent);
    else
-@@ -1124,7 +1138,7 @@ int PgoRun(const char* argv0, const fs::path& root, BuildOptions options,
+@@ -798,7 +823,10 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+   else
+     std::ofstream{normalized_smc};
+ 
+-  const unsigned compile_jobs = std::max(1u, std::thread::hardware_concurrency());
++  unsigned compile_jobs = std::max(1u, std::thread::hardware_concurrency());
++  if (const char* jobs_env = std::getenv("CMAKE_BUILD_PARALLEL_LEVEL"))
++    if (const unsigned long jobs = std::strtoul(jobs_env, nullptr, 10); jobs > 0 && jobs < 1024)
++      compile_jobs = static_cast<unsigned>(jobs);
+   std::string configure = "cmake -E env CMAKE_NINJA_FORCE_RESPONSE_FILE=1 cmake -S " +
+       Quote(source_root / "vendor/dolphin/module-template") +
+       " -B " + Quote(module_build) + " -G Ninja -DCMAKE_BUILD_TYPE=Release" +
+@@ -810,6 +838,8 @@ std::optional<fs::path> Build(const char* argv0, const fs::path& root,
+            : " -DRECOMPCORE_MODULE_OPT_LEVEL=" + options.opt_level) +
+       " -DCHASSIS_ABI_DIR=" +
+       Quote(source_root / "vendor/dolphin/Source/Core/Core/PowerPC/StaticRecomp");
++  if (!march_flag.empty())
++    configure += " -DRECOMPCORE_MODULE_MARCH=" + march;
+   if (!pgo_compile_flags.empty())
+     configure += " -DCMAKE_C_FLAGS=" + QuoteText(pgo_compile_flags) +
+                  " -DCMAKE_SHARED_LINKER_FLAGS=" + QuoteText(pgo_compile_flags);
+@@ -1124,7 +1154,7 @@ int PgoRun(const char* argv0, const fs::path& root, BuildOptions options,
  void Usage()
  {
    std::cerr << "usage: moderngekko-port inspect <game-root>\n"

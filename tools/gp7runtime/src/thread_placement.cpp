@@ -1,5 +1,7 @@
 #include "thread_placement.hpp"
 
+#include "diag.hpp"
+
 #include <atomic>
 
 #ifdef _WIN32
@@ -81,6 +83,8 @@ const std::vector<PhysicalCore> &Cores() {
 } // namespace
 
 bool PlaceThisThread(ThreadRole role) {
+  // Not only when pinning: a thread Windows may put on an efficiency core is slow either way.
+  diag::DisableThreadPowerThrottling(role == ThreadRole::Guest ? "guest" : "GPU");
   if (!s_on.load(std::memory_order_relaxed))
     return false;
   const auto &cores = Cores();
@@ -101,7 +105,10 @@ bool PlaceThisThread(ThreadRole role) {
   return true;
 }
 #else
-bool PlaceThisThread(ThreadRole) { return false; }
+bool PlaceThisThread(ThreadRole role) {
+  diag::DisableThreadPowerThrottling(role == ThreadRole::Guest ? "guest" : "GPU");
+  return false;
+}
 #endif
 
 } // namespace gp7

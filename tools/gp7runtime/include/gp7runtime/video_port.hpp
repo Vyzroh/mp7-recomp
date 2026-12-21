@@ -19,6 +19,14 @@ public:
   // WPAR bit 0.
   virtual bool PipeHasData() = 0;
   virtual void PipeReset() = 0;
+  // The pipe's buffer for the guest's inline stores, or {} if stores must go through PipeWrite.
+  // `burst` must do what PipeWrite does after it appends: hand out whole 32-byte bursts.
+  struct GatherPipeFast {
+    u8 *base = nullptr;
+    size_t *count = nullptr;
+    void (*burst)() = nullptr;
+  };
+  virtual GatherPipeFast GatherPipe() { return {}; }
   // CP (0x0C000000), PE (0x0C001000) and the PI FIFO registers 0x0C00300C-0x0C00301B.
   virtual u64 Read(u32 physical, u32 size) = 0;
   virtual void Write(u32 physical, u64 value, u32 size) = 0;

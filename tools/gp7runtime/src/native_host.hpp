@@ -24,8 +24,8 @@ namespace gp7 {
 
 class NativeHost final : public mp7::host::Host {
 public:
-  // `user` is the user folder (for GC/SRAM.raw); empty for the defaults.
-  NativeHost(Core &core, const std::filesystem::path &user);
+  // `save_root` is the folder holding GC/ (USA/Card A, SRAM.raw, Backups); empty for no card.
+  NativeHost(Core &core, const std::filesystem::path &save_root);
   Core &GetCore() { return m_core; }
   // The pad lines and "end" of a replay script (tests/replay); the other lines
   // are left to the runner. False, with `error`, if it can't be read.
@@ -112,27 +112,34 @@ public:
   }
   void CloseMic() override { m_mic.reset(); }
 
-  // Slot A is a folder of save files, <user>/GC/USA/Card A/, as the runner's
-  // default; without a user folder there is no card.
-  bool SlotAIsGciFolder() override { return !m_user.empty(); }
+  // Slot A is a folder of save files, <save_root>/GC/USA/Card A/, as the runner's
+  // default; without a save root there is no card.
+  bool SlotAIsGciFolder() override { return !m_save_root.empty(); }
   std::string GciFolder() override {
-    return (m_card_folder.empty() ? m_user / "GC" / "USA" / "Card A" : m_card_folder).string() + '/';
+    return (m_card_folder.empty() ? m_save_root / "GC" / "USA" / "Card A" : m_card_folder).string() + '/';
   }
   // Netplay save sync (card_sync.hpp): the joiner plays on a session copy of the host's
   // card in `folder` (its own Card A is left alone) and with the host's settings memory.
   void UseCardFolder(std::filesystem::path folder) { m_card_folder = std::move(folder); }
-  void SetSram(const std::array<u8, 64> &sram) { m_sram = sram; }
+  void SetSram(const std::array<u8, 64> &sram) {
+    m_sram = sram;
+    m_sram_writable = false;  // netplay joiner uses host's SRAM; never overwrite local SRAM.raw
+  }
   const std::array<u8, 64> &Sram() const { return m_sram; }
   int MemoryCardSizeSetting() override { return 4; }
-  bool SaveDataWritable() override { return !m_user.empty(); }
+  bool SaveDataWritable() override { return !m_save_root.empty(); }
   bool GciFolderCurrentGameOnly() override { return true; }
   FlashId CardFlashId() override {
     FlashId id{};  // the first flash ID of the settings memory (offset 20)
     std::copy_n(m_sram.begin() + 20, id.size(), id.begin());
     return id;
   }
+  void BackupSavesBeforeWrite() override;
 
   u8 *SramSettings() override { return m_sram.data(); }
+  void OnSramWritten() override;
+  // Flushes pending SRAM changes to <save_root>/GC/SRAM.raw (called at clean exit).
+  void FlushSram();
 
 private:
   struct Event {
@@ -143,8 +150,12 @@ private:
 
   Core &m_core;
   std::deque<Event> m_events;  // stable addresses: each is its own context
+  std::array<u8, 4> m_sram_prefix{};
   std::array<u8, 64> m_sram{};
-  std::filesystem::path m_user;
+  bool m_sram_dirty = false;
+  bool m_sram_writable = true;
+  std::chrono::steady_clock::time_point m_last_sram_write{};
+  std::filesystem::path m_save_root;
   std::filesystem::path m_card_folder;  // netplay joiner: the session copy; empty: Card A
 
   struct Press {

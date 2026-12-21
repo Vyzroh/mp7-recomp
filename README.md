@@ -32,11 +32,12 @@ This section walks a Windows 10/11 player from nothing to a working portable ins
 | --- | --- | --- | --- |
 | Your disc image (e.g. `E:\Mario Party 7 (USA).iso`) | Your own legally dumped `.iso` / `.rvz`. Setup only **reads** it; it is never modified, moved, or deleted. | Only during setup | Yes, it's your file to keep or not |
 | Install folder (e.g. `D:\Games\Roms\PC\Mario Party 7\`) | The unzipped release, or the copied staged `dist\MP7Recomp-native-<date>\` build: `MP7NativeHost.exe`, `MP7RecompPrepare.exe`, `Play.bat` (written by setup), the Microsoft C++ runtime DLLs, `Sys\`, `recomplauncher.json`. | **Yes** | No |
-| User data folder (`user\` inside the install folder in the portable setup below) | Settings (`config.ini`, `Config\`), saves (`GC\`), shader cache (`Cache\`), logs (`Logs\`), the extracted game (`Game\`), and the compiled `gGP7E01_recomp.dll` (`StaticRecompModules\`). | **Yes** | No (this is your saves) |
+| User data folder (`user\` inside the install folder in the portable setup below) | Settings (`config.ini`, `Config\`), shader cache (`Cache\`), logs (`Logs\`), the extracted game (`Game\`), and the compiled `gGP7E01_recomp.dll` (`StaticRecompModules\`). | **Yes** | No |
+| Saves folder | Standalone / portable runs: `Documents\My Games\Mario Party 7 Recompiled\GC\` (survives updates and new install folders). Under RecompLauncher: `{data}\GC\`. See [Where are my saves?](#where-are-my-saves). | **Yes** | No (this is your saves) |
 | Source folder (e.g. `C:\Users\you\mp7-recomp\`) | The cloned Git repository, only used when building from source (Option C). | No | Yes, once your install folder works |
 | Build folders inside the source folder (`build\`, `work\`, `dist\`) | CMake output, your extracted game used by the build, and the staged portable build. | No (after you copy the staged `dist\MP7Recomp-native-<date>\` out) | Yes, together with the source folder |
 
-> **Where data goes:** RecompLauncher stores your settings, saves, and extracted game in its own `{data}` folder. To keep **everything** inside your install folder instead, set up and start the game with `MP7RecompPortable.exe` (or the `Play.bat` it writes) as described below, which starts `MP7NativeHost.exe` with `--user-dir` so all writable data stays in `user\`.
+> **Where data goes:** RecompLauncher stores your settings, saves, and extracted game in its own `{data}` folder. Portable setups (`MP7RecompPortable.exe` / `Play.bat`) keep settings, caches, logs, and the extracted game in `user\`, while game saves live in `Documents\My Games\Mario Party 7 Recompiled\GC\` so extracting a new version into a fresh folder never separates you from your saves (pass `--save-dir <folder>` to override).
 
 ### Option A: RecompLauncher (Recommended)
 
@@ -89,7 +90,7 @@ D:\Games\Roms\PC\Mario Party 7\
   vcruntime140*.dll, msvcp140*.dll   Microsoft C++ runtime (the DLLs the programs need)
   recomplauncher.json, LICENSE
   Play.bat                   Your portable shortcut (written by setup)
-  user\                      ALL writable data: Game\, GC\ saves, Config\, Cache\, Logs\, StaticRecompModules\
+  user\                      Game\, Config\, Cache\, Logs\, StaticRecompModules\ (saves live in Documents\My Games\Mario Party 7 Recompiled\GC\)
 ```
 
 ### Option C: Build From Source, Then Move the Build to Another Drive
@@ -233,7 +234,16 @@ Play with 2 PCs (each PC can have more than one controller, up to the 4 GameCube
   - Toggle fullscreen and FPS counter
   - Configure GameCube controller bindings (supports Xbox, PlayStation, Switch, and generic SDL3 controllers via `Config/GCPadNew.ini`)
   - Set up netplay
-- Game saves are stored in Dolphin folder-memory-card format under `GC/` inside your user data folder: `user/GC/` when started via `MP7RecompPortable.exe` or `Play.bat`, or `{data}/GC/` under RecompLauncher. See [Folders at a Glance](#folders-at-a-glance).
+- See [Where are my saves?](#where-are-my-saves) for save locations, automatic migration from older versions, and backups.
+
+## Where are my saves?
+
+- **Standalone and portable runs** (`MP7RecompPortable.exe`, `Play.bat`, or launching `MP7NativeHost.exe` directly): saves live in `Documents\My Games\Mario Party 7 Recompiled\` — `GC\USA\Card A\*.gci` and `GC\SRAM.raw` (resolved via Windows' Documents known folder, so OneDrive/redirected Documents folders work automatically). Storing saves outside the install folder means updating or extracting into a new folder will not lose your progress.
+- **RecompLauncher:** saves stay in `{data}\GC\USA\Card A\*.gci` and `{data}\GC\SRAM.raw` (RecompLauncher passes `--save-dir {data}`, which also keeps its built-in save backups working).
+- **Custom location:** pass `--save-dir <folder>` (the folder containing `GC\`) to override the default save location.
+- **Automatic copy from older versions:** on first launch with no Mario Party 7 save in the active save folder, `MP7NativeHost` automatically looks for your newest valid `GP7E` `.gci` save in `{user}\GC\USA\Card A`, `%LOCALAPPDATA%\MP7Recomp\GC\USA\Card A`, and `<install>\user\GC\USA\Card A`, and **copies** it (along with `GC\SRAM.raw` from the same folder) forward. Source files are never moved, renamed, or deleted; a `GC\migrated-from.txt` note records what was copied.
+- **Automatic backups:** before the first memory-card write of each play session, your current `Card A\*.gci` files and `SRAM.raw` are backed up to `GC\Backups\<YYYYMMDD-HHMMSS>\`. The newest 10 backups are kept automatically.
+- **Raw `.raw` memory cards:** `MP7NativeHost` uses GCI folder saves and does not read raw `GC\MemoryCardA.USA.raw` files directly. If you have an older raw memory card, open it in Dolphin's **Tools → Memory Card Manager**, export your Mario Party 7 `.gci` file(s), and copy them into `GC\USA\Card A\` inside your saves folder.
 
 ## Graphics Settings
 

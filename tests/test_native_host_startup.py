@@ -236,11 +236,11 @@ class NativeHostStartupTest(unittest.TestCase):
         self.assertIn("fullscreen=0 show_fps=1 netplay_port=2700", out)
         out = self.settings(config=manifest_config_ini())
         self.assertIn("fullscreen=1 show_fps=0 netplay_port=2626", out)
-        out = self.settings("--window", "--video", "D3D12", config=manifest_config_ini())
+        out = self.settings("--window", "--skip-settings", "--video", "D3D12", config=manifest_config_ini())
         self.assertIn("video=D3D12 audio=cubeb", out)
-        out = self.settings("--window", "--mute", config=manifest_config_ini())
+        out = self.settings("--window", "--skip-settings", "--mute", config=manifest_config_ini())
         self.assertIn("audio=none", out)
-        out = self.settings("--window", config=manifest_config_ini())
+        out = self.settings("--window", "--skip-settings", config=manifest_config_ini())
         self.assertIn("video=Vulkan audio=cubeb", out)
 
     def test_netplay_ignores_config_aspect_so_the_handshake_can_not_differ(self):
@@ -449,7 +449,10 @@ class ManifestStartsTheNativeHostTest(unittest.TestCase):
     def test_start_program_and_args(self):
         start = self.manifest["start"]
         self.assertEqual(start["program"], ["MP7NativeHost.exe", "MP7NativeHost"])
-        self.assertEqual(start["args"], ["--game", "{data}/Game", "--user-dir", "{data}", "--window"])
+        self.assertEqual(
+            start["args"],
+            ["--game", "{data}/Game", "--user-dir", "{data}", "--save-dir", "{data}", "--window", "--skip-settings"],
+        )
         # no --module: the host finds both libraries in {data}/StaticRecompModules (exit 3 if missing)
         self.assertNotIn("--module", start["args"])
         self.assertNotIn("--allow-interpreter", start["args"])

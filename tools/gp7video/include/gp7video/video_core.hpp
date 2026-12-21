@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "gp7video/video_host.hpp"
 
@@ -53,10 +54,18 @@ struct InitOptions
   // "sharp_bilinear" or "area".
   std::string scaling_filter = "default";
   bool vsync = false;  // GFX_VSYNC
+  // Present cap: 60 presents every field, 30 presents at most every second field. The guest
+  // still runs at 59.94 fields a second. Ignored by a precompile run.
+  int frame_rate_cap = 60;
   // GFX_SHADER_COMPILATION_MODE: "hybrid" draws with ubershaders until the specialised shader is
   // ready (and, with a window, builds the cache before the game starts); "async_skip" skips
   // drawing what has no shader yet.
   std::string shader_mode = "hybrid";
+  // Which GPU to use (Dolphin's GFX_ADAPTER): an index into the backend's adapter list, or a
+  // case-insensitive part of an adapter's name. Empty keeps the default (adapter 0). No match
+  // logs a warning and keeps the default. `gpu_source` only labels the log line ("--gpu").
+  std::string gpu;
+  std::string gpu_source = "--gpu";
   // Runs first on the GPU thread (dual-core only), e.g. to choose its CPU core.
   std::function<void()> on_gpu_thread_start;
   // Precompile run: Init compiles every known pipeline (shader caches, .uidcache and
@@ -81,6 +90,18 @@ void PipeWrite(std::uint64_t value, std::uint32_t size);
 // it to clear.
 bool PipeHasData();
 void PipeReset();
+
+// The write-gather pipe's buffer for the guest thread's inline stores (see GXRuntime cpu.h,
+// gather_pipe_store). `count` is the pipe's fill count inside the buffer at `base`; `burst` is
+// CheckGatherPipe: call it right after an append once 32 or more bytes are queued. Same bytes,
+// burst boundaries and timing as PipeWrite.
+struct GatherPipeAccess
+{
+  std::uint8_t* base = nullptr;
+  std::size_t* count = nullptr;
+  void (*burst)() = nullptr;
+};
+GatherPipeAccess GetGatherPipe();
 
 // Video registers at their physical addresses: CP 0x0C000000, PE 0x0C001000 and the PI FIFO
 // registers 0x0C00300C (base), 0x0C003010 (end), 0x0C003014 (write pointer) and 0x0C003018
@@ -133,6 +154,16 @@ struct ShaderCacheInfo
   unsigned uid_version = 0;
 };
 ShaderCacheInfo GetShaderCacheInfo();
+
+// The adapters the backend reported (D3D: DXGI order; Vulkan: physical-device order, the same
+// order GFX_ADAPTER indexes) and the one in use, after Init. `chosen` is -1 without a list.
+struct GpuSelection
+{
+  std::vector<std::string> adapters;
+  int chosen = -1;
+  bool selector_matched = false;  // InitOptions::gpu was set and found
+};
+GpuSelection GetGpuSelection();
 
 // Layout of the GPU-independent pipeline lists in <user_dir>/Cache: <game id>.uidcache
 // (specialised pipelines, Dolphin's) and <game id>.uberuidcache (uber pipelines, gp7's). Both are

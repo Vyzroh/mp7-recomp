@@ -12,6 +12,8 @@
 //                 except with --deterministic, which always draws on the CPU thread)
 //                 [--pin-threads | --no-pin-threads]  (guest and GPU thread on their own
 //                 physical cores: thread_placement.hpp; on by default with --window)
+//                 [--gpu <index|name part>]  (which graphics adapter; env MP7_GPU, the flag wins)
+//                 [--allow-power-throttling]  (don't opt out of Windows EcoQoS; for A/B tests)
 //                 [--window [--unthrottled]]  (needs --video: a window with live input, real time)
 //                 [--automation-dir <folder>]  (status.txt, stop and screenshot commands)
 //                 [--replay <script>]  (its pad lines and end; tests/replay)
@@ -58,6 +60,7 @@
 #include "Common/MsgHandler.h"
 #include "boot.hpp"
 #include "cheats.hpp"
+#include "default_config.hpp"
 #include "exit_codes.hpp"
 #include "core.hpp"
 #include "devices.hpp"
@@ -67,10 +70,14 @@
 #include "native_host.hpp"
 #include "netplay.hpp"
 #include "netplay_config.hpp"
+#include "save_paths.hpp"
+#include "settings_config.hpp"
 #include "video_options.hpp"
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
 #include "gp7video/video_core.hpp"
 #include "lobby_sdl.hpp"
+#include "diag.hpp"
+#include "settings_ui.hpp"
 #include "thread_placement.hpp"
 #include "shader_cache.hpp"
 #include "video_gp7.hpp"
@@ -92,30 +99,8 @@ constexpr int kCouldNotStart = gp7::kExitCouldNotStart;
 constexpr int kBadGame = gp7::kExitBadGame;
 constexpr int kNativeCodeMissing = gp7::kExitNativeCodeMissing;
 
-// The config.ini a portable install starts with: the same keys and values as recomplauncher.json's
-// config[0].ensure (tests/test_default_config.py checks they match). Written only when absent.
-constexpr const char* kDefaultConfigIni =
-    "[Video]\n"
-    "resolution=1280x720\n"
-    "backend=Vulkan\n"
-    "fullscreen=true\n"
-    "show_fps_in_title=false\n"
-    "vsync=false\n"
-    "shader_mode=hybrid\n"
-    "aspect_ratio=auto\n"
-    "antialiasing=none\n"
-    "anisotropic_filtering=default\n"
-    "scaling_filter=default\n"
-    "\n"
-    "[Netplay]\n"
-    "nickname=Player\n"
-    "address=127.0.0.1\n"
-    "port=2626\n"
-    "buffer=auto\n"
-    "\n"
-    "[Core]\n"
-    "native_overlays=true\n";
-
+// The default config.ini text lives in default_config.hpp (shared with settings_config.cpp
+// and checked against recomplauncher.json's config[0].ensure by tests/test_default_config.py).
 void WriteDefaultConfig(const std::filesystem::path& user) {
   namespace fs = std::filesystem;
   std::error_code ec;
@@ -123,7 +108,7 @@ void WriteDefaultConfig(const std::filesystem::path& user) {
   const fs::path tmp = user / "config.ini.tmp";
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    out << kDefaultConfigIni;
+    out << gp7::kDefaultConfigIni;
     if (!out.good()) {
       std::fprintf(stderr, "could not write the default config.ini\n");
       return;
@@ -143,7 +128,8 @@ int Usage() {
                "usage: MP7NativeHost --game <folder> [--module <file>] [--native-overlays <file>]\n"
                "       (--module is optional: the host finds it in {user}/StaticRecompModules or next to\n"
                "        the program)  [--no-mic]  [--netplay-port <port>]\n"
-               "       [--native-io <parts>] [--user-dir <folder>] [--seconds <n>]\n"
+               "       [--native-io <parts>] [--user-dir <folder>] [--save-dir <folder>] [--seconds <n>]\n"
+               "       (--save-dir is the folder that contains GC/; overrides the default save location)\n"
                "       [--deterministic] [--rtc <seconds since 2000>] [--pace]\n"
                "       [--watchdog <seconds, 0 = off>] [--audio <none|cubeb|sdl>] [--no-gpu-thread]\n"
                "       [--no-poll-skip]  (run every iteration of the disc poll loops)\n"
@@ -151,8 +137,14 @@ int Usage() {
                "       [--volume <0-100, default 100>]\n"
                "       [--pin-threads | --no-pin-threads]  (guest and GPU thread on separate cores;\n"
                "        on by default with --window)\n"
+               "       [--gpu <index|name part>]  (graphics adapter, e.g. --gpu radeon; env MP7_GPU,\n"
+               "        the flag wins; the log lists the adapters)\n"
+               "       [--allow-power-throttling]  (keep Windows' EcoQoS power throttling on; off by default)\n"
                "       [--fps-overlay]  (on-screen FPS and frame times; F10 toggles them in --window)\n"
+               "       [--frame-rate-cap <30|60>]  (present 30 pictures a second instead of 60; the game\n"
+               "        still runs at 59.94; wins over config.ini)\n"
                "       [--window] [--video <backend>] [--mute] [--fullscreen | --no-fullscreen]\n"
+               "       [--settings | --skip-settings]  (show or skip the startup settings window)\n"
                "       [--show-fps | --no-show-fps]  (with --user-dir, config.ini is read)\n"
                "       [--netplay-menu | --netplay-host [<port>] | --netplay-join [<address:port>]]\n"
                "       [--netplay-delay <fields|auto>] [--netplay-check <fields>]\n"
@@ -481,17 +473,21 @@ int Run(int argc, char **argv) {
   // Runs after main's objects are gone: a run that hangs after this line hangs in
   // library or driver unloading, not in this program's shutdown.
   std::atexit([] { std::fprintf(stderr, "[native] shutdown done\n"); });
-  std::string aspect = "auto", automation, start_at, script, shots, game, module, overlays, user, video_backend, audio = "none", parts = "all,audio";
-  bool aspect_set = false, audio_set = false, mute = false, netplay_port_set = false;
+  std::string aspect = "auto", automation, start_at, script, shots, game, module, overlays, user, save_dir, video_backend, audio = "none", parts = "all,audio";
+  bool aspect_set = false, audio_set = false, mute = false, mute_set = false, volume_set = false, netplay_port_set = false;
   int volume = 100;  // --volume <0-100>
   bool fps_overlay = false;  // --fps-overlay: on-screen FPS and frame times (F10 toggles)
   bool precompile_shaders = false;  // --precompile-shaders: compile the shader caches and exit
+  int frame_rate_cap_flag = 0;      // --frame-rate-cap: 0 = config.ini decides
+  std::string gpu_flag;             // --gpu, else the MP7_GPU environment variable
   std::string shader_seed;          // --shader-seed <folder>, else <exe dir>/ShaderSeed
   int fullscreen_flag = -1, show_fps_flag = -1;  // -1: config.ini decides
   gp7::RunOptions run;
   int players = 1;
   bool windowed = false, unthrottled = false, gpu_thread = true;
-  bool no_mic = false;
+  bool headless_set = false, seconds_set = false, deterministic_flag = false, netplay_check_set = false;
+  bool force_settings = false, skip_settings = false;
+  bool no_mic = false, no_mic_set = false;
   int pin_threads = -1;  // -1: on with --window (one game on the PC), off for batches
   std::uint64_t rtc = 0;
   bool rtc_set = false;
@@ -513,31 +509,45 @@ int Run(int argc, char **argv) {
     else if (arg == "--native-overlays") overlays = value();
     else if (arg == "--native-io") parts = value();
     else if (arg == "--user-dir") user = value();
-    else if (arg == "--seconds") run.seconds = std::stod(value());
-    else if (arg == "--deterministic") run.deterministic = true;
+    else if (arg == "--save-dir") save_dir = value();
+    else if (arg == "--seconds") { run.seconds = std::stod(value()); seconds_set = true; }
+    else if (arg == "--deterministic") { run.deterministic = true; deterministic_flag = true; }
     else if (arg == "--rtc") { rtc = std::stoull(value()); rtc_set = true; }
     else if (arg == "--pace") run.pace = true;
     else if (arg == "--watchdog") run.watchdog_seconds = std::stod(value());
     else if (arg == "--no-poll-skip") run.poll_skip = false;
     else if (arg == "--video") video_backend = value();
     else if (arg == "--audio") { audio = value(); audio_set = true; }
-    else if (arg == "--mute") mute = true;
+    else if (arg == "--mute") { mute = true; mute_set = true; }
     else if (arg == "--volume") {
       volume = std::stoi(value());
       if (volume < 0 || volume > 100) {
         std::fprintf(stderr, "--volume: 0 to 100\n");
         return Usage();
       }
+      volume_set = true;
     }
     else if (arg == "--fullscreen") fullscreen_flag = 1;
     else if (arg == "--no-fullscreen") fullscreen_flag = 0;
+    else if (arg == "--settings") force_settings = true;
+    else if (arg == "--skip-settings") skip_settings = true;
     else if (arg == "--show-fps") show_fps_flag = 1;
     else if (arg == "--fps-overlay") fps_overlay = true;
     else if (arg == "--precompile-shaders") precompile_shaders = true;
     else if (arg == "--shader-seed") shader_seed = value();
+    else if (arg == "--gpu") gpu_flag = value();
+    else if (arg == "--frame-rate-cap") {
+      const std::string text = value();
+      if (text != "30" && text != "60") {
+        std::fprintf(stderr, "--frame-rate-cap: 30 or 60\n");
+        return Usage();
+      }
+      frame_rate_cap_flag = std::stoi(text);
+    }
+    else if (arg == "--allow-power-throttling") gp7::diag::SetAllowPowerThrottling(true);
     else if (arg == "--no-show-fps") show_fps_flag = 0;
     // The runner's flags the launcher still passes: nothing to do here.
-    else if (arg == "--no-mic") no_mic = true;
+    else if (arg == "--no-mic") { no_mic = true; no_mic_set = true; }
     else if (arg == "--allow-interpreter" || arg == "--auto-controllers" ||
              arg == "--no-mods" || arg == "--no-fallback") {}
     else if (arg == "--replay") script = value();
@@ -545,7 +555,7 @@ int Run(int argc, char **argv) {
     else if (arg == "--start-at") start_at = value();
     else if (arg == "--automation-dir") automation = value();
     else if (arg == "--start-players") players = std::stoi(value());
-    else if (arg == "--headless") windowed = false;
+    else if (arg == "--headless") { windowed = false; headless_set = true; }
     else if (arg == "--window") windowed = true;
     else if (arg == "--unthrottled") unthrottled = true;
     else if (arg == "--gpu-thread") gpu_thread = true;
@@ -586,7 +596,7 @@ int Run(int argc, char **argv) {
       netplay_options.delay = text == "auto" ? gp7::kNetplayDelayAuto : std::stoi(text);
       netplay_delay_set = true;
     }
-    else if (arg == "--netplay-check") netplay_options.hash_interval = std::stoi(value());
+    else if (arg == "--netplay-check") { netplay_options.hash_interval = std::stoi(value()); netplay_check_set = true; }
     else {
       std::fprintf(stderr, "unknown option %s\n", argv[i]);
       return Usage();
@@ -599,10 +609,34 @@ int Run(int argc, char **argv) {
   // config.ini in the user folder (the launcher writes it), read by the runner's reader;
   // command-line flags win.
   moderngekko::frontend::ConfigResult config;
+  gp7::SettingsValues ui_settings = gp7::DefaultSettingsValues();
   bool have_config = false;
   if (!user.empty() && !fs::exists(fs::path(user) / "config.ini", ec))
     WriteDefaultConfig(fs::path(user));
   if (!user.empty() && fs::is_regular_file(fs::path(user) / "config.ini", ec)) {
+    ui_settings = gp7::LoadSettingsFromUserDir(fs::path(user));
+    // Startup settings window: shown before the game and before shader-cache init so
+    // backend/option changes need no restart. Skipped for launcher/netplay/automation/timed/headless runs.
+#ifdef GP7RUNTIME_WITH_GP7VIDEO
+    const bool auto_show_settings =
+        windowed && !skip_settings && !netplay_on && !netplay_menu && automation.empty() &&
+        !seconds_set && !headless_set && !precompile_shaders && ui_settings.settings_at_start;
+    if (force_settings || auto_show_settings) {
+      gp7::SettingsScreenOptions s_opts;
+#ifdef MP7_RECOMP_VERSION
+      s_opts.version = MP7_RECOMP_VERSION;
+#endif
+      const gp7::SettingsResult s_res = gp7::RunSettingsScreen(fs::path(user), s_opts);
+      if (s_res == gp7::SettingsResult::Quit) {
+        std::printf("[native] settings: cancelled\n");
+        return gp7::kExitOk;
+      }
+      if (s_res == gp7::SettingsResult::Error)  // never block the game on the settings window
+        std::fprintf(stderr, "settings: could not open the settings window; starting with config.ini\n");
+      // Re-read config.ini after Play so any changed options take effect immediately.
+      ui_settings = gp7::LoadSettingsFromUserDir(fs::path(user));
+    }
+#endif
     config = moderngekko::frontend::LoadConfig(user, false);
     if (!config) {
       std::fprintf(stderr, "invalid config.ini: %s\n", config.error.c_str());
@@ -612,6 +646,15 @@ int Run(int argc, char **argv) {
     std::printf("[native] config.ini: backend=%s fullscreen=%d aspect_ratio=%s show_fps_in_title=%d netplay_port=%d\n",
                 config.graphics_backend.c_str(), config.fullscreen, config.aspect_ratio.c_str(),
                 config.show_fps_in_title, static_cast<int>(config.netplay_port));
+  }
+  // [Audio] config.ini defaults; CLI flags (--volume, --mute, --no-mic, --audio) always win.
+  if (have_config) {
+    if (!volume_set)
+      volume = ui_settings.audio_volume;
+    if (!mute_set && !audio_set && ui_settings.audio_mute)
+      mute = true;
+    if (!no_mic_set && !ui_settings.audio_microphone)
+      no_mic = true;
   }
   // Netplay settings: flags, else config.ini's Netplay/*, else the defaults. The lobby
   // (--netplay-menu) starts from these and its answer replaces them.
@@ -682,7 +725,19 @@ int Run(int argc, char **argv) {
     netplay_options.delay = from_config;
   }
   // The other [Video] options (resolution, AA, ...); host-side only, so netplay keeps them.
-  [[maybe_unused]] const gp7::VideoOptions graphics = have_config ? gp7::VideoOptionsFromConfig(config) : gp7::VideoOptions{};
+  [[maybe_unused]] gp7::VideoOptions graphics = have_config ? gp7::VideoOptionsFromConfig(config, ui_settings.frame_rate_cap) : gp7::VideoOptions{};
+  if (frame_rate_cap_flag != 0) {
+    graphics.frame_rate_cap = frame_rate_cap_flag;
+    std::printf("[native] video: --frame-rate-cap=%d -> present cap %d\n", frame_rate_cap_flag,
+                graphics.frame_rate_cap);
+  }
+  if (!gpu_flag.empty()) {
+    graphics.gpu = gpu_flag;
+    graphics.gpu_source = "--gpu";
+  } else if (const char *env = std::getenv("MP7_GPU"); env && *env) {
+    graphics.gpu = env;
+    graphics.gpu_source = "MP7_GPU";
+  }
 
   // The picture shape: --aspect, else config.ini, else auto (4:3). In netplay config.ini
   // never counts (16:9 needs the same patched code on both sides), so every config value
@@ -749,6 +804,8 @@ int Run(int argc, char **argv) {
               video_backend.empty() ? "none" : video_backend.c_str(), audio.c_str(), fullscreen, show_fps,
               netplay_options.port);
 
+  gp7::diag::PrintStartupDiagnostics();
+  gp7::diag::DisableProcessPowerThrottling();
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
   gp7::SetShaderSeed(gp7::FindShaderSeed(shader_seed, exe_dir));
   if (precompile_shaders)  // no game: only the renderer and the caches in {user}/Cache
@@ -843,7 +900,22 @@ int Run(int argc, char **argv) {
   // The time base counts 40.5 MHz ticks; the library's clock adds the bias at 0x800030D8.
   if (!gp7::Boot(core, game, rtc * (gp7::Machine::kCyclesPerSecond / 12)))
     return kBadGame;  // no sys/fst.bin or main.dol, a section that doesn't fit
-  gp7::NativeHost host(core, user);
+  // Resolve save root (folder holding GC/) and migrate old saves (copy-only) before mounting.
+  const bool interactive_saves =
+      windowed && !seconds_set && script.empty() && automation.empty() &&
+      !deterministic_flag && start_at.empty() && !precompile_shaders &&
+      !headless_set && !netplay_check_set && !std::getenv("GP7_NETPLAY_TEST_POKE");
+  const gp7::SaveRootResult save_resolved = gp7::ResolveSaveRoot(
+      {save_dir.empty() ? fs::path() : fs::path(save_dir),
+       user.empty() ? fs::path() : fs::path(user),
+       interactive_saves});
+  const fs::path save_root = save_resolved.root;
+  std::printf("[native] saves: %s (%s)\n",
+              save_root.empty() ? "none" : (save_root / "GC").string().c_str(),
+              save_resolved.reason.c_str());
+  if (!save_root.empty() && (interactive_saves || !save_dir.empty()))
+    gp7::MigrateSavesIfNeeded(save_root, user.empty() ? fs::path() : fs::path(user), exe_dir);
+  gp7::NativeHost host(core, save_root);
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
   // Shots of the script go next to it as <shot dir>/<name>.png (--shots <folder>).
   if (video_backend != "" && video_backend != "none")
@@ -958,12 +1030,12 @@ int Run(int argc, char **argv) {
     };
     exchange.apply = [&](const gp7::card_sync::Card &card) {
       host.SetSram(card.sram);
-      if (!card.present || user.empty()) {
+      if (!card.present || save_root.empty()) {
         if (card.present)
-          std::fprintf(stderr, "netplay: the host has a memory card; this side needs a user folder (--user-dir)\n");
+          std::fprintf(stderr, "netplay: the host has a memory card; this side needs a save folder (--save-dir or --user-dir)\n");
         return true;  // the card lines differ unless neither side has a card
       }
-      const fs::path session = fs::path(user) / "GC" / "Netplay" / "Card A";
+      const fs::path session = save_root / "GC" / "Netplay" / "Card A";
       std::string card_error;
       if (!gp7::card_sync::WriteFolder(session, card.files, &card_error)) {
         std::fprintf(stderr, "netplay: can't make the session copy of the memory card: %s\n", card_error.c_str());
@@ -993,6 +1065,7 @@ int Run(int argc, char **argv) {
   const auto started = std::chrono::steady_clock::now();
   gp7::PlaceThisThread(gp7::ThreadRole::Guest);
   int result = core.Run(run);
+  host.FlushSram();
   host.ShutdownAchievements();
   if (result == gp7::kExitNativeMiss) {
     const std::string file = gp7::HostLog::Get().WriteMissReport(

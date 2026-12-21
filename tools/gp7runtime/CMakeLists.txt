@@ -34,10 +34,13 @@ add_executable(gp7-native
   src/host_log.cpp
   src/sampler.cpp
   src/thread_placement.cpp
+  src/diag.cpp
   src/mic_cubeb.cpp
   src/precise_sleep.cpp
   src/achievements.cpp
+  src/save_paths.cpp
   src/video_options.cpp
+  src/settings_config.cpp
   # Player Gecko / Action Replay codes; Dolphin's AR decrypter (Common only).
   src/cheats.cpp
   ${GP7RUNTIME_DOLPHIN}/Source/Core/Core/Cheats/ARDecrypt.cpp
@@ -98,7 +101,7 @@ if(WIN32)
 endif()
 target_link_libraries(gp7-native PRIVATE common gp7audio_core cubeb::cubeb rl_achievements)  # cubeb: sound output
 if(WIN32)
-  target_link_libraries(gp7-native PRIVATE ws2_32)  # netplay.cpp
+  target_link_libraries(gp7-native PRIVATE ws2_32 powrprof shell32 ole32)  # netplay.cpp; diag.cpp; save_paths.cpp
 endif()
 target_include_directories(gp7-native PRIVATE "${GP7RUNTIME_ROOT}/tools/gp7audio")
 if(TARGET SDL3::SDL3)
@@ -113,9 +116,17 @@ endif()
 # Off by default: it builds all of VideoCommon.
 option(GP7RUNTIME_WITH_GP7VIDEO "Native host draws through tools/gp7video" OFF)
 if(GP7RUNTIME_WITH_GP7VIDEO)
-  target_sources(gp7-native PRIVATE src/video_gp7.cpp src/shader_cache.cpp src/window_sdl.cpp src/lobby_sdl.cpp)
+  target_sources(gp7-native PRIVATE
+    src/video_gp7.cpp
+    src/shader_cache.cpp
+    src/window_sdl.cpp
+    src/lobby_sdl.cpp
+    src/settings_ui.cpp
+    third_party/imgui_backends/imgui_impl_sdl3.cpp
+    third_party/imgui_backends/imgui_impl_sdlrenderer3.cpp)
+  target_include_directories(gp7-native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui_backends")
   target_compile_definitions(gp7-native PRIVATE GP7RUNTIME_WITH_GP7VIDEO=1)
-  target_link_libraries(gp7-native PRIVATE gp7video)
+  target_link_libraries(gp7-native PRIVATE gp7video imgui)
 endif()
 
 # Test of the cheat code parser and engine on a fake RAM (tests/test_cheat_codes.py runs it).
@@ -155,3 +166,71 @@ set_target_properties(gp7-card-sync-test PROPERTIES
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF)
 target_include_directories(gp7-card-sync-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+# Startup settings screen: config.ini helper unit test and standalone UI demo.
+add_executable(gp7-settings-config-test
+  tests/settings_config_test.cpp
+  src/settings_config.cpp)
+set_target_properties(gp7-settings-config-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(gp7-settings-config-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+if(TARGET imgui AND (TARGET SDL3::SDL3 OR TARGET SDL3::SDL3-static OR TARGET SDL3::SDL3-shared))
+  add_executable(gp7-settings-ui-demo
+    tests/settings_ui_demo.cpp
+    src/settings_config.cpp
+    src/settings_ui.cpp
+    third_party/imgui_backends/imgui_impl_sdl3.cpp
+    third_party/imgui_backends/imgui_impl_sdlrenderer3.cpp)
+  set_target_properties(gp7-settings-ui-demo PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    CXX_STANDARD 23
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    JOB_POOL_COMPILE gp7runtime_jobs
+    JOB_POOL_LINK gp7runtime_jobs)
+  target_include_directories(gp7-settings-ui-demo PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui_backends"
+    "${GP7RUNTIME_DOLPHIN}/Source/Core")
+  target_compile_definitions(gp7-settings-ui-demo PRIVATE
+    MP7_RECOMP_VERSION="${MP7_RECOMP_VERSION}")
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_compile_definitions(gp7-settings-ui-demo PRIVATE _ARCH_64=1)
+  endif()
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|amd64|AMD64")
+    target_compile_definitions(gp7-settings-ui-demo PRIVATE _M_X86_64=1)
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+    target_compile_definitions(gp7-settings-ui-demo PRIVATE _M_ARM_64=1)
+  endif()
+  if(WIN32)
+    target_compile_definitions(gp7-settings-ui-demo PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    if(MSVC)
+      target_compile_options(gp7-settings-ui-demo PRIVATE /Zc:preprocessor)
+    endif()
+  endif()
+  target_link_libraries(gp7-settings-ui-demo PRIVATE imgui common)
+  if(TARGET SDL3::SDL3)
+    target_link_libraries(gp7-settings-ui-demo PRIVATE SDL3::SDL3)
+  elseif(TARGET SDL3::SDL3-static)
+    target_link_libraries(gp7-settings-ui-demo PRIVATE SDL3::SDL3-static)
+  elseif(TARGET SDL3::SDL3-shared)
+    target_link_libraries(gp7-settings-ui-demo PRIVATE SDL3::SDL3-shared)
+  endif()
+endif()
+
+# Test of save path resolution, copy-only migration, SRAM write-back and backups (tests/test_save_paths.py).
+add_executable(gp7-save-paths-test tests/save_paths_test.cpp src/save_paths.cpp)
+set_target_properties(gp7-save-paths-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(gp7-save-paths-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(WIN32)
+  target_compile_definitions(gp7-save-paths-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  target_link_libraries(gp7-save-paths-test PRIVATE shell32 ole32)
+endif()

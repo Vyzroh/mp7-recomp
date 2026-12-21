@@ -86,9 +86,13 @@ public:
   virtual bool SaveDataWritable() = 0;
   virtual bool GciFolderCurrentGameOnly() = 0;
   virtual FlashId CardFlashId() = 0;
+  // Called once per run before the first card write/delete/format.
+  virtual void BackupSavesBeforeWrite() {}
 
   // The 64 bytes of settings memory after the clock's 4 bytes.
   virtual u8 *SramSettings() = 0;
+  // Called after guest code writes settings memory (for atomic write-back).
+  virtual void OnSramWritten() {}
 };
 
 inline Host *&CurrentPointer() {

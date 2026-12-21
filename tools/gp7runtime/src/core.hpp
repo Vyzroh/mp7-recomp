@@ -51,7 +51,7 @@ public:
   CPUState &Cpu() { return m_cpu; }
   // Gives the module and the overlay library the hook for the replaced functions.
   void AttachHleHook(int (*hook)(CPUState *cpu, u32 address));
-  void SetVideo(VideoPort *video) { m_video = video; }
+  void SetVideo(VideoPort *video);
   // Device registers at the console's interrupt controller (PI); see devices.cpp.
   u32 &InterruptCause() { return m_cause; }
   u32 &InterruptMask() { return m_mask; }
@@ -118,15 +118,19 @@ private:
     u32 size;
     RegisterWindow *window;
   };
-  enum ChunkState : u8 { kUnverified, kVerified, kFailed };
+  enum ChunkState : u8 { kUnverified, kVerified, kFailed, kVerifiedTb };  // Tb: has an instruction reading the timebase
 
   static Core &Of(CPUState *cpu) { return *static_cast<Core *>(cpu->external_user_data); }
   // The cycles the running dispatch has charged so far go to the clock.
   void Flush();
+  void ChargeCycles();  // Flush without the timebase
+  void PublishTimebase();
+  static bool ReadsTimebase(const u8 *bytes, u32 length);
   void EndDispatch();
   void RunDueEvents();
   void TakeException(u32 vector);
   bool Dispatch(u32 pc);
+  bool DispatchSlow(u32 pc, int index);
   int ChunkIndex(u32 address) const;
   void VerifyChunk(u32 index);
   void Watchdog();
@@ -186,6 +190,7 @@ private:
   // Clock: cycles since boot, and the time base at boot.
   u64 m_cycles = 0;
   u64 m_tb_start = 0;
+  bool m_tb_stale = false;  // m_cpu.timebase is behind m_cycles (see PublishTimebase)
   u64 m_order = 0;
   s64 m_credited = 0;  // of the running dispatch's charge, already on the clock
   std::vector<Event> m_events;  // a heap by (when, order)
@@ -232,6 +237,10 @@ public:
     u64 vi_fields = 0;                                   // fields the VI put out
     u64 disc_reads = 0, disc_bytes = 0;                  // DVDLowRead calls
     double worst_field = 0;
+    // Idle-hook GPU waits, and those after which the GPU had posted an interrupt (PE
+    // finish/token, CP): there the guest was waiting for the GPU's output.
+    u64 idle_waits = 0, idle_waits_irq = 0;
+    double idle_wait_irq = 0;  // seconds
     std::chrono::steady_clock::time_point start, last_field;
   };
   // The same, for the time since the last counted field: a field that took longer
@@ -265,6 +274,7 @@ private:
     m_field_profile.*field += seconds;
   }
   static int TimedHle(CPUState *cpu, u32 address);
+  void RunIdleHook();
   int (*m_hle_hook)(CPUState *, u32) = nullptr;
   VideoCounts (*m_video_counter)() = nullptr;
   double m_on_field_seconds = 0;
@@ -281,7 +291,10 @@ private:
   std::atomic<bool> m_pacing{false};
   u64 m_last_field_cycles = 0;
   bool m_reported_stuck = false;
-  std::unordered_map<u32, u32> m_pc_samples;
+  // Every 256th dispatch's pc, the last kPcSamples of the field (the watchdog report counts them).
+  static constexpr u32 kPcSamples = 4096;
+  std::array<u32, kPcSamples> m_pc_ring{};
+  u32 m_pc_sample_count = 0;
   u64 m_dispatches = 0, m_overlay_dispatches = 0, m_interrupts = 0, m_idle_skips = 0;
   u64 m_fallbacks = 0;
   std::unordered_map<u32, u32> m_unknown_instructions;

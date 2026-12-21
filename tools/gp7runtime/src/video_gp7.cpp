@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 #include <filesystem>
 #include <thread>
@@ -42,12 +43,20 @@ public:
   TimePoint HostTimeForTicks(std::int64_t ticks) override {
     if (!m_core.Pacing())
       return std::chrono::steady_clock::now();
-    // The guest runs a whole field in one burst at the start of its slot (the pacing
-    // waits once per field), so a frame is ready only after the time of its ticks.
-    // Presenting it one field later, at the end of the slot it was made in, keeps the
-    // presents evenly spaced, for one field of extra delay.
-    constexpr u64 kOneField = Machine::kCyclesPerSecond * 1001ull / 60000ull;
-    return m_core.HostTimeForCycles(static_cast<u64>(ticks) + kOneField);
+    // The present waits on the GPU thread, and the FIFO work queued after the swap
+    // (the guest's next field) waits behind it. `ticks` is the VI field the frame goes
+    // out at; the guest reaches it early in its slot and its pacing then sleeps until
+    // the same host time, so presenting at that time costs the GPU no time the guest
+    // could use. One field later (GP7_PRESENT_DELAY_FIELDS=1, the old default) kept
+    // the GPU asleep through the guest's next field: MP7 waits for draw done in every
+    // frame (Hu3DExec), so guest code and GPU work then ran one after the other.
+    static const u64 delay = [] {
+      const char *s = std::getenv("GP7_PRESENT_DELAY_FIELDS");
+      const long fields = s && *s ? std::strtol(s, nullptr, 10) : 0;
+      return static_cast<u64>(fields > 0 && fields <= 4 ? fields : 0) *
+             (Machine::kCyclesPerSecond * 1001ull / 60000ull);
+    }();
+    return m_core.HostTimeForCycles(static_cast<u64>(ticks) + delay);
   }
   void SleepUntil(TimePoint time) override {
     if (!m_core.Pacing())
@@ -85,7 +94,10 @@ public:
     options.anisotropy_log2 = graphics.anisotropy_log2;
     options.scaling_filter = graphics.scaling_filter;
     options.vsync = graphics.vsync;
+    options.frame_rate_cap = graphics.frame_rate_cap;
     options.shader_mode = graphics.shader_mode;
+    options.gpu = graphics.gpu;
+    options.gpu_source = graphics.gpu_source;
     if (!user_dir.empty()) {
       // The renderer's user folder is the host's, so its shader caches land in
       // <user>/Cache/Shaders, where the launcher's "Clear Shader Cache" looks.
@@ -110,6 +122,11 @@ public:
     options.on_gpu_thread_start = [] { PlaceThisThread(ThreadRole::Gpu); };
     if (!gp7video::Init(m_host, options))
       return false;
+    {
+      const gp7video::ShaderCacheInfo info = gp7video::GetShaderCacheInfo();
+      std::printf("[diag] gpu in use: %s | %s\n", info.device.empty() ? "unknown" : info.device.c_str(),
+                  info.backend.c_str());
+    }
     if (!user_dir.empty())
       UpdateShaderStamp(std::filesystem::absolute(user_dir), gp7video::GetShaderCacheInfo());
     m_core.SetVideoCounter([] {
@@ -126,6 +143,10 @@ public:
   void PipeWrite(u64 value, u32 size) override { gp7video::PipeWrite(value, size); }
   bool PipeHasData() override { return gp7video::PipeHasData(); }
   void PipeReset() override { gp7video::PipeReset(); }
+  GatherPipeFast GatherPipe() override {
+    const gp7video::GatherPipeAccess pipe = gp7video::GetGatherPipe();
+    return {pipe.base, pipe.count, pipe.burst};
+  }
   u64 Read(u32 physical, u32 size) override {
     return gp7video::IsVideoRegister(physical) ? gp7video::ReadRegister(physical, size) : 0;
   }
@@ -200,6 +221,8 @@ int PrecompileShaders(const std::string &backend, const std::string &user_dir, c
   options.scaling_filter = graphics.scaling_filter;
   options.vsync = graphics.vsync;
   options.shader_mode = graphics.shader_mode;
+  options.gpu = graphics.gpu;
+  options.gpu_source = graphics.gpu_source;
   options.user_dir = user.generic_string() + "/";
   options.dual_core = false;
   options.precompile_shaders = true;

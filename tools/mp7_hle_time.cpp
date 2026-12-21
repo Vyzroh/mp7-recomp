@@ -37,6 +37,7 @@ bool WriteSettings(Host &host, CPUState *cpu) {
   if (!guest || first > kSize)
     return false;
   std::memcpy(host.SramSettings() + first, guest + first, kSize - first);
+  host.OnSramWritten();
   Write32(cpu, kInSync, 1);
   cpu->pc = kAfterWrite;
   return true;
