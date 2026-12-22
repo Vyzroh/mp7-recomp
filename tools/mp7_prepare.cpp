@@ -42,6 +42,10 @@
 #include <utility>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <sys/resource.h>
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -1521,7 +1525,7 @@ std::string ToolStamp(const Toolkit& kit)
   std::string stamp =
       "runtime-abi=" + std::to_string(STATICRECOMP_ABI_VERSION) + " " + mp7::OverlayAbiTag() +
       " generator=" MP7_GENERATOR_HASH " hooks=" +
-      (fs::is_regular_file(kit.hook_list, ec) ? mp7::Sha1OfFile(kit.hook_list) : "none");
+      (fs::is_regular_file(kit.hook_list, ec) ? mp7::Sha1OfTextFile(kit.hook_list) : "none");
   if (const std::string extra = ExtraCompilerFlags(); !extra.empty())
     stamp += " extra-cflags=[" + extra + "]";
   return stamp;
@@ -1694,7 +1698,7 @@ bool BuildOverlays(const fs::path& exe_dir, const fs::path& data_dir, const fs::
     std::string stamp;
     if (fs::is_regular_file(kit.patch_table, ec))
       stamp = std::string("mp7-overlays-v2 zig-0.14.0-O2-native-nomemdep ") + tool_stamp +
-              " patches=" + mp7::Sha1OfFile(kit.patch_table) +
+              " patches=" + mp7::Sha1OfTextFile(kit.patch_table) +
               " game=" + mp7::Sha1OfGameCode(game_dir);
     else if (why_not.empty())
     {
@@ -1916,7 +1920,7 @@ std::string ModuleStampText(const fs::path& exe_dir, const fs::path& data_dir)
   const fs::path modules = data_dir / "StaticRecompModules";
   return std::string("mp7-native-setup 1 runtime-abi=") + std::to_string(STATICRECOMP_ABI_VERSION) +
          " generator=" MP7_GENERATOR_HASH " patches=" +
-         (fs::is_regular_file(kit.patch_table, ec) ? mp7::Sha1OfFile(kit.patch_table) : "none") +
+         (fs::is_regular_file(kit.patch_table, ec) ? mp7::Sha1OfTextFile(kit.patch_table) : "none") +
          "\nmodule: " + ReadStamp(modules / RegionFile("_recomp.version")) +
          "\noverlays: " + ReadStamp(modules / RegionFile("_overlays.version")) + "\n";
 }
@@ -2315,8 +2319,25 @@ int RunSetup(int argc, char** argv)
   return finish("Setup complete");
 }
 
+// Linking the overlay library opens all of its 3266 object files at once, but a normal
+// account may have 1024 files open on Linux and 256 on macOS. The compiler inherits this.
+static void RaiseOpenFileLimit()
+{
+#if !defined(_WIN32)
+  constexpr rlim_t kWanted = 10240;  // macOS accepts no more (OPEN_MAX)
+  rlimit limit{};
+  if (getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur >= kWanted)
+    return;
+  limit.rlim_cur = limit.rlim_max == RLIM_INFINITY ? kWanted : std::min(kWanted, limit.rlim_max);
+  if (setrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur < 4096)
+    std::cerr << "warning: only " << limit.rlim_cur
+              << " files may be open at once; if linking fails, raise it with ulimit -n\n";
+#endif
+}
+
 int main(int argc, char** argv)
 {
+  RaiseOpenFileLimit();
   const int code = RunSetup(argc, argv);
   if (code != 0)
     SetupLog("setup ended with exit code " + std::to_string(code));

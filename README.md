@@ -133,10 +133,10 @@ Once your install folder launches correctly from its new location:
 ## Prerequisites
 
 ### Playing via RecompLauncher (Recommended)
-> The native version (0.3.7 and later) is Windows-only for now. The last release for Linux and macOS is [v0.3.6](https://github.com/Vyzroh/mp7-recomp/releases/tag/v0.3.6).
+> Windows is the main platform. The Linux (x64) and macOS (Apple Silicon) versions are built and checked automatically, but they have had little testing on real desktops. Please report problems on GitHub.
 
 - **Windows:** Only the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) is required (usually already installed). No Clang, CMake, Ninja, Python, or Visual Studio is needed — Easy Setup handles everything automatically, without an internet connection.
-- **Linux:** Needs `curl`, `tar`, and standard runtime libraries (`libcurl`, `libusb-1.0`, `libpulse`, `libasound2`, `libudev`, `libevdev`, `libxrandr`, `libxi`, `libxkbcommon`, `libvulkan1`).
+- **Linux:** Needs `curl`, `tar`, and standard runtime libraries (`libcurl`, `libusb-1.0`, `libpulse`, `libasound2`, `libudev`, `libevdev`, `libxrandr`, `libxi`, `libxkbcommon`, `libwayland-client`, `libwayland-cursor`, `libvulkan1`).
 
 ### Building from Source — Windows
 - **[Git for Windows](https://git-scm.com/download/win)**
@@ -235,7 +235,7 @@ Play with 2 to 4 PCs over TCP lockstep netplay with adaptive input buffering. On
 ## Controllers & Settings
 
 - Configure settings in **RecompLauncher** (or edit `config.ini` in your user folder before starting `MP7NativeHost.exe`), where you can:
-  - Select your graphics backend (**Vulkan** for NVIDIA/Linux, **Direct3D 12** recommended for AMD Radeon on Windows 11, **Direct3D 11**; **OpenGL** and **Metal** aren't available in this version yet and start on Vulkan), internal resolution (default `1280x720` 2x for smooth handheld/iGPU performance; 1x–8x plus Auto selectable), **Shader Compilation** (**Hybrid UberShaders** or **Async Skip Drawing** for handhelds/iGPUs), and **VSync**
+  - Select your graphics backend (**Vulkan** for NVIDIA/Linux, **Direct3D 12** recommended for AMD Radeon on Windows 11, **Direct3D 11**; Macs always use **Metal**; **OpenGL** isn't available in this version yet and starts on Vulkan), internal resolution (default `1280x720` 2x for smooth handheld/iGPU performance; 1x–8x plus Auto selectable), **Shader Compilation** (**Hybrid UberShaders** or **Async Skip Drawing** for handhelds/iGPUs), and **VSync**
   - In RecompLauncher (or `config.ini`), also pick the **Aspect Ratio** (original 4:3, true 16:9 widescreen, or Stretch to Window), **Anti-Aliasing**, **Anisotropic Filtering** and output scaling filter (see [Graphics Settings](#graphics-settings))
   - Toggle fullscreen and FPS counter
   - Set up netplay (the settings window's **Multiplayer** tab hosts or joins a party and opens its lobby)

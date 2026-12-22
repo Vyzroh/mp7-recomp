@@ -894,6 +894,13 @@ std::string Sha1OfFile(const fs::path& path)
   return Sha1(data.data(), data.size());
 }
 
+std::string Sha1OfTextFile(const fs::path& path)
+{
+  Bytes data = ReadFile(path);
+  data.erase(std::remove(data.begin(), data.end(), '\r'), data.end());
+  return Sha1(data.data(), data.size());
+}
+
 std::string Sha1OfGameCode(const fs::path& game_dir)
 {
   std::string list = "main.dol " + Sha1OfFile(game_dir / "sys" / "main.dol") + "\n";
