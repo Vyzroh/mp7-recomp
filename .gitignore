@@ -1,8 +1,8 @@
-# ==============================================================================
+# =======================================================================
 # STRICT ZERO-GAME-FILES POLICY
 # Never commit Nintendo disc images, extracted game files, DOL/REL binaries,
 # assets, saves, or generated game C code.
-# ==============================================================================
+# =======================================================================
 
 # Disc images & console executables
 *.iso
@@ -62,3 +62,13 @@ Thumbs.db
 
 # AI planning notes (superpowers plugin)
 docs/superpowers/
+
+# Working notes stay local: no markdown in the repository except the README.
+*.md
+!/README.md
+!/docs/NETPLAY.md
+
+# Shader caches the renderer writes into the working folder
+/*.cache
+*.uidcache
+!config/ShaderSeed/*.uidcache

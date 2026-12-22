@@ -1,0 +1,1725 @@
+diff --git a/src/analysis/code_section.h b/src/analysis/code_section.h
+index 9c53dc0f342de299cb66a00628cb0e7b1f06f68b..08b20ddce58ca8c012714da3c3b7c702d5517095 100644
+--- a/src/analysis/code_section.h
++++ b/src/analysis/code_section.h
+@@ -4,6 +4,14 @@
+ #include "common/types.h"
+ #include "analysis/embedded_data.h"
+ 
++// An immediate in this section that holds part of an address in the same REL.
++typedef struct {
++    u32 address;
++    u32 target_offset;
++    u8 target_section;
++    u8 kind;  // PPC_RELOC_*
++} CodeRelocation;
++
+ typedef struct {
+     const char* label;
+     const char* name;
+@@ -13,6 +21,8 @@ typedef struct {
+     u32 address;
+     u32 size;
+     EmbeddedDataMode embedded_data_mode;
++    const CodeRelocation* relocations;  // relocatable REL output only
++    u32 relocation_count;
+ } LoadedCodeSection;
+ 
+ #endif
+diff --git a/src/app/cli.c b/src/app/cli.c
+index ae24504de71a88597eda9ab267dd5b4b31358757..55c51471918c679215e41e215d1a5c2384e077f1 100644
+--- a/src/app/cli.c
++++ b/src/app/cli.c
+@@ -29,7 +29,9 @@ void print_usage(const char* argv0) {
+     fprintf(stderr, "  --partition-seed <n>           Stable partition naming seed\n");
+     fprintf(stderr, "  --gamecube                     GameCube mode (no title ID required)\n");
+     fprintf(stderr, "  --rel-base <addr>              Override first virtual load address for REL codegen\n");
++    fprintf(stderr, "  --rel-relocatable              REL code that runs at any load address\n");
+     fprintf(stderr, "  --map <path>                   Load optional function names from a linker MAP\n");
++    fprintf(stderr, "  --hook-list <path>             Let the host replace the functions listed in a file\n");
+     fprintf(stderr, "  --setup                        Download titles database and optionally install wit\n");
+     fprintf(stderr, "\n");
+     fprintf(stderr, "Examples:\n");
+@@ -485,6 +487,11 @@ int parse_cli(int argc, char** argv, CliOptions* opts) {
+             continue;
+         }
+ 
++        if (strcmp(arg, "--rel-relocatable") == 0) {
++            opts->rel_relocatable = 1;
++            continue;
++        }
++
+         if (strcmp(arg, "--rel-base") == 0) {
+             if (i + 1 >= argc) {
+                 fprintf(stderr, "error: --rel-base needs an address\n");
+@@ -521,6 +528,24 @@ int parse_cli(int argc, char** argv, CliOptions* opts) {
+             continue;
+         }
+ 
++        if (strcmp(arg, "--hook-list") == 0) {
++            if (i + 1 >= argc) {
++                fprintf(stderr, "error: --hook-list needs a path\n");
++                return 0;
++            }
++            opts->hook_list_path = argv[++i];
++            continue;
++        }
++
++        if (strncmp(arg, "--hook-list=", 12) == 0) {
++            if (arg[12] == '\0') {
++                fprintf(stderr, "error: --hook-list needs a path\n");
++                return 0;
++            }
++            opts->hook_list_path = arg + 12;
++            continue;
++        }
++
+         if (arg[0] == '-' && arg[1] != '\0') {
+             fprintf(stderr, "error: unknown option '%s'\n", arg);
+             return 0;
+diff --git a/src/app/cli.h b/src/app/cli.h
+index 2a02069fb08e1287e7c8cdaaaa4104af031a4c99..59f7eb34cb1b0bab608086dfa2112816b219d763 100644
+--- a/src/app/cli.h
++++ b/src/app/cli.h
+@@ -16,6 +16,7 @@ typedef struct {
+     const char* title_id_arg;
+     const char* output_arg;
+     const char* map_path;
++    const char* hook_list_path;
+     const char* llvm_targets;
+     const char* profile_generate_path;
+     const char* profile_use_path;
+@@ -31,6 +32,7 @@ typedef struct {
+     int gamecube_mode;
+     int cpu_explicit;
+     int rel_base_set;
++    int rel_relocatable;
+     int setup_mode;
+     int show_help;
+     int fast_semantics;
+diff --git a/src/app/main.c b/src/app/main.c
+index 3805129388d536399d0858fd90347084469fad8e..aaf3d151854424b913e43fe2fc785cf87e45e107 100644
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -55,10 +55,23 @@ int main(int argc, char** argv) {
+         fprintf(stderr, "error: .rel input cannot use espresso mode\n");
+         return 1;
+     }
++    if (opts.rel_relocatable &&
++        (!has_rel_extension(input_path) || opts.backend != DOLRECOMP_BACKEND_C)) {
++        fprintf(stderr, "error: --rel-relocatable needs one .rel input and the C backend\n");
++        return 1;
++    }
+     if (opts.map_path && (rel_mode || has_rpx_extension(input_path))) {
+         fprintf(stderr, "error: --map currently supports DOL input only\n");
+         return 1;
+     }
++    if (opts.hook_list_path) {
++        if (opts.backend != DOLRECOMP_BACKEND_C) {
++            fprintf(stderr, "error: --hook-list needs the C backend\n");
++            return 1;
++        }
++        if (!emit_load_hook_list(opts.hook_list_path))
++            return 1;
++    }
+     if (!titleless_mode && !database_titles_available()) {
+         print_database_missing_notice();
+         effective_gamecube_mode = 1;
+diff --git a/src/app/pipeline.c b/src/app/pipeline.c
+index 9526e457ac1d904f1b6c5c8ab609823471f0566a..0ad1f152e744953b32b8f03924ec0d20c8ad6a54 100644
+--- a/src/app/pipeline.c
++++ b/src/app/pipeline.c
+@@ -1432,6 +1432,9 @@ int emit_code_sections_split(const LoadedCodeSection* sections,
+     } else {
+         remove(symbol_header_path);
+     }
++    if (options->rel_relocatable)
++        emit_relocatable_definitions(
++            header, sections[0].address - sections[0].file_offset);
+     fprintf(header, "\n// Function entry points\n");
+ 
+     u32 file_count = 0;
+@@ -1485,6 +1488,16 @@ int emit_code_sections_split(const LoadedCodeSection* sections,
+             }
+         }
+ 
++        if (options->rel_relocatable) {
++            for (u32 i = 0; i < section->relocation_count; i++) {
++                const CodeRelocation* relocation = &section->relocations[i];
++                PPCInst* inst = &insts[(relocation->address - base_addr) / 4u];
++                inst->reloc = relocation->kind;
++                inst->reloc_section = relocation->target_section;
++                inst->reloc_offset = relocation->target_offset;
++            }
++        }
++
+         if (embedded != 0) {
+             printf("  %u decoded, %u known, %u embedded data, %u unknown\n",
+                    decoded, decoded - embedded - unknown, embedded, unknown);
+@@ -1680,9 +1693,32 @@ int emit_dol_split(const DOLFile* dol, const char* output_path,
+         section->embedded_data_mode = EMBEDDED_DATA_DOL;
+     }
+ 
+-    return emit_code_sections_split(sections, section_count, output_path, cpu,
+-                                    dol->header.entry_point, jobs,
+-                                    local_chunks_dir, symbols, options);
++    // Jump tables live in the data sections; the C backend reads them from the
++    // whole image (emit_set_jump_table_image).
++    EmitImageSection image[DOL_NUM_TEXT + DOL_NUM_DATA];
++    u32 image_count = 0;
++    for (u32 i = 0; i < DOL_NUM_TEXT; i++) {
++        const u8* data = dol->header.text_sizes[i] ? dol_get_text_section(dol, (int)i) : NULL;
++        if (!data)
++            continue;
++        image[image_count].address = dol->header.text_addresses[i];
++        image[image_count].size = dol->header.text_sizes[i];
++        image[image_count++].data = data;
++    }
++    for (u32 i = 0; i < DOL_NUM_DATA; i++) {
++        const u8* data = dol->header.data_sizes[i] ? dol_get_data_section(dol, (int)i) : NULL;
++        if (!data)
++            continue;
++        image[image_count].address = dol->header.data_addresses[i];
++        image[image_count].size = dol->header.data_sizes[i];
++        image[image_count++].data = data;
++    }
++    emit_set_jump_table_image(image, image_count);
++    int result = emit_code_sections_split(sections, section_count, output_path, cpu,
++                                          dol->header.entry_point, jobs,
++                                          local_chunks_dir, symbols, options);
++    emit_set_jump_table_image(NULL, 0);
++    return result;
+ }
+ 
+ int emit_rpx_split(const RPXFile* rpx, const char* output_path,
+@@ -1734,11 +1770,43 @@ int emit_rel_split(const RELFile* rel, const char* output_path,
+         section->address = rel_section->address;
+         section->size = rel_section->size;
+         section->embedded_data_mode = EMBEDDED_DATA_DOL;
++        section->relocations = rel->code_relocations;
++        section->relocation_count = rel->code_relocation_count;
++    }
++
++    EmitRelocSection* other = NULL;
++    if (options->rel_relocatable) {
++        if (section_count != 1 || rel->fixed_code_relocations) {
++            fprintf(stderr, "error: can't make relocatable output for this REL\n");
++            free(sections);
++            return 0;
++        }
++        other = (EmitRelocSection*)calloc(rel->section_count, sizeof(*other));
++        if (!other) {
++            fprintf(stderr, "error: out of memory\n");
++            free(sections);
++            return 0;
++        }
++        u32 other_count = 0;
++        for (u32 i = 0; i < rel->section_count; i++) {
++            const RELSection* rel_section = &rel->sections[i];
++            if (rel_section->size == 0 || rel_section->index == sections[0].index)
++                continue;
++            other[other_count].index = rel_section->index;
++            other[other_count].start = rel_section->address;
++            other[other_count].size = rel_section->size;
++            other_count++;
++        }
++        emit_set_relocatable_range(true, sections[0].address,
++                                   sections[0].address + sections[0].size,
++                                   other, other_count);
+     }
+ 
+     int ok = emit_code_sections_split(sections, section_count, output_path, cpu,
+                                       rel->entry_point, jobs, local_chunks_dir,
+                                       NULL, options);
++    emit_set_relocatable_range(false, 0, 0, NULL, 0);
++    free(other);
+     free(sections);
+     return ok;
+ }
+diff --git a/src/backend/emitter.c b/src/backend/emitter.c
+index 45c32864c2ec1c9b806bb555caab37dc8a9280fb..04204357bedf711b1833e2a63c33a6161d1de67e 100644
+--- a/src/backend/emitter.c
++++ b/src/backend/emitter.c
+@@ -4,6 +4,9 @@
+ #include "emitter.h"
+ #include "backend/c_cfg.h"
+ 
++#include <stdlib.h>
++#include <string.h>
++
+ static u32 cr_field_shift(u8 crf) {
+     return 4u * (7u - (u32)crf);
+ }
+@@ -89,11 +92,91 @@ static void emit_fcompare(FILE* out, const PPCInst* inst) {
+             inst->op == PPC_OP_FCMPO ? "true" : "false");
+ }
+ 
+-static void emit_dform_ea(FILE* out, u8 ra, s16 simm, bool update) {
+-    if (ra == 0 && !update) {
+-        fprintf(out, "(u32)(s32)(%d)", (int)simm);
++// Set once before the worker pool starts, read-only afterwards. In relocatable
++// mode generated code keeps its linked addresses as names only: every address in
++// [g_reloc_start, g_reloc_end] is emitted as a run-time value.
++static bool g_relocatable = false;
++static u32 g_reloc_start = 0;
++static u32 g_reloc_end = 0;
++// The other sections, as possible branch targets.
++static const EmitRelocSection* g_reloc_other = NULL;
++static u32 g_reloc_other_count = 0;
++
++void emit_set_relocatable_range(bool enabled, u32 start, u32 end,
++                                const EmitRelocSection* other, u32 other_count) {
++    g_relocatable = enabled;
++    g_reloc_other = other;
++    g_reloc_other_count = other_count;
++    g_reloc_start = start;
++    g_reloc_end = end;
++}
++
++#if defined(_MSC_VER)
++#define EMIT_THREAD_LOCAL __declspec(thread)
++#else
++#define EMIT_THREAD_LOCAL _Thread_local
++#endif
++
++static EMIT_THREAD_LOCAL bool g_used_reloc = false;
++
++// Each result stays valid for the next three calls on the same thread.
++static char* literal_buffer(void) {
++    static EMIT_THREAD_LOCAL char buffers[4][80];
++    static EMIT_THREAD_LOCAL u32 next = 0;
++    return buffers[next++ & 3u];
++}
++
++static const char* pc_literal(u32 address) {
++    char* text = literal_buffer();
++    bool moves = g_relocatable && address >= g_reloc_start && address <= g_reloc_end;
++    for (u32 i = 0; g_relocatable && !moves && i < g_reloc_other_count; i++) {
++        const EmitRelocSection* other = &g_reloc_other[i];
++        if (address >= other->start && address - other->start < other->size) {
++            snprintf(text, 80, "(DOLRECOMP_REL_TABLE[%u] + 0x%Xu)", other->index,
++                     address - other->start);
++            return text;
++        }
++    }
++    snprintf(text, 80, moves ? "DOLRECOMP_REL_PC(0x%08Xu)" : "0x%08Xu", address);
++    return text;
++}
++
++static const char* pc_switch(void) {
++    return g_relocatable ? "DOLRECOMP_REL_LINKED(ctx->pc)" : "ctx->pc";
++}
++
++static const char* reloc_literal(const PPCInst* inst, const char* prefix) {
++    char* text = literal_buffer();
++    const char* part = inst->reloc == PPC_RELOC_LO   ? "LO"
++                       : inst->reloc == PPC_RELOC_HI ? "HI"
++                                                     : "HA";
++    snprintf(text, 80, "%sDOLRECOMP_REL_%s(%uu, 0x%Xu)", prefix, part,
++             inst->reloc_section, inst->reloc_offset);
++    g_used_reloc = true;
++    return text;
++}
++
++static const char* simm_literal(const PPCInst* inst) {
++    if (inst->reloc != PPC_RELOC_NONE)
++        return reloc_literal(inst, "(s16)");
++    char* text = literal_buffer();
++    snprintf(text, 80, "%d", (int)inst->simm);
++    return text;
++}
++
++static const char* uimm_literal(const PPCInst* inst) {
++    if (inst->reloc != PPC_RELOC_NONE)
++        return reloc_literal(inst, "");
++    char* text = literal_buffer();
++    snprintf(text, 80, "0x%04Xu", inst->uimm);
++    return text;
++}
++
++static void emit_dform_ea(FILE* out, const PPCInst* inst, bool update) {
++    if (inst->rA == 0 && !update) {
++        fprintf(out, "(u32)(s32)(%s)", simm_literal(inst));
+     } else {
+-        fprintf(out, "ctx->gpr[%u] + (u32)(s32)(%d)", ra, (int)simm);
++        fprintf(out, "ctx->gpr[%u] + (u32)(s32)(%s)", inst->rA, simm_literal(inst));
+     }
+ }
+ 
+@@ -109,7 +192,7 @@ static void emit_load(FILE* out, const PPCInst* inst, const char* read_expr,
+                       bool update) {
+     fprintf(out, "    {\n");
+     fprintf(out, "        u32 ea = ");
+-    emit_dform_ea(out, inst->rA, inst->simm, update);
++    emit_dform_ea(out, inst, update);
+     fprintf(out, ";\n");
+     fprintf(out, "        ctx->gpr[%u] = %s;\n", inst->rD, read_expr);
+     if (update) {
+@@ -135,7 +218,7 @@ static void emit_store(FILE* out, const PPCInst* inst, const char* write_func,
+                        const char* cast_type, bool update) {
+     fprintf(out, "    {\n");
+     fprintf(out, "        u32 ea = ");
+-    emit_dform_ea(out, inst->rA, inst->simm, update);
++    emit_dform_ea(out, inst, update);
+     fprintf(out, ";\n");
+     fprintf(out, "        %s(ctx, ea, (%s)ctx->gpr[%u]);\n",
+             write_func, cast_type, inst->rS);
+@@ -163,7 +246,7 @@ static void emit_fload(FILE* out, const PPCInst* inst, bool single,
+                        bool update) {
+     fprintf(out, "    {\n");
+     fprintf(out, "        u32 ea = ");
+-    emit_dform_ea(out, inst->rA, inst->simm, update);
++    emit_dform_ea(out, inst, update);
+     fprintf(out, ";\n");
+     if (single) {
+         fprintf(out, "        f64 value = dolrecomp_f32_from_bits(mem_read32(ctx, ea));\n");
+@@ -203,7 +286,7 @@ static void emit_fstore(FILE* out, const PPCInst* inst, bool single,
+                         bool update) {
+     fprintf(out, "    {\n");
+     fprintf(out, "        u32 ea = ");
+-    emit_dform_ea(out, inst->rA, inst->simm, update);
++    emit_dform_ea(out, inst, update);
+     fprintf(out, ";\n");
+     if (single) {
+         fprintf(out, "        mem_write32(ctx, ea, dolrecomp_f32_to_bits(ctx->fpr[%u]));\n",
+@@ -244,12 +327,12 @@ static void emit_psq_load(FILE* out, const PPCInst* inst, bool indexed,
+     if (indexed) {
+         emit_xform_ea(out, inst->rA, inst->rB, update);
+     } else {
+-        emit_dform_ea(out, inst->rA, inst->simm, update);
++        emit_dform_ea(out, inst, update);
+     }
+     fprintf(out, ";\n");
+-    fprintf(out, "        ppc_psq_load_inline(ctx, %uu, ea, %s, %uu, %s, 0x%08Xu);\n",
++    fprintf(out, "        ppc_psq_load_inline(ctx, %uu, ea, %s, %uu, %s, %s);\n",
+             inst->rD, inst->w ? "true" : "false", inst->i,
+-            indexed ? "true" : "false", inst->address);
++            indexed ? "true" : "false", pc_literal(inst->address));
+     fprintf(out, "        if (ctx->exception) return;\n");
+     if (update) {
+         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
+@@ -264,12 +347,12 @@ static void emit_psq_store(FILE* out, const PPCInst* inst, bool indexed,
+     if (indexed) {
+         emit_xform_ea(out, inst->rA, inst->rB, update);
+     } else {
+-        emit_dform_ea(out, inst->rA, inst->simm, update);
++        emit_dform_ea(out, inst, update);
+     }
+     fprintf(out, ";\n");
+-    fprintf(out, "        ppc_psq_store_inline(ctx, %uu, ea, %s, %uu, %s, 0x%08Xu);\n",
++    fprintf(out, "        ppc_psq_store_inline(ctx, %uu, ea, %s, %uu, %s, %s);\n",
+             inst->rS, inst->w ? "true" : "false", inst->i,
+-            indexed ? "true" : "false", inst->address);
++            indexed ? "true" : "false", pc_literal(inst->address));
+     fprintf(out, "        if (ctx->exception) return;\n");
+     if (update) {
+         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
+@@ -287,6 +370,54 @@ static void emit_dcbz(FILE* out, const PPCInst* inst) {
+     fprintf(out, "    }\n");
+ }
+ 
++/* SPR moves and cache operations that need the environment (DEC, BATs, HID0,
++   WPAR, DMA, SPRGs, ...) call the runtime's ppc_mfspr / ppc_mtspr /
++   ppc_cache_control, which reach the environment's spr_read / spr_write /
++   cache_control hooks directly instead of interpreting the instruction.
++   They still end their block, as the interpreter fallback did: the block cost
++   leaves them out, the instruction charges its own interpreter cost after the
++   access (mfspr 1, mtspr 2, dcbst/dcbf/dcbi 5, icbi 4), and control goes back
++   to the dispatcher at the next instruction, so exception and interrupt
++   delivery happen at the same points as before. */
++static void emit_environment_exit(FILE* out, const PPCInst* inst, u32 cycles) {
++    fprintf(out, "    ctx->downcount -= %u;\n", cycles);
++    fprintf(out, "    ctx->pc = %s;\n", pc_literal(inst->address + 4u));
++    fprintf(out, "    return;\n");
++}
++
++static void emit_environment_mfspr(FILE* out, const PPCInst* inst) {
++    fprintf(out, "    {\n");
++    fprintf(out, "        u32 value = ppc_mfspr(ctx, %uu, %s);\n",
++            inst->spr, pc_literal(inst->address));
++    fprintf(out, "        if (ctx->exception) return;\n");
++    fprintf(out, "        ctx->gpr[%u] = value;\n", inst->rD);
++    fprintf(out, "    }\n");
++    emit_environment_exit(out, inst, 1u);
++}
++
++static void emit_environment_mtspr(FILE* out, const PPCInst* inst) {
++    fprintf(out, "    ppc_mtspr(ctx, %uu, ctx->gpr[%u], %s);\n",
++            inst->spr, inst->rS, pc_literal(inst->address));
++    fprintf(out, "    if (ctx->exception) return;\n");
++    emit_environment_exit(out, inst, 2u);
++}
++
++static void emit_cache_control(FILE* out, const PPCInst* inst) {
++    const char* operation = "PPC_CACHE_ICBI";
++    u32 cycles = 4u;
++    switch (inst->op) {
++    case PPC_OP_DCBST: operation = "PPC_CACHE_DCBST"; cycles = 5u; break;
++    case PPC_OP_DCBF:  operation = "PPC_CACHE_DCBF";  cycles = 5u; break;
++    case PPC_OP_DCBI:  operation = "PPC_CACHE_DCBI";  cycles = 5u; break;
++    default: break;
++    }
++    fprintf(out, "    ppc_cache_control(ctx, %s, ", operation);
++    emit_xform_ea(out, inst->rA, inst->rB, false);
++    fprintf(out, ", %s);\n", pc_literal(inst->address));
++    fprintf(out, "    if (ctx->exception) return;\n");
++    emit_environment_exit(out, inst, cycles);
++}
++
+ static void emit_branch_condition(FILE* out, u8 bo, u8 bi) {
+     bool ctr_ignored = (bo & 0x04) != 0;
+     bool cond_ignored = (bo & 0x10) != 0;
+@@ -363,13 +494,13 @@ static bool emit_cross_chunk_call(FILE* out, const PPCInst* inst,
+     if (!branch_target_is_local(func_start, func_end, continuation))
+         return false;
+ 
+-    fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
++    fprintf(out, "            ctx->pc = %s;\n", pc_literal(inst->branch_target));
+     fprintf(out, "            if (dolrecomp_call_enter()) {\n");
+     fprintf(out, "                void func_%08X(CPUState* ctx);\n", target_chunk);
+     fprintf(out, "                func_%08X(ctx);\n", target_chunk);
+     fprintf(out, "                dolrecomp_call_leave();\n");
+-    fprintf(out, "                if (ctx->pc == 0x%08Xu) goto label_%08X;\n",
+-            continuation, continuation);
++    fprintf(out, "                if (ctx->pc == %s) goto label_%08X;\n",
++            pc_literal(continuation), continuation);
+     fprintf(out, "            }\n");
+     fprintf(out, "            return;\n");
+     return true;
+@@ -381,17 +512,17 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
+     bool local_backward = local_target && inst->branch_target <= inst->address;
+ 
+     if (inst->lk) {
+-        fprintf(out, "            ctx->lr = 0x%08Xu;\n", inst->address + 4);
++        fprintf(out, "            ctx->lr = %s;\n", pc_literal(inst->address + 4));
+         if (local_target) {
+             if (local_backward) {
+                 fprintf(out, "            if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) {\n");
+-                fprintf(out, "                ctx->pc = 0x%08Xu;\n", inst->branch_target);
++                fprintf(out, "                ctx->pc = %s;\n", pc_literal(inst->branch_target));
+                 fprintf(out, "                return;\n");
+                 fprintf(out, "            }\n");
+             }
+             fprintf(out, "            goto label_%08X;\n", inst->branch_target);
+         } else if (!emit_cross_chunk_call(out, inst, func_start, func_end)) {
+-            fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
++            fprintf(out, "            ctx->pc = %s;\n", pc_literal(inst->branch_target));
+             fprintf(out, "            return;\n");
+         }
+         return;
+@@ -399,18 +530,18 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
+     if (local_backward) {
+         if (direct_backedge) {
+             fprintf(out, "            if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) {\n");
+-            fprintf(out, "                ctx->pc = 0x%08Xu;\n", inst->branch_target);
++            fprintf(out, "                ctx->pc = %s;\n", pc_literal(inst->branch_target));
+             fprintf(out, "                return;\n");
+             fprintf(out, "            }\n");
+             fprintf(out, "            goto label_%08X;\n", inst->branch_target);
+         } else {
+-            fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
++            fprintf(out, "            ctx->pc = %s;\n", pc_literal(inst->branch_target));
+             fprintf(out, "            return;\n");
+         }
+     } else if (local_target) {
+         fprintf(out, "            goto label_%08X;\n", inst->branch_target);
+     } else {
+-        fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
++        fprintf(out, "            ctx->pc = %s;\n", pc_literal(inst->branch_target));
+         fprintf(out, "            return;\n");
+     }
+ }
+@@ -424,7 +555,7 @@ static void emit_dynamic_branch(FILE* out, const PPCInst* inst,
+     emit_branch_condition(out, inst->bo, inst->bi);
+     fprintf(out, "        if (ctr_ok && cr_ok) {\n");
+     if (inst->lk) {
+-        fprintf(out, "            ctx->lr = 0x%08Xu;\n", inst->address + 4);
++        fprintf(out, "            ctx->lr = %s;\n", pc_literal(inst->address + 4));
+     }
+     fprintf(out, "            ctx->pc = target;\n");
+     if (route_local_returns)
+@@ -435,6 +566,275 @@ static void emit_dynamic_branch(FILE* out, const PPCInst* inst,
+     fprintf(out, "    }\n");
+ }
+ 
++// ---- local jump tables -------------------------------------------------------
++//
++// A `bctr` returns to the host, which calls the same chunk again when the target
++// is inside it. For a `bctr` fed by a jump table (lis/addi base, slwi index,
++// lwzx, mtctr), the emitter lists the table's entries that are labels of this
++// chunk and lets the generated code jump to them directly, but only while the
++// host says nothing would happen at that dispatch boundary:
++//
++//     ctx->downcount < 0 && ctx->downcount > ctx->cycle_budget
++//
++// The host sets cycle_budget before each dispatch to -(cycles until its next
++// event or time limit), and to 0 (never true) whenever it is entered during the
++// dispatch (MMIO, SPR, HLE, scheduling, code invalidation). A host that never
++// writes cycle_budget (it is zero-initialized) keeps the old behaviour. The
++// jump then starts a new segment exactly like a new dispatch would: the spent
++// cycles move into cycle_budget (the host reads them back from there) and
++// downcount restarts at 0, so every later budget check in generated code sees
++// the same values as before. The target must be a block leader with a non-zero
++// cost and no host hook, so the host's "at least one cycle per dispatch" rule
++// can't apply to the segment. Which entries are listed only affects speed: the
++// switch compares the real CTR value, anything else returns as before.
++// Off by default (no measurable speed gain on MP7, 2026-12-21); DOLRECOMP_C_JUMP_TABLES=1 turns it on.
++
++typedef struct {
++    u32 address;
++    u32 size;
++    const u8* data;
++} EmitImageRange;
++
++static EmitImageRange* g_image = NULL;
++static u32 g_image_count = 0;
++
++void emit_set_jump_table_image(const EmitImageSection* sections, u32 count) {
++    free(g_image);
++    g_image = NULL;
++    g_image_count = 0;
++    const char* configured = getenv("DOLRECOMP_C_JUMP_TABLES");
++    if (!count || !configured || strcmp(configured, "1") != 0)
++        return;
++    g_image = (EmitImageRange*)calloc(count, sizeof(*g_image));
++    if (!g_image)
++        return;
++    for (u32 i = 0; i < count; ++i) {
++        g_image[i].address = sections[i].address;
++        g_image[i].size = sections[i].size;
++        g_image[i].data = sections[i].data;
++    }
++    g_image_count = count;
++}
++
++static bool image_read32(u32 address, u32* value) {
++    for (u32 i = 0; i < g_image_count; ++i) {
++        const EmitImageRange* r = &g_image[i];
++        if (r->data && r->size >= 4u && address >= r->address &&
++            address - r->address <= r->size - 4u) {
++            *value = read_be32(r->data + (address - r->address));
++            return true;
++        }
++    }
++    return false;
++}
++
++#define JT_SCAN_LIMIT 24u
++#define JT_MAX_ENTRIES 512u
++
++static bool jt_writes_reg(const PPCInst* inst, u8 reg) {
++    switch (inst->op) {
++    case PPC_OP_ORI: case PPC_OP_ORIS: case PPC_OP_XORI: case PPC_OP_XORIS:
++    case PPC_OP_ANDI: case PPC_OP_ANDIS: case PPC_OP_RLWINM: case PPC_OP_RLWNM:
++    case PPC_OP_RLWIMI: case PPC_OP_AND: case PPC_OP_ANDC: case PPC_OP_OR:
++    case PPC_OP_ORC: case PPC_OP_XOR: case PPC_OP_NAND: case PPC_OP_NOR:
++    case PPC_OP_EQV: case PPC_OP_SLW: case PPC_OP_SRW: case PPC_OP_SRAW:
++    case PPC_OP_SRAWI: case PPC_OP_CNTLZW: case PPC_OP_EXTSB: case PPC_OP_EXTSH:
++        return inst->rA == reg;
++    case PPC_OP_CMPI: case PPC_OP_CMPLI: case PPC_OP_CMP: case PPC_OP_CMPL:
++    case PPC_OP_B: case PPC_OP_BC: case PPC_OP_MTSPR:
++    case PPC_OP_STW: case PPC_OP_STB: case PPC_OP_STH:
++        return false;
++    default:
++        // Everything else is treated as writing rD; unknown shapes only make
++        // the scan give up, which costs speed, not correctness.
++        return inst->rD == reg;
++    }
++}
++
++static bool jt_stops_scan(const PPCInst* inst) {
++    return inst->embedded_data || inst->op == PPC_OP_B || inst->op == PPC_OP_BCLR ||
++           inst->op == PPC_OP_BCCTR || inst->op == PPC_OP_UNKNOWN || inst->lk;
++}
++
++// The value of `reg` just before insts[at], if built by lis/addi/ori.
++static bool jt_resolve_reg(const PPCInst* insts, u32 at, u8 reg, u32 depth, u32* value) {
++    if (depth > 3u)
++        return false;
++    u32 lowest = at > JT_SCAN_LIMIT ? at - JT_SCAN_LIMIT : 0u;
++    for (u32 k = at; k-- > lowest;) {
++        const PPCInst* inst = &insts[k];
++        if (jt_stops_scan(inst))
++            return false;
++        if (!jt_writes_reg(inst, reg))
++            continue;
++        u32 base = 0;
++        switch (inst->op) {
++        case PPC_OP_ADDI:
++            if (inst->rA && !jt_resolve_reg(insts, k, inst->rA, depth + 1u, &base))
++                return false;
++            *value = base + (u32)(s32)inst->simm;
++            return true;
++        case PPC_OP_ADDIS:
++            if (inst->rA && !jt_resolve_reg(insts, k, inst->rA, depth + 1u, &base))
++                return false;
++            *value = base + ((u32)(u16)inst->simm << 16);
++            return true;
++        case PPC_OP_ORI:
++            if (!jt_resolve_reg(insts, k, inst->rS, depth + 1u, &base))
++                return false;
++            *value = base | inst->uimm;
++            return true;
++        default:
++            return false;
++        }
++    }
++    return false;
++}
++
++// Number of table entries from `cmplwi rI, N` guarding the index (N + 1), or 0.
++static u32 jt_bound(const PPCInst* insts, u32 at, u8 index_reg) {
++    u32 lowest = at > JT_SCAN_LIMIT ? at - JT_SCAN_LIMIT : 0u;
++    u8 source = 0xFF;
++    for (u32 k = at; k-- > lowest;) {
++        const PPCInst* inst = &insts[k];
++        if (jt_stops_scan(inst))
++            return 0;
++        if (source == 0xFF) {
++            if (!jt_writes_reg(inst, index_reg))
++                continue;
++            // slwi rB, rI, 2 == rlwinm rB, rI, 2, 0, 29
++            if (inst->op != PPC_OP_RLWINM || inst->sh != 2u || inst->mb != 0u ||
++                inst->me != 29u)
++                return 0;
++            source = inst->rS;
++            continue;
++        }
++        if (inst->op == PPC_OP_CMPLI && inst->rA == source && !inst->l)
++            return (u32)inst->uimm + 1u;
++        if (jt_writes_reg(inst, source))
++            return 0;
++    }
++    return 0;
++}
++
++static bool g_jump_hook_lookup(u32 address);
++
++typedef struct {
++    u32 table;
++    u32 entries;
++    u32 count;
++    u32* targets;
++} JumpTableSite;
++
++static EMIT_THREAD_LOCAL const JumpTableSite* g_current_jump_table = NULL;
++
++static int compare_u32_values(const void* a, const void* b) {
++    u32 left = *(const u32*)a, right = *(const u32*)b;
++    return left < right ? -1 : left > right;
++}
++
++// Finds the table behind insts[b] (an unconditional bctr) and keeps its usable
++// local entries. Returns false when there is nothing to convert.
++static bool jt_analyze(const PPCInst* insts, const CFunctionCFG* cfg, u32 func_addr,
++                       u32 b, JumpTableSite* site) {
++    memset(site, 0, sizeof(*site));
++    const PPCInst* bctr = &insts[b];
++    if (bctr->op != PPC_OP_BCCTR || bctr->lk || (bctr->bo & 0x14u) != 0x14u)
++        return false;
++    u32 lowest = b > JT_SCAN_LIMIT ? b - JT_SCAN_LIMIT : 0u;
++    u8 ctr_reg = 0xFF;
++    u32 k = b;
++    while (k-- > lowest) {
++        const PPCInst* inst = &insts[k];
++        if (jt_stops_scan(inst))
++            return false;
++        if (inst->op == PPC_OP_MTSPR && inst->spr == 9u) {
++            ctr_reg = inst->rS;
++            break;
++        }
++    }
++    if (ctr_reg == 0xFF)
++        return false;
++    while (k-- > lowest) {
++        const PPCInst* inst = &insts[k];
++        if (jt_stops_scan(inst))
++            return false;
++        if (!jt_writes_reg(inst, ctr_reg))
++            continue;
++        if (inst->op != PPC_OP_LWZX || inst->rA == 0)
++            return false;
++        u32 table = 0;
++        if (!jt_resolve_reg(insts, k, inst->rA, 0, &table))
++            return false;
++        u32 entries = jt_bound(insts, k, inst->rB);
++        bool bounded = entries != 0;
++        if (!bounded || entries > JT_MAX_ENTRIES)
++            entries = JT_MAX_ENTRIES;
++        site->targets = (u32*)malloc(entries * sizeof(u32));
++        if (!site->targets)
++            return false;
++        site->table = table;
++        u32 n = 0;
++        for (; n < entries; ++n) {
++            u32 target = 0;
++            if (!image_read32(table + n * 4u, &target))
++                break;
++            if (!c_function_cfg_contains(cfg, func_addr, target)) {
++                if (!bounded)
++                    break;  // unbounded: the table ends at the first foreign word
++                continue;
++            }
++            u32 index = (target - func_addr) / 4u;
++            if (insts[index].embedded_data || !cfg->leaders[index] ||
++                cfg->block_cycles[index] == 0 || g_jump_hook_lookup(target))
++                continue;
++            site->targets[site->count++] = target;
++        }
++        site->entries = n;
++        if (site->count) {
++            qsort(site->targets, site->count, sizeof(u32), compare_u32_values);
++            u32 unique = 1;
++            for (u32 i = 1; i < site->count; ++i)
++                if (site->targets[i] != site->targets[unique - 1u])
++                    site->targets[unique++] = site->targets[i];
++            site->count = unique;
++            return true;
++        }
++        free(site->targets);
++        site->targets = NULL;
++        return false;
++    }
++    return false;
++}
++
++static void emit_local_jump_table(FILE* out, const PPCInst* inst,
++                                  const JumpTableSite* site) {
++    fprintf(out, "    // jump table 0x%08X: %u entries, %u local targets\n", site->table,
++            site->entries, site->count);
++    fprintf(out, "    {\n");
++    fprintf(out, "        u32 target = ctx->ctr & ~3u;\n");
++    fprintf(out, "        ctx->pc = target;\n");
++    fprintf(out, "        if (ctx->downcount < 0 && ctx->downcount > ctx->cycle_budget) {\n");
++    fprintf(out, "            switch (target) {\n");
++    for (u32 i = 0; i < site->count; ++i)
++        fprintf(out, "            case 0x%08Xu:\n", site->targets[i]);
++    fprintf(out, "                ctx->cycle_budget -= ctx->downcount;\n");
++    fprintf(out, "                ctx->downcount = 0;\n");
++    fprintf(out, "                switch (target) {\n");
++    for (u32 i = 0; i < site->count; ++i)
++        fprintf(out, "                case 0x%08Xu: goto label_%08X;\n", site->targets[i],
++                site->targets[i]);
++    fprintf(out, "                }\n");
++    fprintf(out, "                break;\n");
++    fprintf(out, "            default:\n");
++    fprintf(out, "                break;\n");
++    fprintf(out, "            }\n");
++    fprintf(out, "        }\n");
++    fprintf(out, "        return;\n");
++    fprintf(out, "    }\n");
++    (void)inst;
++}
++
+ static void emit_cr_logical(FILE* out, const PPCInst* inst, const char* expr) {
+     fprintf(out, "    {\n");
+     fprintf(out, "        u32 a = (ctx->cr >> (31u - %uu)) & 1u;\n", inst->rA);
+@@ -526,24 +926,54 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+         "}\n"
+         "\n"
+         // Preserve the PPC bit-level single conversion, including denormals.
+-        "static inline f64 dolrecomp_f32_from_bits(u32 bits) {\n"
++        // Forced inline: lfs/stfs sites are everywhere, and in the largest
++        // chunks the inliner left out-of-line copies (1.6% of guest time).
++        // Subnormals normalise with one count-leading-zeros: the old shift
++        // loop ran until bit 23 was set, which is clz32(frac) - 8 steps.
++        "#if defined(_MSC_VER)\n"
++        "#define DOLRECOMP_FP_INLINE static __forceinline\n"
++        "#elif defined(__GNUC__) || defined(__clang__)\n"
++        "#define DOLRECOMP_FP_INLINE static inline __attribute__((always_inline))\n"
++        "#else\n"
++        "#define DOLRECOMP_FP_INLINE static inline\n"
++        "#endif\n"
++        "#if defined(__GNUC__) || defined(__clang__)\n"
++        "#define DOLRECOMP_CLZ32(v) ((u32)__builtin_clz(v))\n"
++        "#else\n"
++        "#include <intrin.h>\n"
++        "static __forceinline u32 dolrecomp_clz32_msvc(u32 v) {\n"
++        "    unsigned long index;\n"
++        "    _BitScanReverse(&index, v);\n"
++        "    return 31u - (u32)index;\n"
++        "}\n"
++        "#define DOLRECOMP_CLZ32(v) dolrecomp_clz32_msvc(v)\n"
++        "#endif\n"
++        // f32_to_bits tests bit patterns of a double; inlined next to the
++        // double's load, LLVM may rewrite (bits & 0x7FF...F) == 0 as
++        // x == 0.0, which differs under DAZ (FPSCR[NI]) for denormals.
++        "#ifndef DOLRECOMP_OPAQUE_U64\n"
++        "#if defined(__GNUC__) || defined(__clang__)\n"
++        "#define DOLRECOMP_OPAQUE_U64(v) __asm__(\"\" : \"+r\"(v))\n"
++        "#else\n"
++        "#define DOLRECOMP_OPAQUE_U64(v) ((void)0)\n"
++        "#endif\n"
++        "#endif\n"
++        "\n"
++        "DOLRECOMP_FP_INLINE f64 dolrecomp_f32_from_bits(u32 bits) {\n"
+         "    u64 x = bits;\n"
+-        "    u64 exp = (x >> 23) & 0xFFu;\n"
+-        "    u64 frac = x & 0x007FFFFFu;\n"
++        "    u32 exp = (bits >> 23) & 0xFFu;\n"
++        "    u32 frac = bits & 0x007FFFFFu;\n"
+         "    u64 result;\n"
+-        "    if (exp > 0 && exp < 255) {\n"
++        "    if (exp - 1u < 254u) {\n"
+         "        u64 y = !(exp >> 7);\n"
+         "        u64 z = (y << 61) | (y << 60) | (y << 59);\n"
+         "        result = ((x & 0xC0000000u) << 32) | z |\n"
+         "                 ((x & 0x3FFFFFFFu) << 29);\n"
+         "    } else if (exp == 0 && frac != 0) {\n"
+-        "        exp = 1023 - 126;\n"
+-        "        do {\n"
+-        "            frac <<= 1;\n"
+-        "            exp -= 1;\n"
+-        "        } while ((frac & 0x00800000u) == 0);\n"
+-        "        result = ((x & 0x80000000u) << 32) | (exp << 52) |\n"
+-        "                 ((frac & 0x007FFFFFu) << 29);\n"
++        "        u32 shift = DOLRECOMP_CLZ32(frac) - 8u;\n"
++        "        u64 exp64 = (u64)(1023 - 126) - shift;\n"
++        "        u64 mant = (u64)(frac << shift) & 0x007FFFFFu;\n"
++        "        result = ((x & 0x80000000u) << 32) | (exp64 << 52) | (mant << 29);\n"
+         "    } else {\n"
+         "        u64 y = exp >> 7;\n"
+         "        u64 z = (y << 61) | (y << 60) | (y << 59);\n"
+@@ -555,9 +985,10 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+         "    return value;\n"
+         "}\n"
+         "\n"
+-        "static inline u32 dolrecomp_f32_to_bits(f64 value) {\n"
++        "DOLRECOMP_FP_INLINE u32 dolrecomp_f32_to_bits(f64 value) {\n"
+         "    u64 bits;\n"
+         "    memcpy(&bits, &value, sizeof(bits));\n"
++        "    DOLRECOMP_OPAQUE_U64(bits);\n"
+         "    u32 exp = (u32)((bits >> 52) & 0x7FFu);\n"
+         "    if (exp > 896 || (bits & 0x7FFFFFFFFFFFFFFFull) == 0) {\n"
+         "        return (u32)(((bits >> 32) & 0xC0000000u) |\n"
+@@ -600,6 +1031,24 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+         emit_cpu_label(cpu));
+ }
+ 
++// The runtime owns the table: entry 0 holds the distance from the linked text
++// section to the loaded one, entry n the loaded address of section n.
++void emit_relocatable_definitions(FILE* out, u32 base_address) {
++    fprintf(out,
++            "\n// Relocatable REL: loaded section addresses, set by the runtime.\n"
++            "extern u32 dolrecomp_rel_%08X[];\n"
++            "#define DOLRECOMP_REL_TABLE dolrecomp_rel_%08X\n"
++            "#define DOLRECOMP_REL_PC(address) ((address) + DOLRECOMP_REL_TABLE[0])\n"
++            "#define DOLRECOMP_REL_LINKED(address) ((address) - DOLRECOMP_REL_TABLE[0])\n"
++            "#define DOLRECOMP_REL_LO(section, offset) \\\n"
++            "    ((DOLRECOMP_REL_TABLE[section] + (offset)) & 0xFFFFu)\n"
++            "#define DOLRECOMP_REL_HI(section, offset) \\\n"
++            "    ((DOLRECOMP_REL_TABLE[section] + (offset)) >> 16)\n"
++            "#define DOLRECOMP_REL_HA(section, offset) \\\n"
++            "    ((DOLRECOMP_REL_TABLE[section] + (offset) + 0x8000u) >> 16)\n",
++            base_address, base_address);
++}
++
+ void emit_header(FILE* out) {
+     emit_header_for_cpu(out, DOLRECOMP_CPU_GEKKO);
+ }
+@@ -608,10 +1057,10 @@ void emit_footer(FILE* out) {
+     fprintf(out, "\n#endif /* RECOMP_GENERATED_H */\n\n// end\n");
+ }
+ 
+-static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+-                                        u32 func_start, u32 func_end,
+-                                        bool direct_backedge,
+-                                        bool route_local_returns) {
++static void emit_instruction_body(FILE* out, const PPCInst* inst,
++                                  u32 func_start, u32 func_end,
++                                  bool direct_backedge,
++                                  bool route_local_returns) {
+     char disasm[64];
+     ppc_disasm(disasm, sizeof(disasm), inst);
+     fprintf(out, "    // %08X: %s\n", inst->address, disasm);
+@@ -622,18 +1071,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     }
+ 
+     if (ppc_op_uses_fpu(inst->op))
+-        fprintf(out, "    if (!ppc_fp_available_inline(ctx, 0x%08Xu)) return;\n", inst->address);
++        fprintf(out, "    if (!ppc_fp_available_inline(ctx, %s)) return;\n", pc_literal(inst->address));
+ 
+     switch (inst->op) {
+     case PPC_OP_MULLI:
+-        fprintf(out, "    ctx->gpr[%u] = (u32)((s64)(s32)ctx->gpr[%u] * (s64)(s32)%d);\n",
+-                inst->rD, inst->rA, (int)inst->simm);
++        fprintf(out, "    ctx->gpr[%u] = (u32)((s64)(s32)ctx->gpr[%u] * (s64)(s32)%s);\n",
++                inst->rD, inst->rA, simm_literal(inst));
+         break;
+ 
+     case PPC_OP_SUBFIC:
+         fprintf(out, "    {\n");
+-        fprintf(out, "        u64 res = (u64)(u32)(s32)(%d) + (u64)(~ctx->gpr[%u]) + 1u;\n",
+-                (int)inst->simm, inst->rA);
++        fprintf(out, "        u64 res = (u64)(u32)(s32)(%s) + (u64)(~ctx->gpr[%u]) + 1u;\n",
++                simm_literal(inst), inst->rA);
+         fprintf(out, "        ctx->gpr[%u] = (u32)res;\n", inst->rD);
+         fprintf(out, "        ctx->xer = (ctx->xer & ~0x20000000u) | (((u32)(res >> 32) & 1u) << 29);\n");
+         fprintf(out, "    }\n");
+@@ -641,11 +1090,11 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+ 
+     case PPC_OP_ADDI:
+         if (inst->rA == 0) {
+-            fprintf(out, "    ctx->gpr[%u] = (u32)(s32)(%d);\n",
+-                    inst->rD, (int)inst->simm);
++            fprintf(out, "    ctx->gpr[%u] = (u32)(s32)(%s);\n",
++                    inst->rD, simm_literal(inst));
+         } else {
+-            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] + (u32)(s32)(%d);\n",
+-                    inst->rD, inst->rA, (int)inst->simm);
++            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] + (u32)(s32)(%s);\n",
++                    inst->rD, inst->rA, simm_literal(inst));
+         }
+         break;
+ 
+@@ -653,7 +1102,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     case PPC_OP_ADDIC_DOT:
+         fprintf(out, "    {\n");
+         fprintf(out, "        u64 a = ctx->gpr[%u];\n", inst->rA);
+-        fprintf(out, "        u64 b = (u32)(s32)(%d);\n", (int)inst->simm);
++        fprintf(out, "        u64 b = (u32)(s32)(%s);\n", simm_literal(inst));
+         fprintf(out, "        u64 res = a + b;\n");
+         fprintf(out, "        ctx->gpr[%u] = (u32)res;\n", inst->rD);
+         fprintf(out, "        ctx->xer = (ctx->xer & ~0x20000000u) | (((u32)(res >> 32) & 1u) << 29);\n");
+@@ -665,18 +1114,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+ 
+     case PPC_OP_ADDIS:
+         if (inst->rA == 0) {
+-            fprintf(out, "    ctx->gpr[%u] = ((u32)(s32)(%d) << 16);\n",
+-                    inst->rD, (int)inst->simm);
++            fprintf(out, "    ctx->gpr[%u] = ((u32)(s32)(%s) << 16);\n",
++                    inst->rD, simm_literal(inst));
+         } else {
+-            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] + ((u32)(s32)(%d) << 16);\n",
+-                    inst->rD, inst->rA, (int)inst->simm);
++            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] + ((u32)(s32)(%s) << 16);\n",
++                    inst->rD, inst->rA, simm_literal(inst));
+         }
+         break;
+ 
+     case PPC_OP_CMPI:
+         {
+-            char rhs[32];
+-            snprintf(rhs, sizeof(rhs), "%d", (int)inst->simm);
++            char rhs[96];
++            snprintf(rhs, sizeof(rhs), "%s", simm_literal(inst));
+             char lhs[32];
+             snprintf(lhs, sizeof(lhs), "ctx->gpr[%u]", inst->rA);
+             emit_compare_s32(out, inst->crfD, lhs, rhs);
+@@ -685,8 +1134,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+ 
+     case PPC_OP_CMPLI:
+         {
+-            char rhs[32];
+-            snprintf(rhs, sizeof(rhs), "0x%04Xu", inst->uimm);
++            char rhs[96];
++            snprintf(rhs, sizeof(rhs), "%s", uimm_literal(inst));
+             char lhs[32];
+             snprintf(lhs, sizeof(lhs), "ctx->gpr[%u]", inst->rA);
+             emit_compare_u32(out, inst->crfD, lhs, rhs);
+@@ -712,41 +1161,42 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         break;
+ 
+     case PPC_OP_ORI:
+-        if (inst->rS == 0 && inst->rA == 0 && inst->uimm == 0) {
++        if (inst->rS == 0 && inst->rA == 0 && inst->uimm == 0 &&
++            inst->reloc == PPC_RELOC_NONE) {
+             fprintf(out, "    // nop\n");
+         } else {
+-            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | 0x%04Xu;\n",
+-                    inst->rA, inst->rS, inst->uimm);
++            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | %s;\n",
++                    inst->rA, inst->rS, uimm_literal(inst));
+         }
+         break;
+ 
+     case PPC_OP_ORIS:
+-        fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | (0x%04Xu << 16);\n",
+-                inst->rA, inst->rS, inst->uimm);
++        fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | (%s << 16);\n",
++                inst->rA, inst->rS, uimm_literal(inst));
+         break;
+ 
+     case PPC_OP_XORI:
+-        fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] ^ 0x%04Xu;\n",
+-                inst->rA, inst->rS, inst->uimm);
++        fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] ^ %s;\n",
++                inst->rA, inst->rS, uimm_literal(inst));
+         break;
+ 
+     case PPC_OP_XORIS:
+-        fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] ^ (0x%04Xu << 16);\n",
+-                inst->rA, inst->rS, inst->uimm);
++        fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] ^ (%s << 16);\n",
++                inst->rA, inst->rS, uimm_literal(inst));
+         break;
+ 
+     case PPC_OP_ANDI:
+         fprintf(out, "    {\n");
+-        fprintf(out, "        ctx->gpr[%u] = ctx->gpr[%u] & 0x%04Xu;\n",
+-                inst->rA, inst->rS, inst->uimm);
++        fprintf(out, "        ctx->gpr[%u] = ctx->gpr[%u] & %s;\n",
++                inst->rA, inst->rS, uimm_literal(inst));
+         emit_set_cr0_from_gpr(out, inst->rA);
+         fprintf(out, "    }\n");
+         break;
+ 
+     case PPC_OP_ANDIS:
+         fprintf(out, "    {\n");
+-        fprintf(out, "        ctx->gpr[%u] = ctx->gpr[%u] & (0x%04Xu << 16);\n",
+-                inst->rA, inst->rS, inst->uimm);
++        fprintf(out, "        ctx->gpr[%u] = ctx->gpr[%u] & (%s << 16);\n",
++                inst->rA, inst->rS, uimm_literal(inst));
+         emit_set_cr0_from_gpr(out, inst->rA);
+         fprintf(out, "    }\n");
+         break;
+@@ -1324,25 +1774,25 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         break;
+ 
+     case PPC_OP_PS_NEG:
+-        fprintf(out, "    ctx->fpr[%u] = dolrecomp_ps_from_bits(dolrecomp_ps_to_bits(ctx->fpr[%u]) ^ 0x80000000u);\n",
++        fprintf(out, "    ctx->fpr[%u] = dolrecomp_f64_from_bits(dolrecomp_f64_to_bits(ctx->fpr[%u]) ^ 0x8000000000000000ull);\n",
+                 inst->rD, inst->rB);
+-        fprintf(out, "    ctx->ps1[%u] = dolrecomp_ps_from_bits(dolrecomp_ps_to_bits(ctx->ps1[%u]) ^ 0x80000000u);\n",
++        fprintf(out, "    ctx->ps1[%u] = dolrecomp_f64_from_bits(dolrecomp_f64_to_bits(ctx->ps1[%u]) ^ 0x8000000000000000ull);\n",
+                 inst->rD, inst->rB);
+         if (inst->rc) emit_set_cr1_from_fpscr(out);
+         break;
+ 
+     case PPC_OP_PS_ABS:
+-        fprintf(out, "    ctx->fpr[%u] = dolrecomp_ps_from_bits(dolrecomp_ps_to_bits(ctx->fpr[%u]) & 0x7FFFFFFFu);\n",
++        fprintf(out, "    ctx->fpr[%u] = dolrecomp_f64_from_bits(dolrecomp_f64_to_bits(ctx->fpr[%u]) & 0x7FFFFFFFFFFFFFFFull);\n",
+                 inst->rD, inst->rB);
+-        fprintf(out, "    ctx->ps1[%u] = dolrecomp_ps_from_bits(dolrecomp_ps_to_bits(ctx->ps1[%u]) & 0x7FFFFFFFu);\n",
++        fprintf(out, "    ctx->ps1[%u] = dolrecomp_f64_from_bits(dolrecomp_f64_to_bits(ctx->ps1[%u]) & 0x7FFFFFFFFFFFFFFFull);\n",
+                 inst->rD, inst->rB);
+         if (inst->rc) emit_set_cr1_from_fpscr(out);
+         break;
+ 
+     case PPC_OP_PS_NABS:
+-        fprintf(out, "    ctx->fpr[%u] = dolrecomp_ps_from_bits(dolrecomp_ps_to_bits(ctx->fpr[%u]) | 0x80000000u);\n",
++        fprintf(out, "    ctx->fpr[%u] = dolrecomp_f64_from_bits(dolrecomp_f64_to_bits(ctx->fpr[%u]) | 0x8000000000000000ull);\n",
+                 inst->rD, inst->rB);
+-        fprintf(out, "    ctx->ps1[%u] = dolrecomp_ps_from_bits(dolrecomp_ps_to_bits(ctx->ps1[%u]) | 0x80000000u);\n",
++        fprintf(out, "    ctx->ps1[%u] = dolrecomp_f64_from_bits(dolrecomp_f64_to_bits(ctx->ps1[%u]) | 0x8000000000000000ull);\n",
+                 inst->rD, inst->rB);
+         if (inst->rc) emit_set_cr1_from_fpscr(out);
+         break;
+@@ -1423,9 +1873,9 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     }
+ 
+     case PPC_OP_PS_SEL:
+-        fprintf(out, "    ctx->fpr[%u] = ((f32)ctx->fpr[%u] >= 0.0f) ? ctx->fpr[%u] : ctx->fpr[%u];\n",
++        fprintf(out, "    ctx->fpr[%u] = (ctx->fpr[%u] >= 0.0) ? ctx->fpr[%u] : ctx->fpr[%u];\n",
+                 inst->rD, inst->rA, inst->rC, inst->rB);
+-        fprintf(out, "    ctx->ps1[%u] = ((f32)ctx->ps1[%u] >= 0.0f) ? ctx->ps1[%u] : ctx->ps1[%u];\n",
++        fprintf(out, "    ctx->ps1[%u] = (ctx->ps1[%u] >= 0.0) ? ctx->ps1[%u] : ctx->ps1[%u];\n",
+                 inst->rD, inst->rA, inst->rC, inst->rB);
+         if (inst->rc) emit_set_cr1_from_fpscr(out);
+         break;
+@@ -1530,8 +1980,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+             fprintf(out, "        for (u32 r = 0; r < reg_count; r++) {\n");
+             fprintf(out, "            u32 reg = (%uu + r) & 31u;\n", inst->rD);
+             fprintf(out, "            if (reg == %uu || reg == %uu) {\n", inst->rA, inst->rB);
+-            fprintf(out, "                ppc_program_exception(ctx, PPC_PROGRAM_ILLEGAL, 0x%08Xu);\n",
+-                    inst->address);
++            fprintf(out, "                ppc_program_exception(ctx, PPC_PROGRAM_ILLEGAL, %s);\n",
++                    pc_literal(inst->address));
+             fprintf(out, "                return;\n");
+             fprintf(out, "            }\n");
+             fprintf(out, "        }\n");
+@@ -1602,7 +2052,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         fprintf(out, "        u32 ea = ");
+         emit_xform_ea(out, inst->rA, inst->rB, false);
+         fprintf(out, ";\n");
+-        fprintf(out, "        ppc_dcbz_l(ctx, ea, 0x%08Xu);\n", inst->address);
++        fprintf(out, "        ppc_dcbz_l(ctx, ea, %s);\n", pc_literal(inst->address));
+         fprintf(out, "        if (ctx->exception) return;\n");
+         fprintf(out, "    }\n");
+         break;
+@@ -1611,9 +2061,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     case PPC_OP_DCBF:
+     case PPC_OP_DCBI:
+     case PPC_OP_ICBI:
+-        fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, 0x%08Xu);\n",
+-                inst->raw, inst->address);
+-        fprintf(out, "    return;\n");
++        emit_cache_control(out, inst);
+         break;
+ 
+     case PPC_OP_DCBTST:
+@@ -1624,7 +2072,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     case PPC_OP_LMW:
+         fprintf(out, "    {\n");
+         fprintf(out, "        u32 ea = ");
+-        emit_dform_ea(out, inst->rA, inst->simm, false);
++        emit_dform_ea(out, inst, false);
+         fprintf(out, ";\n");
+         fprintf(out, "        for (u32 r = %u; r < 32; r++, ea += 4) ctx->gpr[r] = mem_read32(ctx, ea);\n",
+                 inst->rD);
+@@ -1634,7 +2082,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     case PPC_OP_STMW:
+         fprintf(out, "    {\n");
+         fprintf(out, "        u32 ea = ");
+-        emit_dform_ea(out, inst->rA, inst->simm, false);
++        emit_dform_ea(out, inst, false);
+         fprintf(out, ";\n");
+         fprintf(out, "        for (u32 r = %u; r < 32; r++, ea += 4) mem_write32(ctx, ea, ctx->gpr[r]);\n",
+                 inst->rS);
+@@ -1666,13 +2114,16 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         break;
+ 
+     case PPC_OP_BCCTR:
+-        emit_dynamic_branch(out, inst, "ctx->ctr & ~3u", false, func_start);
++        if (g_current_jump_table)
++            emit_local_jump_table(out, inst, g_current_jump_table);
++        else
++            emit_dynamic_branch(out, inst, "ctx->ctr & ~3u", false, func_start);
+         break;
+ 
+     case PPC_OP_TWI:
+-        fprintf(out, "    if (ppc_trap_condition(%uu, ctx->gpr[%u], (u32)(s32)%d)) {\n",
+-                inst->to, inst->rA, (int)inst->simm);
+-        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, 0x%08Xu);\n", inst->address);
++        fprintf(out, "    if (ppc_trap_condition(%uu, ctx->gpr[%u], (u32)(s32)%s)) {\n",
++                inst->to, inst->rA, simm_literal(inst));
++        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, %s);\n", pc_literal(inst->address));
+         fprintf(out, "        return;\n");
+         fprintf(out, "    }\n");
+         break;
+@@ -1680,18 +2131,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     case PPC_OP_TW:
+         fprintf(out, "    if (ppc_trap_condition(%uu, ctx->gpr[%u], ctx->gpr[%u])) {\n",
+                 inst->to, inst->rA, inst->rB);
+-        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, 0x%08Xu);\n", inst->address);
++        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, %s);\n", pc_literal(inst->address));
+         fprintf(out, "        return;\n");
+         fprintf(out, "    }\n");
+         break;
+ 
+     case PPC_OP_SC:
+-        fprintf(out, "    ppc_system_call_exception(ctx, 0x%08Xu);\n", inst->address);
++        fprintf(out, "    ppc_system_call_exception(ctx, %s);\n", pc_literal(inst->address));
+         fprintf(out, "    return;\n");
+         break;
+ 
+     case PPC_OP_RFI:
+-        fprintf(out, "    ppc_rfi(ctx, 0x%08Xu);\n", inst->address);
++        fprintf(out, "    ppc_rfi(ctx, %s);\n", pc_literal(inst->address));
+         fprintf(out, "    return;\n");
+         break;
+ 
+@@ -1772,8 +2223,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         break;
+ 
+     case PPC_OP_MFTB:
+-        fprintf(out, "    ctx->gpr[%u] = ppc_mftb(ctx, %uu, 0x%08Xu);\n",
+-                inst->rD, inst->spr, inst->address);
++        fprintf(out, "    ctx->gpr[%u] = ppc_mftb(ctx, %uu, %s);\n",
++                inst->rD, inst->spr, pc_literal(inst->address));
+         fprintf(out, "    if (ctx->exception) return;\n");
+         break;
+ 
+@@ -1786,8 +2237,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         case 27: fprintf(out, "    ctx->gpr[%u] = ctx->srr1;\n", inst->rD); break;
+         case 268:
+         case 269:
+-            fprintf(out, "    ctx->gpr[%u] = ppc_mftb(ctx, %uu, 0x%08Xu);\n",
+-                    inst->rD, inst->spr, inst->address);
++            fprintf(out, "    ctx->gpr[%u] = ppc_mftb(ctx, %uu, %s);\n",
++                    inst->rD, inst->spr, pc_literal(inst->address));
+             fprintf(out, "    if (ctx->exception) return;\n");
+             break;
+         case 912: fprintf(out, "    ctx->gpr[%u] = ctx->gqr[0];\n", inst->rD); break;
+@@ -1801,9 +2252,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         case 282: fprintf(out, "    ctx->gpr[%u] = ctx->ear;\n", inst->rD); break;
+         case 920: fprintf(out, "    ctx->gpr[%u] = ctx->hid2;\n", inst->rD); break;
+         default:
+-            fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, 0x%08Xu);\n",
+-                    inst->raw, inst->address);
+-            fprintf(out, "    return;\n");
++            emit_environment_mfspr(out, inst);
+             break;
+         }
+         break;
+@@ -1826,15 +2275,13 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         case 919: fprintf(out, "    ctx->gqr[7] = ctx->gpr[%u];\n", inst->rS); break;
+         case 920: fprintf(out, "    ctx->hid2 = ctx->gpr[%u];\n", inst->rS); break;
+         default:
+-            fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, 0x%08Xu);\n",
+-                    inst->raw, inst->address);
+-            fprintf(out, "    return;\n");
++            emit_environment_mtspr(out, inst);
+             break;
+         }
+         break;
+ 
+     case PPC_OP_TLBIE:
+-        fprintf(out, "    ppc_tlbie(ctx, ctx->gpr[%u], 0x%08Xu);\n", inst->rB, inst->address);
++        fprintf(out, "    ppc_tlbie(ctx, ctx->gpr[%u], %s);\n", inst->rB, pc_literal(inst->address));
+         fprintf(out, "    if (ctx->exception) return;\n");
+         break;
+ 
+@@ -1850,7 +2297,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         fprintf(out, "        u32 ea = ");
+         emit_xform_ea(out, inst->rA, inst->rB, false);
+         fprintf(out, ";\n");
+-        fprintf(out, "        u32 value = ppc_eciwx(ctx, ea, 0x%08Xu);\n", inst->address);
++        fprintf(out, "        u32 value = ppc_eciwx(ctx, ea, %s);\n", pc_literal(inst->address));
+         fprintf(out, "        if (ctx->exception) return;\n");
+         fprintf(out, "        ctx->gpr[%u] = value;\n", inst->rD);
+         fprintf(out, "    }\n");
+@@ -1861,15 +2308,15 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         fprintf(out, "        u32 ea = ");
+         emit_xform_ea(out, inst->rA, inst->rB, false);
+         fprintf(out, ";\n");
+-        fprintf(out, "        ppc_ecowx(ctx, ea, ctx->gpr[%u], 0x%08Xu);\n",
+-                inst->rS, inst->address);
++        fprintf(out, "        ppc_ecowx(ctx, ea, ctx->gpr[%u], %s);\n",
++                inst->rS, pc_literal(inst->address));
+         fprintf(out, "        if (ctx->exception) return;\n");
+         fprintf(out, "    }\n");
+         break;
+ 
+     default:
+-        fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, 0x%08Xu);\n",
+-                inst->raw, inst->address);
++        fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, %s);\n",
++                inst->raw, pc_literal(inst->address));
+         fprintf(out, "    return;\n");
+         break;
+     }
+@@ -1877,11 +2324,98 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     fprintf(out, "\n");
+ }
+ 
++static bool emit_instruction_with_range(FILE* out, const PPCInst* inst,
++                                        u32 func_start, u32 func_end,
++                                        bool direct_backedge,
++                                        bool route_local_returns) {
++    g_used_reloc = false;
++    emit_instruction_body(out, inst, func_start, func_end, direct_backedge,
++                          route_local_returns);
++    if (inst->reloc != PPC_RELOC_NONE && !g_used_reloc) {
++        fprintf(stderr, "error: relocation at %08X was not emitted\n", inst->address);
++        return false;
++    }
++    return true;
++}
++
+ void emit_instruction(FILE* out, const PPCInst* inst) {
+-    emit_instruction_with_range(out, inst, 0, (u32)-1, false, false);
++    (void)emit_instruction_with_range(out, inst, 0, (u32)-1, false, false);
+ }
+ 
+-static void emit_counted_loop(FILE* out, const PPCInst* insts,
++static u32* g_hooks;
++static u32 g_hook_count;
++
++static int compare_addresses(const void* a, const void* b) {
++    u32 left = *(const u32*)a, right = *(const u32*)b;
++    return left < right ? -1 : left > right;
++}
++
++static bool g_jump_hook_lookup(u32 address) {
++    return g_hook_count && bsearch(&address, g_hooks, g_hook_count, sizeof(*g_hooks),
++                                   compare_addresses);
++}
++
++bool emit_load_hook_list(const char* path) {
++    FILE* file = fopen(path, "r");
++    char line[256];
++    u32 number = 0, capacity = 0;
++    if (!file) {
++        fprintf(stderr, "error: can't open the hook list %s\n", path);
++        return false;
++    }
++    while (fgets(line, sizeof(line), file)) {
++        char* text = line;
++        char* end;
++        ++number;
++        while (*text == ' ' || *text == '\t')
++            ++text;
++        if (*text == '#' || *text == '\n' || *text == '\r' || *text == '\0')
++            continue;
++        unsigned long address = strtoul(text, &end, 16);
++        if (end == text || (*end && !strchr(" \t\r\n", *end)) || (address & 3u) ||
++            address > 0xFFFFFFFFul) {
++            fprintf(stderr, "error: %s:%u: expected an instruction address\n", path, number);
++            fclose(file);
++            return false;
++        }
++        if (g_hook_count == capacity) {
++            capacity = capacity ? capacity * 2u : 64u;
++            u32* grown = (u32*)realloc(g_hooks, capacity * sizeof(*grown));
++            if (!grown) {
++                fprintf(stderr, "error: out of memory while reading %s\n", path);
++                fclose(file);
++                return false;
++            }
++            g_hooks = grown;
++        }
++        g_hooks[g_hook_count++] = (u32)address;
++    }
++    fclose(file);
++    if (g_hook_count)
++        qsort(g_hooks, g_hook_count, sizeof(*g_hooks), compare_addresses);
++    return true;
++}
++
++// The host either leaves everything alone and returns 0, or does the work and
++// sets ctx->pc to where the guest continues.
++static void emit_hook(FILE* out, u32 address, bool has_local_returns, u32 func_addr) {
++    if (!g_hook_count || !bsearch(&address, g_hooks, g_hook_count, sizeof(*g_hooks),
++                                  compare_addresses))
++        return;
++    fprintf(out, "    {\n");
++    fprintf(out, "        extern int (*ppc_hle_hook)(CPUState* ctx, u32 address);\n");
++    fprintf(out, "        if (ppc_hle_hook) {\n");
++    fprintf(out, "            ctx->pc = %s;\n", pc_literal(address));
++    fprintf(out, "            if (ppc_hle_hook(ctx, 0x%08Xu))", address);
++    if (has_local_returns)
++        fprintf(out, " goto return_dispatch_%08X;\n", func_addr);
++    else
++        fprintf(out, " return;\n");
++    fprintf(out, "        }\n");
++    fprintf(out, "    }\n");
++}
++
++static bool emit_counted_loop(FILE* out, const PPCInst* insts,
+                               const CFunctionCFG* cfg, u32 function_address,
+                               u32 function_end, u32 first, u32 last) {
+     u32 loop_address = insts[first].address;
+@@ -1892,12 +2426,14 @@ static void emit_counted_loop(FILE* out, const PPCInst* insts,
+     fprintf(out, "    ctx->downcount -= %u;\n", cfg->block_cycles[first]);
+     for (u32 i = first; i <= last; ++i) {
+         if (cfg->materialize_pc[i])
+-            fprintf(out, "    ctx->pc = 0x%08Xu;\n", insts[i].address);
+-        emit_instruction_with_range(out, &insts[i], function_address,
+-                                    function_end, i == last, false);
++            fprintf(out, "    ctx->pc = %s;\n", pc_literal(insts[i].address));
++        if (!emit_instruction_with_range(out, &insts[i], function_address,
++                                         function_end, i == last, false))
++            return false;
+     }
+-    fprintf(out, "    ctx->pc = 0x%08Xu;\n", continuation);
++    fprintf(out, "    ctx->pc = %s;\n", pc_literal(continuation));
+     fprintf(out, "}\n\n");
++    return true;
+ }
+ 
+ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+@@ -1915,13 +2451,16 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+         has_local_returns |= cfg.return_targets[i] != 0;
+ 
+     for (u32 i = 0; i < count; ++i) {
+-        if (cfg.loop_ends[i] != UINT32_MAX)
+-            emit_counted_loop(out, insts, &cfg, func_addr, func_end, i,
+-                              cfg.loop_ends[i]);
++        if (cfg.loop_ends[i] != UINT32_MAX &&
++            !emit_counted_loop(out, insts, &cfg, func_addr, func_end, i,
++                               cfg.loop_ends[i])) {
++            c_function_cfg_destroy(&cfg);
++            return false;
++        }
+     }
+ 
+     fprintf(out, "void func_%08X(CPUState* ctx) {\n", func_addr);
+-    fprintf(out, "    switch (ctx->pc) {\n");
++    fprintf(out, "    switch (%s) {\n", pc_switch());
+     for (u32 i = 0; i < count; i++) {
+         fprintf(out, "    case 0x%08Xu: goto label_%08X;\n",
+                 insts[i].address, insts[i].address);
+@@ -1929,34 +2468,60 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+     fprintf(out, "    default: return;\n");
+     fprintf(out, "    }\n");
+ 
++    // Local jump tables (see emit_local_jump_table): main-DOL output only, and not
++    // in chunks that read the time base or write the MSR (the host decides those
++    // at dispatch boundaries).
++    bool jump_tables = g_image_count != 0 && !g_relocatable;
++    for (u32 i = 0; jump_tables && i < count; ++i) {
++        const PPCInst* inst = &insts[i];
++        if (inst->embedded_data)
++            continue;
++        if (inst->op == PPC_OP_MTMSR || inst->op == PPC_OP_MFTB ||
++            (inst->op == PPC_OP_MFSPR && (inst->spr == 268 || inst->spr == 269)))
++            jump_tables = false;
++    }
++
+     for (u32 i = 0; i < count; i++) {
++        JumpTableSite site;
++        bool local_table = jump_tables && insts[i].op == PPC_OP_BCCTR &&
++                           !insts[i].embedded_data &&
++                           jt_analyze(insts, &cfg, func_addr, i, &site);
+         fprintf(out, "label_%08X:\n", insts[i].address);
++        emit_hook(out, insts[i].address, has_local_returns, func_addr);
+         if (cfg.loop_ends[i] != UINT32_MAX) {
+             u32 continuation = insts[cfg.loop_ends[i]].address + 4u;
+             fprintf(out, "    loop_%08X(ctx);\n", insts[i].address);
+             if (continuation < func_end) {
+-                fprintf(out, "    if (ctx->pc == 0x%08Xu) goto label_%08X;\n",
+-                        continuation, continuation);
++                fprintf(out, "    if (ctx->pc == %s) goto label_%08X;\n",
++                        pc_literal(continuation), continuation);
+             }
+             fprintf(out, "    return;\n");
+             continue;
+         }
+         if (cfg.materialize_pc[i])
+-            fprintf(out, "    ctx->pc = 0x%08Xu;\n", insts[i].address);
++            fprintf(out, "    ctx->pc = %s;\n", pc_literal(insts[i].address));
+         if (cfg.leaders[i] && cfg.block_cycles[i] != 0)
+             fprintf(out, "    ctx->downcount -= %u;\n", cfg.block_cycles[i]);
+-        emit_instruction_with_range(
++        g_current_jump_table = local_table ? &site : NULL;
++        bool emitted = emit_instruction_with_range(
+             out, &insts[i], func_addr, func_end,
+             c_function_cfg_can_loop_directly(&cfg, insts, func_addr, i),
+             has_local_returns);
++        g_current_jump_table = NULL;
++        if (local_table)
++            free(site.targets);
++        if (!emitted) {
++            c_function_cfg_destroy(&cfg);
++            return false;
++        }
+     }
+ 
+-    fprintf(out, "    ctx->pc = 0x%08Xu;\n", func_end);
++    fprintf(out, "    ctx->pc = %s;\n", pc_literal(func_end));
+     if (has_local_returns) {
+         fprintf(out, "    return;\n");
+         fprintf(out, "return_dispatch_%08X:\n", func_addr);
+         fprintf(out, "    if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) return;\n");
+-        fprintf(out, "    switch (ctx->pc) {\n");
++        fprintf(out, "    switch (%s) {\n", pc_switch());
+         for (u32 i = 0; i < count; ++i) {
+             if (cfg.return_targets[i]) {
+                 fprintf(out, "    case 0x%08Xu: goto label_%08X;\n",
+diff --git a/src/backend/emitter.h b/src/backend/emitter.h
+index 39d8f3c044726efd21d78fa37e5c927dedcfa921..e8b577bbe3c759860589eb0b5cfa4a5437b8076f 100644
+--- a/src/backend/emitter.h
++++ b/src/backend/emitter.h
+@@ -23,6 +23,34 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu);
+ // passing count == 0 restores the safe return-to-chassis form.
+ void emit_set_chunk_table(const u32* starts, u32 count);
+ 
++// Relocatable REL output. Addresses inside [start, end] become run-time values.
++// Call before worker emission, and with enabled == false afterwards.
++typedef struct EmitRelocSection {
++    u32 index;
++    u32 start;
++    u32 size;
++} EmitRelocSection;
++void emit_set_relocatable_range(bool enabled, u32 start, u32 end,
++                                const EmitRelocSection* other, u32 other_count);
++void emit_relocatable_definitions(FILE* out, u32 base_address);
++
++// Memory image (code and data) for jump-table detection in main-DOL output: an
++// unconditional bctr fed by a table whose entries are labels of the same chunk
++// may jump there directly while ctx->cycle_budget allows it (emitter.c, "local
++// jump tables"). Only with DOLRECOMP_C_JUMP_TABLES=1; count == 0 also turns it off.
++// Call before worker emission; the data must stay valid until it is turned off.
++typedef struct EmitImageSection {
++    u32 address;
++    u32 size;
++    const u8* data;
++} EmitImageSection;
++void emit_set_jump_table_image(const EmitImageSection* sections, u32 count);
++
++// Addresses where the generated code asks the host first (ppc_hle_hook), so that
++// the host can replace a function. One "0xADDRESS name" per line, # for comments.
++// Call before worker emission.
++bool emit_load_hook_list(const char* path);
++
+ // emit a single recompiled function as C code
+ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr);
+ 
+diff --git a/src/cpu/cpu.c b/src/cpu/cpu.c
+index 27297aa1c2ac975535f096a212ce595abf927271..8fcbcc88f0d4712dedf31efa4c02a3c653537ada 100644
+--- a/src/cpu/cpu.c
++++ b/src/cpu/cpu.c
+@@ -1197,6 +1197,8 @@ static f64 correct_single_fma_tie(f64 a, f64 c, f64 addend, f64 result) {
+     return f64_value((error > 0.0) == (result > 0.0) ? bits + 1 : bits - 1);
+ }
+ 
++static f32 force_single(CPUState* cpu, f64 value);
++
+ static f64 single_fma_value(CPUState* cpu, f64 a, f64 c, f64 addend) {
+     f64 rounded_c = force_25_bit(c);
+     f64 result = fma(a, rounded_c, addend);
+@@ -1214,7 +1216,7 @@ bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
+         result = fma(a, c, addend);
+     } else {
+         result = single_fma_value(cpu, a, c, addend);
+-        result = (f64)(f32)result;
++        result = (f64)force_single(cpu, result);
+     }
+ 
+     if (isnan(result)) {
+@@ -1245,6 +1247,8 @@ bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
+         cpu->fpscr &= ~0x00006000u;
+     }
+ 
++    if (single && isnan(result))
++        result = (f64)(f32)result; /* a single keeps 23 fraction bits */
+     if (negative && !isnan(result))
+         result = -result;
+     set_fprf(cpu, single ? classify_f32((f32)result) : classify_f64(result));
+diff --git a/src/frontend/container/rel.c b/src/frontend/container/rel.c
+index 1df039af29ac5500627fade9cfd9397ce423980f..d7f079a0971572f9325db26c48b854b0d976585e 100644
+--- a/src/frontend/container/rel.c
++++ b/src/frontend/container/rel.c
+@@ -2,6 +2,7 @@
+ // Copyright (C) 2026 ExpansionPak
+ 
+ #include "rel.h"
++#include "../decoder.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -268,6 +269,51 @@ static int apply_relocation(RELSection* section, u32 offset, u32 patch_address,
+     }
+ }
+ 
++// Applied relocations are lost in the image, so keep the ones that depend on
++// where the REL itself is loaded.
++static int record_code_relocation(RELFile* rel, u32 patch_address, u8 type,
++                                  u8 target_section, u32 target_offset) {
++    u8 kind;
++    switch (type) {
++    case R_PPC_ADDR16_LO:
++        kind = PPC_RELOC_LO;
++        break;
++    case R_PPC_ADDR16_HI:
++        kind = PPC_RELOC_HI;
++        break;
++    case R_PPC_ADDR16_HA:
++        kind = PPC_RELOC_HA;
++        break;
++    case R_PPC_NONE:
++    case R_PPC_REL24:  // the emitter recognizes the target address
++        return 1;
++    default:
++        rel->fixed_code_relocations = true;
++        return 1;
++    }
++
++    if (rel->code_relocation_count == rel->code_relocation_capacity) {
++        u32 capacity = rel->code_relocation_capacity
++                           ? rel->code_relocation_capacity * 2u
++                           : 256u;
++        CodeRelocation* grown = (CodeRelocation*)realloc(
++            rel->code_relocations, capacity * sizeof(*grown));
++        if (!grown) {
++            fprintf(stderr, "error: out of memory\n");
++            return 0;
++        }
++        rel->code_relocations = grown;
++        rel->code_relocation_capacity = capacity;
++    }
++    CodeRelocation* entry =
++        &rel->code_relocations[rel->code_relocation_count++];
++    entry->address = patch_address & ~3u;
++    entry->target_offset = target_offset;
++    entry->target_section = target_section;
++    entry->kind = kind;
++    return 1;
++}
++
+ bool rel_apply_relocations(RELFile* rel, const RELModuleMap* modules) {
+     u32 relocation_offset;
+     u32 import_offset;
+@@ -280,6 +326,7 @@ bool rel_apply_relocations(RELFile* rel, const RELModuleMap* modules) {
+     import_offset = rel->import_offset;
+     import_size = rel->import_size;
+     rel->relocation_count = 0;
++    rel->code_relocation_count = 0;
+ 
+     if (import_size == 0)
+         return true;
+@@ -354,6 +401,11 @@ bool rel_apply_relocations(RELFile* rel, const RELModuleMap* modules) {
+                                   type, target)) {
+                 return false;
+             }
++            if (import_module != 0 && patch_section->executable &&
++                !record_code_relocation(rel, patch_address, type, section_index,
++                                        symbol_offset)) {
++                return false;
++            }
+             rel->relocation_count++;
+         }
+ 
+@@ -549,6 +601,7 @@ void rel_free(RELFile* rel) {
+             free(rel->sections[i].owned_data);
+     }
+     free(rel->sections);
++    free(rel->code_relocations);
+     free(rel->file_data);
+     memset(rel, 0, sizeof(*rel));
+ }
+diff --git a/src/frontend/container/rel.h b/src/frontend/container/rel.h
+index 9109b0738926e19f84f0dda8719df0ec055e2a30..bbc1a9cbcdad0e292e1c016959da1c1348ddb1db 100644
+--- a/src/frontend/container/rel.h
++++ b/src/frontend/container/rel.h
+@@ -1,6 +1,7 @@
+ #ifndef DOLRECOMP_REL_H
+ #define DOLRECOMP_REL_H
+ 
++#include "../../analysis/code_section.h"
+ #include "../../common/types.h"
+ 
+ typedef struct {
+@@ -36,6 +37,10 @@ typedef struct {
+     u32 import_size;
+     u32 section_count;
+     RELSection* sections;
++    CodeRelocation* code_relocations;  // self-references in executable sections
++    u32 code_relocation_count;
++    u32 code_relocation_capacity;
++    bool fixed_code_relocations;  // has one that relocatable output can't express
+ } RELFile;
+ 
+ typedef struct {
+diff --git a/src/frontend/decoder.h b/src/frontend/decoder.h
+index 0763b91e649fa9e8360b055657077cb6032d3772..2a38f99d4f27775ab63b5e55fc6e1c1bc0cff8ea 100644
+--- a/src/frontend/decoder.h
++++ b/src/frontend/decoder.h
+@@ -251,6 +251,8 @@ typedef enum {
+     PPC_OP_COUNT
+ } PPCOpcode;
+ 
++enum { PPC_RELOC_NONE, PPC_RELOC_LO, PPC_RELOC_HI, PPC_RELOC_HA };
++
+ typedef struct {
+     PPCOpcode op;
+     u32 raw;
+@@ -286,6 +288,9 @@ typedef struct {
+     bool lk;
+     bool rc;
+     bool oe;
++    u8  reloc;          // PPC_RELOC_*: the immediate is part of a REL address
++    u8  reloc_section;
++    u32 reloc_offset;
+ } PPCInst;
+ 
+ // decode a single instruction (raw = host endian)
+diff --git a/tests/cmake/codegen_compile.cmake b/tests/cmake/codegen_compile.cmake
+index b1f22586b2734665b693be1ae8c5b49afcd66fbb..0b7fdce81b0201143edb90fb092d9048c1bfe3ed 100644
+--- a/tests/cmake/codegen_compile.cmake
++++ b/tests/cmake/codegen_compile.cmake
+@@ -45,8 +45,11 @@ endif()
+ if(NOT generated_source MATCHES "if \\(!ppc_fp_available_inline\\(ctx, 0x8000317Cu\\)\\) return;")
+     message(FATAL_ERROR "generated floating-point code has no MSR FP gate")
+ endif()
+-if(NOT generated_source MATCHES "ppc_fallback_instruction\\(ctx, 0x7C13A0ACu")
+-    message(FATAL_ERROR "dcbf codegen does not route through the environment fallback")
++if(NOT generated_source MATCHES "ppc_cache_control\\(ctx, PPC_CACHE_DCBF, ctx->gpr\\[19\\] \\+ ctx->gpr\\[20\\]")
++    message(FATAL_ERROR "dcbf codegen does not route through the environment cache hook")
++endif()
++if(generated_source MATCHES "ppc_fallback_instruction\\(ctx, 0x7C13A0ACu")
++    message(FATAL_ERROR "dcbf codegen still uses the interpreter fallback")
+ endif()
+ 
+ get_filename_component(output_dir "${OUTPUT_C}" DIRECTORY)

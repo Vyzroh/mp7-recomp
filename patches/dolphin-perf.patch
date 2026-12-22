@@ -1,8 +1,1647 @@
+diff --git a/GXRuntime/include/core/cpu.h b/GXRuntime/include/core/cpu.h
+index e242b00259cae86c82cf30cdf93b01122f6fb217..91b9a8be359fe333639a4615ea8c2c862978fb4b 100644
+--- a/GXRuntime/include/core/cpu.h
++++ b/GXRuntime/include/core/cpu.h
+@@ -34,6 +34,12 @@ extern "C" {
+ //   field DolRecomp added to its generated-code CPUState in f0a86be. The
+ //   prefix is shared with generated code, so the field must sit at the same
+ //   offset on both sides; hosts that do not meter guest time may ignore it.
++// - Not part of the CPUState ABI: the write-gather pipe fast path (g_gather_pipe_*, set by
++//   the host with ppc_set_gather_pipe, like ppc_set_hle_hook). When installed, stores to the
++//   pipe page (0xCC008000) append big-endian bytes at `g_gather_pipe_base +
++//   *g_gather_pipe_count` inline and call `g_gather_pipe_burst` as soon as 32 or more bytes
++//   are queued, exactly when the host's own pipe write would have burst. NULL (never
++//   installed) keeps the external_write path, so old hosts and old modules still pair up.
+ #define GXRUNTIME_CPU_ABI_VERSION 4u
+ #define GXRUNTIME_CPU_ABI_DOLRECOMP_PREFIX 1u
+ #define GXRUNTIME_CPU_ABI_EXTERNAL_POINTER_EXTENSION 1u
+@@ -165,6 +171,10 @@ struct CPUState {
+     PPCCacheControl cache_control;
+ };
+ 
++extern u8* g_gather_pipe_base;
++extern u64* g_gather_pipe_count;
++extern void (*g_gather_pipe_burst)(void);
++
+ #include <stdio.h>
+ 
+ typedef void (*PPCMemWriteJournal)(u32 offset, u32 size, void* user);
+@@ -193,6 +203,31 @@ static GXRUNTIME_ALWAYS_INLINE u8* get_ram_ptr(CPUState* cpu, u32 addr, u32 size
+     return NULL;
+ }
+ 
++/* Write-gather pipe store (0xCC008000 page). Only reached after get_ram_ptr missed, so
++ * RAM stores pay nothing. Appends the value big-endian like the host's own pipe write and
++ * calls the burst hook once 32 bytes are queued, so FIFO bytes, burst boundaries and the
++ * point at which a burst happens are the same as through external_write. */
++static GXRUNTIME_ALWAYS_INLINE bool gather_pipe_store(CPUState* cpu, u32 addr, u64 value, u32 size) {
++    if ((addr & 0xFFFFF000u) != 0xCC008000u)
++        return false;
++    u64* count = g_gather_pipe_count;
++    if (count == NULL)
++        return false;
++    u64 n = *count;
++    u8* p = g_gather_pipe_base + n;
++    switch (size) {
++    case 1: *p = (u8)value; break;
++    case 2: write_be16(p, (u16)value); break;
++    case 4: write_be32(p, (u32)value); break;
++    default: write_be64(p, value); break;
++    }
++    n += size;
++    *count = n;
++    if (n >= 32u)
++        g_gather_pipe_burst();
++    return true;
++}
++
+ static GXRUNTIME_ALWAYS_INLINE void clear_matching_reservation(CPUState* cpu, u32 addr) {
+     u32 reserve_addr = cpu->reserve_addr & ~0x40000000u;
+     u32 store_addr = addr & ~0x40000000u;
+@@ -214,6 +249,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write64(CPUState* cpu, u32 addr, u64 val
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 8, &offset);
+     if (ptr == NULL) {
++        if (gather_pipe_store(cpu, addr, value, 8))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 8);
+         }
+@@ -238,6 +275,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write32(CPUState* cpu, u32 addr, u32 val
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 4, &offset);
+     if (ptr == NULL) {
++        if (gather_pipe_store(cpu, addr, value, 4))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 4);
+         }
+@@ -262,6 +301,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write16(CPUState* cpu, u32 addr, u16 val
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 2, &offset);
+     if (ptr == NULL) {
++        if (gather_pipe_store(cpu, addr, value, 2))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 2);
+         }
+@@ -286,6 +327,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write8(CPUState* cpu, u32 addr, u8 value
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 1, &offset);
+     if (ptr == NULL) {
++        if (gather_pipe_store(cpu, addr, value, 1))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 1);
+         }
+@@ -418,35 +461,80 @@ bool ppc_psq_store(CPUState* cpu, u8 frS, u32 ea, bool w, u8 gqr, bool indexed,
+  * StaticRecompCore::Run, on top of ppc_psq_load's own frame.
+  *
+  * Almost all of that is GQR type 0 -- plain IEEE singles, no quantisation and
+- * no scale -- which reduces to two 32-bit accesses and a float conversion.
+- * Quantised types (4..7), an invalid type, and the LSQE illegal-instruction
+- * check all fall through to the out-of-line version, so behaviour is unchanged.
++ * no scale -- which reduces to one 8-byte (or, with W, 4-byte) MEM1 access and
++ * a float conversion per lane. Quantised types (4..7), an invalid type, the
++ * LSQE illegal-instruction check, anything outside MEM1 (or straddling its
++ * end), MEM2 and an armed write journal all go to the out-of-line version,
++ * which does the same thing word by word, so behaviour is unchanged.
+  *
+- * The win is bigger than skipping a call: at every generated site w, gqr_index,
+- * indexed and cia are literals, so inlining lets the compiler fold the LSQE
+- * test and the w branch away per site, which it cannot do across a call. */
+-static inline bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
+-                                       u8 gqr_index, bool indexed, u32 cia) {
++ * Forced inline: at every generated site w, gqr_index, indexed and cia are
++ * literals, so the LSQE test and the w branch fold away per site. Left to the
++ * inliner, the largest chunks kept out-of-line copies (a module profile had
++ * them at ~8% of guest time). */
++#if defined(_MSC_VER)
++#define GXRUNTIME_PSQ_INLINE __forceinline
++#elif defined(__GNUC__) || defined(__clang__)
++#define GXRUNTIME_PSQ_INLINE inline __attribute__((always_inline))
++#else
++#define GXRUNTIME_PSQ_INLINE inline
++#endif
++
++static GXRUNTIME_PSQ_INLINE bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
++                                                     u8 gqr_index, bool indexed, u32 cia) {
+     const u32 gqr = cpu->gqr[gqr_index & 7u];
+     if (((gqr >> 16) & 7u) == 0u && (indexed || (cpu->hid2 & PPC_HID2_LSQE) != 0u)) {
+-        cpu->fpr[frD] = f64_value(convert_to_double(mem_read32(cpu, ea)));
+-        cpu->ps1[frD] = w ? 1.0 : f64_value(convert_to_double(mem_read32(cpu, ea + 4u)));
+-        return true;
++        const u32 offset = (ea & ~0x40000000u) - 0x80000000u;
++        const u32 size = w ? 4u : 8u;
++        if (cpu->exram == NULL && offset <= cpu->ram_size - size) {
++            const u8* ptr = cpu->ram + offset;
++            if (w) {
++                cpu->fpr[frD] = f64_value(convert_to_double(read_be32(ptr)));
++                cpu->ps1[frD] = 1.0;
++            } else {
++                const u64 both = read_be64(ptr);
++                cpu->fpr[frD] = f64_value(convert_to_double((u32)(both >> 32)));
++                cpu->ps1[frD] = f64_value(convert_to_double((u32)both));
++            }
++            return true;
++        }
+     }
+     return ppc_psq_load(cpu, frD, ea, w, gqr_index, indexed, cia);
+ }
+ 
+-static inline bool ppc_psq_store_inline(CPUState* cpu, u8 frS, u32 ea, bool w,
+-                                        u8 gqr_index, bool indexed, u32 cia) {
++static GXRUNTIME_PSQ_INLINE bool ppc_psq_store_inline(CPUState* cpu, u8 frS, u32 ea, bool w,
++                                                      u8 gqr_index, bool indexed, u32 cia) {
+     const u32 gqr = cpu->gqr[gqr_index & 7u];
+     if ((gqr & 7u) == 0u && (indexed || (cpu->hid2 & PPC_HID2_LSQE) != 0u)) {
+-        mem_write32(cpu, ea, convert_to_single_ftz(f64_bits(cpu->fpr[frS])));
+-        if (!w)
+-            mem_write32(cpu, ea + 4u, convert_to_single_ftz(f64_bits(cpu->ps1[frS])));
+-        return true;
++        const u32 offset = (ea & ~0x40000000u) - 0x80000000u;
++        const u32 size = w ? 4u : 8u;
++        if (cpu->exram == NULL && offset <= cpu->ram_size - size &&
++            g_mem_write_journal == NULL) {
++            u8* ptr = cpu->ram + offset;
++            const u32 ps0 = convert_to_single_ftz(f64_bits(cpu->fpr[frS]));
++            clear_matching_reservation(cpu, ea);
++            if (w) {
++                write_be32(ptr, ps0);
++            } else {
++                const u32 ps1 = convert_to_single_ftz(f64_bits(cpu->ps1[frS]));
++                clear_matching_reservation(cpu, ea + 4u);
++                write_be64(ptr, ((u64)ps0 << 32) | ps1);
++            }
++            return true;
++        }
++        if (g_gather_pipe_count != NULL && (ea & 0xFFFFF000u) == 0xCC008000u) {
++            /* Same two (or one) 4-byte pipe stores ppc_psq_store would make. */
++            const u32 ps0 = convert_to_single_ftz(f64_bits(cpu->fpr[frS]));
++            mem_write32(cpu, ea, ps0);
++            if (!w) {
++                const u32 ps1 = convert_to_single_ftz(f64_bits(cpu->ps1[frS]));
++                mem_write32(cpu, ea + 4u, ps1);
++            }
++            return true;
++        }
+     }
+     return ppc_psq_store(cpu, frS, ea, w, gqr_index, indexed, cia);
+ }
++#undef GXRUNTIME_PSQ_INLINE
+ u32 ppc_eciwx(CPUState* cpu, u32 ea, u32 cia);
+ void ppc_ecowx(CPUState* cpu, u32 ea, u32 value, u32 cia);
+ void ppc_tlbie(CPUState* cpu, u32 ea, u32 cia);
+diff --git a/GXRuntime/include/core/types.h b/GXRuntime/include/core/types.h
+index e3fe16ab80b642ac831a59b2fcd2e1de0bab53f5..cd15212659a12bd5a5297be344222c9d51ce530b 100644
+--- a/GXRuntime/include/core/types.h
++++ b/GXRuntime/include/core/types.h
+@@ -10,6 +10,31 @@
+ #if defined(_MSC_VER)
+ #include <stdlib.h>
+ #endif
++#if defined(_MSC_VER) && !defined(__clang__)
++#include <intrin.h>
++#endif
++
++/* Forced inlining for the conversions below: they sit on every lfs/psq_l/
++ * psq_st path of the generated code, where a huge caller makes the inliner
++ * give up and leave out-of-line copies behind. */
++#if defined(_MSC_VER)
++#define DOLRECOMP_TYPES_INLINE __forceinline
++#elif defined(__GNUC__) || defined(__clang__)
++#define DOLRECOMP_TYPES_INLINE inline __attribute__((always_inline))
++#else
++#define DOLRECOMP_TYPES_INLINE inline
++#endif
++
++/* Makes `v` opaque to the optimiser. The conversions below test bit patterns
++ * of a double, and once inlined next to the load of that double LLVM may turn
++ * a test such as (bits & 0x7FF...F) == 0 into the compare x == 0.0. That is
++ * the same only without DAZ: with FPSCR[NI] the host runs with DAZ, and a
++ * denormal then compares equal to zero. The barrier keeps the integer test. */
++#if defined(__GNUC__) || defined(__clang__)
++#define DOLRECOMP_OPAQUE_U64(v) __asm__("" : "+r"(v))
++#else
++#define DOLRECOMP_OPAQUE_U64(v) ((void)0)
++#endif
+ 
+ typedef uint8_t  u8;
+ typedef uint16_t u16;
+@@ -94,35 +119,50 @@ static inline f32 f32_value(u32 bits) {
+     return value;
+ }
+ 
+-static inline u64 f64_bits(f64 value) {
++static DOLRECOMP_TYPES_INLINE u64 f64_bits(f64 value) {
+     u64 bits;
+     memcpy(&bits, &value, sizeof(bits));
+     return bits;
+ }
+ 
+-static inline f64 f64_value(u64 bits) {
++static DOLRECOMP_TYPES_INLINE f64 f64_value(u64 bits) {
+     f64 value;
+     memcpy(&value, &bits, sizeof(value));
+     return value;
+ }
+ 
+-static inline u64 convert_to_double(u32 value) {
++/* Leading zeros of a non-zero 32-bit value. */
++static DOLRECOMP_TYPES_INLINE u32 dolrecomp_clz32(u32 value) {
++#if defined(__GNUC__) || defined(__clang__)
++    return (u32)__builtin_clz(value);
++#else
++    unsigned long index;
++    _BitScanReverse(&index, value);
++    return 31u - (u32)index;
++#endif
++}
++
++/* Bit-exact PPC single -> double (Dolphin's ConvertToDouble). The subnormal
++ * case normalises with one count-leading-zeros instead of a shift loop: the
++ * loop shifted until bit 23 was set, which is clz32(frac) - 8 steps. */
++static DOLRECOMP_TYPES_INLINE u64 convert_to_double(u32 value) {
+     u64 x = value;
+-    u64 exp = (x >> 23) & 0xFFu;
+-    u64 frac = x & 0x007FFFFFu;
++    u32 exp = (value >> 23) & 0xFFu;
++    u32 frac = value & 0x007FFFFFu;
+ 
+-    if (exp > 0 && exp < 255) { /* normal */
++    if (exp - 1u < 254u) { /* normal */
+         u64 y = !(exp >> 7);
+         u64 z = (y << 61) | (y << 60) | (y << 59);
+         return ((x & 0xC0000000u) << 32) | z | ((x & 0x3FFFFFFFu) << 29);
+-    } else if (exp == 0 && frac != 0) { /* subnormal */
+-        exp = 1023 - 126;
+-        do {
+-            frac <<= 1;
+-            exp -= 1;
+-        } while ((frac & 0x00800000u) == 0);
+-        return ((x & 0x80000000u) << 32) | (exp << 52) | ((frac & 0x007FFFFFu) << 29);
+-    } else { /* QNaN, SNaN or zero */
++    }
++    if (exp == 0 && frac != 0) { /* subnormal */
++        u32 shift = dolrecomp_clz32(frac) - 8u;
++        u64 exp64 = (u64)(1023 - 126) - shift;
++        u64 mant = (u64)(frac << shift) & 0x007FFFFFu;
++        return ((x & 0x80000000u) << 32) | (exp64 << 52) | (mant << 29);
++    }
++    /* QNaN, SNaN, infinity or zero */
++    {
+         u64 y = exp >> 7;
+         u64 z = (y << 61) | (y << 60) | (y << 59);
+         return ((x & 0xC0000000u) << 32) | z | ((x & 0x3FFFFFFFu) << 29);
+@@ -130,6 +170,7 @@ static inline u64 convert_to_double(u32 value) {
+ }
+ 
+ static inline u32 convert_to_single(u64 x) {
++    DOLRECOMP_OPAQUE_U64(x);
+     u32 exp = (u32)((x >> 52) & 0x7FFu);
+     if (exp > 896 || (x & ~0x8000000000000000ull) == 0) {
+         return (u32)(((x >> 32) & 0xC0000000u) | ((x >> 29) & 0x3FFFFFFFu));
+@@ -144,7 +185,8 @@ static inline u32 convert_to_single(u64 x) {
+     }
+ }
+ 
+-static inline u32 convert_to_single_ftz(u64 x) {
++static DOLRECOMP_TYPES_INLINE u32 convert_to_single_ftz(u64 x) {
++    DOLRECOMP_OPAQUE_U64(x);
+     u32 exp = (u32)((x >> 52) & 0x7FFu);
+     if (exp > 896 || (x & ~0x8000000000000000ull) == 0)
+         return (u32)(((x >> 32) & 0xC0000000u) | ((x >> 29) & 0x3FFFFFFFu));
+diff --git a/GXRuntime/src/core/cpu.c b/GXRuntime/src/core/cpu.c
+index 345b9602dd02a9f93d5957ff0a9fbb1a4b4f1598..fca005568ccaf6e684fe76fc6fbc25c3035dbc0d 100644
+--- a/GXRuntime/src/core/cpu.c
++++ b/GXRuntime/src/core/cpu.c
+@@ -24,7 +24,7 @@
+  * offset (into cpu->ram) about to be written, `size` the width in bytes. */
+ PPCMemWriteJournal g_mem_write_journal = NULL;
+ void* g_mem_write_journal_user = NULL;
+-#if defined(_MSC_VER)
++#if defined(_WIN32)
+ __declspec(dllexport) void ppc_set_mem_write_journal(PPCMemWriteJournal fn, void* user) {
+ #else
+ __attribute__((visibility("default"))) void ppc_set_mem_write_journal(PPCMemWriteJournal fn, void* user) {
+@@ -33,6 +33,38 @@ __attribute__((visibility("default"))) void ppc_set_mem_write_journal(PPCMemWrit
+     g_mem_write_journal_user = user;
+ }
+ 
++/* --- Host replacements for guest functions (NOT part of the CPU ABI) --------
++ * Code generated with a hook list asks this callback at each listed address.
++ * NULL unless the chassis installs one by name, like the journal above. */
++int (*ppc_hle_hook)(CPUState* cpu, u32 address) = NULL;
++#if defined(_WIN32)
++__declspec(dllexport) void ppc_set_hle_hook(int (*hook)(CPUState* cpu, u32 address)) {
++#else
++__attribute__((visibility("default"))) void ppc_set_hle_hook(int (*hook)(CPUState* cpu, u32 address)) {
++#endif
++    ppc_hle_hook = hook;
++}
++
++/* --- Write-gather pipe fast path (NOT part of the CPU ABI) -------------------
++ * See cpu.h. The host installs the pipe's buffer, fill count and burst function by
++ * name, like the hooks above; until it does, pipe stores go through external_write. */
++u8* g_gather_pipe_base = NULL;
++u64* g_gather_pipe_count = NULL;
++void (*g_gather_pipe_burst)(void) = NULL;
++#if defined(_WIN32)
++__declspec(dllexport) void ppc_set_gather_pipe(u8* base, u64* count, void (*burst)(void)) {
++#else
++__attribute__((visibility("default"))) void ppc_set_gather_pipe(u8* base, u64* count, void (*burst)(void)) {
++#endif
++    if (base == NULL || count == NULL || burst == NULL) {
++        g_gather_pipe_count = NULL;
++        return;
++    }
++    g_gather_pipe_base = base;
++    g_gather_pipe_burst = burst;
++    g_gather_pipe_count = count;
++}
++
+ bool cpu_init(CPUState* cpu) {
+     memset(cpu, 0, sizeof(*cpu));
+ 
+@@ -114,7 +146,7 @@ void ppc_lazy_fp_set_enabled(bool enabled) {
+    turn guest recursion into host recursion, and the chunk headers declare this
+    extern so all ~180 chunk translation units share one counter -- as a static
+    in the header each would get its own and the guard would bound nothing.
+-   It lives here because the C backend compiles only chunks/*.c, so generated.c
++   It lives here because the C backend compiles only the chunk files, so generated.c
+    is not linked and cannot hold the definition. */
+ unsigned dolrecomp_call_depth = 0;
+ 
+diff --git a/GXRuntime/src/core/cpu_interpreter_float.c b/GXRuntime/src/core/cpu_interpreter_float.c
+index a73f961a0332c14e5970dbbb8f1028f179433304..972d4c53c3dfe16b9663a3e3b80d19ec2ae5c664 100644
+--- a/GXRuntime/src/core/cpu_interpreter_float.c
++++ b/GXRuntime/src/core/cpu_interpreter_float.c
+@@ -1,6 +1,73 @@
++#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
++#define _CRT_SECURE_NO_WARNINGS
++#endif
+ #include "cpu_interpreter_private.h"
++#include <stdlib.h>
+ #include <string.h>
+ 
++/* Hot paths of the multiply-add family.
++ *
++ * Every ps_madd/ps_madds0/ps_madds1/fmadd(s) goes through a fused multiply-add,
++ * and the recompiled module is built for baseline x86-64, so fma() is a call
++ * into the CRT, and the out-of-line ni_madd_msub around it had to save seven
++ * XMM registers per call. Each instruction below is written once as an
++ * always-inline body and compiled twice: for CPUs with FMA3 (target "fma",
++ * where fma() becomes vfmadd) and generically (fma() stays the CRT call).
++ * CPUID picks one on first use. Both compute the same correctly rounded
++ * fused multiply-add under the same MXCSR, so results and FPSCR updates are
++ * bit-identical; the generic path is the previous code. GXRUNTIME_NO_FMA=1
++ * forces the generic path (for comparison runs). */
++#if defined(_MSC_VER)
++#define GX_FP_INLINE __forceinline
++#elif defined(__GNUC__) || defined(__clang__)
++#define GX_FP_INLINE inline __attribute__((always_inline))
++#else
++#define GX_FP_INLINE inline
++#endif
++
++#if defined(_MSC_VER) && !defined(__clang__)
++#define GX_FP_COLD __declspec(noinline)
++#elif defined(__GNUC__) || defined(__clang__)
++#define GX_FP_COLD __attribute__((noinline, cold))
++#else
++#define GX_FP_COLD
++#endif
++
++#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
++#define GX_FMA_DISPATCH 1
++#define GX_TARGET_FMA __attribute__((target("fma"), noinline))
++#define GX_GENERIC __attribute__((noinline))
++
++/* 0: not checked yet, 1: generic, 2: FMA3. Set once when the library loads
++ * (constructor below); until then the generic path runs, which is always
++ * correct. */
++static int g_gx_fma_state;
++
++__attribute__((constructor)) static void gx_detect_fma(void) {
++    unsigned eax, ebx, ecx, edx;
++    int state = 1;
++    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1u), "c"(0u));
++    /* FMA (bit 12), OSXSAVE (bit 27), AVX (bit 28): VEX code needs all three,
++     * and the OS must save the XMM/YMM state (XCR0 bits 1 and 2). */
++    const unsigned need = (1u << 12) | (1u << 27) | (1u << 28);
++    if ((ecx & need) == need) {
++        unsigned xcr0_lo, xcr0_hi;
++        __asm__ __volatile__("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0u));
++        (void)xcr0_hi;
++        if ((xcr0_lo & 6u) == 6u)
++            state = 2;
++    }
++    const char* force_generic = getenv("GXRUNTIME_NO_FMA");
++    if (force_generic && force_generic[0] && force_generic[0] != '0')
++        state = 1;
++    g_gx_fma_state = state;
++}
++
++static GX_FP_INLINE bool gx_host_fma(void) {
++    return g_gx_fma_state == 2;
++}
++#endif
++
+ f64 ppc_approx_rsqrt(f64 value) {
+     u64 bits = f64_bits(value);
+     u64 mantissa = bits & 0x000FFFFFFFFFFFFFull;
+@@ -176,6 +243,51 @@ void set_fprf(CPUState* cpu, u32 value) {
+     cpu->fpscr = (cpu->fpscr & ~(0x1Fu << 12)) | ((value & 0x1Fu) << 12);
+ }
+ 
++/* leading_zeroes_u64 for a non-zero value, in one instruction. */
++static GX_FP_INLINE unsigned leading_zeroes_u64_i(u64 value) {
++#if defined(__GNUC__) || defined(__clang__)
++    return (unsigned)__builtin_clzll(value);
++#else
++    unsigned long index;
++    _BitScanReverse64(&index, value);
++    return 63u - (unsigned)index;
++#endif
++}
++
++static GX_FP_INLINE void clear_fifr_i(CPUState* cpu) {
++    cpu->fpscr &= ~(FPSCR_FI_BIT | FPSCR_FR_BIT);
++}
++
++/* Same as classify_f32/classify_f64/set_fprf, inlined into the FMA bodies. */
++static GX_FP_INLINE u32 classify_f32_i(f32 value) {
++    u32 bits;
++    memcpy(&bits, &value, sizeof(bits));
++    u32 sign = bits >> 31;
++    u32 exponent = bits & 0x7F800000u;
++    u32 fraction = bits & 0x007FFFFFu;
++    if (exponent == 0x7F800000u)
++        return fraction ? 0x11u : (sign ? 0x09u : 0x05u);
++    if (exponent == 0)
++        return fraction ? (sign ? 0x18u : 0x14u) : (sign ? 0x12u : 0x02u);
++    return sign ? 0x08u : 0x04u;
++}
++
++static GX_FP_INLINE u32 classify_f64_i(f64 value) {
++    u64 bits = f64_bits(value);
++    u64 sign = bits >> 63;
++    u64 exponent = bits & 0x7FF0000000000000ull;
++    u64 fraction = bits & 0x000FFFFFFFFFFFFFull;
++    if (exponent == 0x7FF0000000000000ull)
++        return fraction ? 0x11u : (sign ? 0x09u : 0x05u);
++    if (exponent == 0)
++        return fraction ? (sign ? 0x18u : 0x14u) : (sign ? 0x12u : 0x02u);
++    return sign ? 0x08u : 0x04u;
++}
++
++static GX_FP_INLINE void set_fprf_i(CPUState* cpu, u32 value) {
++    cpu->fpscr = (cpu->fpscr & ~(0x1Fu << 12)) | ((value & 0x1Fu) << 12);
++}
++
+ bool ppc_fres(CPUState* cpu, f64 value, f64* result) {
+     if (value == 0.0) {
+         set_fp_exception(cpu, 0x04000000u);
+@@ -262,14 +374,25 @@ unsigned leading_zeroes_u64(u64 value) {
+     return count;
+ }
+ 
+-f64 force_25_bit(f64 value) {
++static GX_FP_INLINE f32 force_single_i(const CPUState* cpu, f64 value) {
++    if (cpu->fpscr & FPSCR_NI_BIT) {
++        u64 no_sign = f64_bits(value) & 0x7FFFFFFFFFFFFFFFull;
++        if (no_sign < 0x3810000000000000ull) {
++            u32 flushed = (u32)((f64_bits(value) & 0x8000000000000000ull) >> 32);
++            return f32_value(flushed);
++        }
++    }
++    return (f32)value;
++}
++
++static GX_FP_INLINE f64 force_25_bit_i(f64 value) {
+     u64 bits = f64_bits(value);
+     u64 fraction = bits & 0x000FFFFFFFFFFFFFull;
+     u64 keep_mask = 0xFFFFFFFFF8000000ull;
+     u64 round = 0x0000000008000000ull;
+ 
+     if ((bits & 0x7FF0000000000000ull) == 0 && fraction != 0) {
+-        unsigned shift = leading_zeroes_u64(fraction) - 11;
++        unsigned shift = leading_zeroes_u64_i(fraction) - 11;
+         if (shift < 28) {
+             keep_mask = ~((1ull << (27 - shift)) - 1);
+             round >>= shift;
+@@ -283,31 +406,14 @@ f64 force_25_bit(f64 value) {
+     return f64_value(bits);
+ }
+ 
+-bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
+-             bool subtract, bool negative, f64* output) {
+-    f64 addend = subtract ? -b : b;
+-    f64 result;
+-
+-    if (!single) {
+-        result = fma(a, c, addend);
+-    } else {
+-        f64 rounded_c = force_25_bit(c);
+-        result = fma(a, rounded_c, addend);
+-        u64 bits = f64_bits(result);
+-        if ((bits & 0x000000001FFFFFFFull) == 0x0000000010000000ull) {
+-            f64 a_prime = addend - result;
+-            f64 b_prime = result + a_prime;
+-            f64 error = fma(a, rounded_c, a_prime) + (addend - b_prime);
+-            if (error != 0.0) {
+-                if ((error > 0.0) == (result > 0.0)) bits++;
+-                else bits--;
+-                result = f64_value(bits);
+-            }
+-        }
+-        result = (f64)(f32)result;
+-    }
++f64 force_25_bit(f64 value) {
++    return force_25_bit_i(value);
++}
+ 
+-    if (isnan(result)) {
++/* NaN result of ppc_fma: the propagated or default NaN and the invalid-
++ * operation exceptions. Returns false when VE suppresses the write. */
++static GX_FP_COLD bool ppc_fma_nan(CPUState* cpu, f64 a, f64 c, f64 b, f64* io_result) {
++    f64 result = *io_result;
+         u32 invalid = 0;
+         if (is_snan(a) || is_snan(b) || is_snan(c))
+             invalid |= 0x01000000u;
+@@ -331,30 +437,97 @@ bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
+             if (cpu->fpscr & 0x80u)
+                 return false;
+         }
++    *io_result = result;
++    return true;
++}
++
++/* The value part of ppc_fma, up to the NaN check: reads FPSCR[NI] only. */
++static GX_FP_INLINE f64 ppc_fma_value(const CPUState* cpu, f64 a, f64 c, f64 b, bool single,
++                                      bool subtract) {
++    f64 addend = subtract ? -b : b;
++    f64 result;
++
++    if (!single) {
++        result = fma(a, c, addend);
++    } else {
++        f64 rounded_c = force_25_bit_i(c);
++        result = fma(a, rounded_c, addend);
++        u64 bits = f64_bits(result);
++        if ((bits & 0x000000001FFFFFFFull) == 0x0000000010000000ull) {
++            f64 a_prime = addend - result;
++            f64 b_prime = result + a_prime;
++            f64 error = fma(a, rounded_c, a_prime) + (addend - b_prime);
++            if (error != 0.0) {
++                if ((error > 0.0) == (result > 0.0)) bits++;
++                else bits--;
++                result = f64_value(bits);
++            }
++        }
++        result = (f64)force_single_i(cpu, result);
++    }
++    return result;
++}
++
++static GX_FP_INLINE bool ppc_fma_body(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
++                                      bool subtract, bool negative, f64* output) {
++    f64 result = ppc_fma_value(cpu, a, c, b, single, subtract);
++
++    if (isnan(result)) {
++        if (!ppc_fma_nan(cpu, a, c, b, &result))
++            return false;
+     } else if (isinf(a) || isinf(b) || isinf(c)) {
+-        clear_fifr(cpu);
++        clear_fifr_i(cpu);
+     }
+ 
++    if (single && isnan(result))
++        result = (f64)(f32)result; /* a single keeps 23 fraction bits */
+     if (negative && !isnan(result))
+         result = -result;
+-    set_fprf(cpu, single ? classify_f32((f32)result) : classify_f64(result));
++    set_fprf_i(cpu, single ? classify_f32_i((f32)result) : classify_f64_i(result));
++    *output = result;
++    return true;
++}
++
++#if GX_FMA_DISPATCH
++static GX_GENERIC bool ppc_fma_generic(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
++                                       bool subtract, bool negative, f64* output) {
++    return ppc_fma_body(cpu, a, c, b, single, subtract, negative, output);
++}
++
++/* ppc_fma_body without the NaN branch; a NaN result reruns the generic code
++ * from the unchanged state (the value part has no side effects). */
++static GX_TARGET_FMA bool ppc_fma_fma3(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
++                                       bool subtract, bool negative, f64* output) {
++    f64 result = ppc_fma_value(cpu, a, c, b, single, subtract);
++    if (isnan(result))
++        return ppc_fma_generic(cpu, a, c, b, single, subtract, negative, output);
++    if (isinf(a) || isinf(b) || isinf(c))
++        clear_fifr_i(cpu);
++    if (negative)
++        result = -result;
++    set_fprf_i(cpu, single ? classify_f32_i((f32)result) : classify_f64_i(result));
+     *output = result;
+     return true;
+ }
++#endif
++
++bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
++             bool subtract, bool negative, f64* output) {
++#if GX_FMA_DISPATCH
++    if (gx_host_fma())
++        return ppc_fma_fma3(cpu, a, c, b, single, subtract, negative, output);
++    return ppc_fma_generic(cpu, a, c, b, single, subtract, negative, output);
++#else
++    return ppc_fma_body(cpu, a, c, b, single, subtract, negative, output);
++#endif
++}
+ 
+ f64 make_quiet(f64 value) {
+     return f64_value(f64_bits(value) | 0x0008000000000000ull);
+ }
+ 
+ f32 force_single(const CPUState* cpu, f64 value) {
+-    if (cpu->fpscr & FPSCR_NI_BIT) {
+-        u64 no_sign = f64_bits(value) & 0x7FFFFFFFFFFFFFFFull;
+-        if (no_sign < 0x3810000000000000ull) {
+-            u32 flushed = (u32)((f64_bits(value) & 0x8000000000000000ull) >> 32);
+-            return f32_value(flushed);
+-        }
+-    }
+-    return (f32)value;
++    return force_single_i(cpu, value);
+ }
+ 
+ f64 force_double(const CPUState* cpu, f64 d) {
+@@ -362,7 +535,7 @@ f64 force_double(const CPUState* cpu, f64 d) {
+     return d;
+ }
+ 
+-f64 force_25bit_c(f64 d) {
++static GX_FP_INLINE f64 force_25bit_c_i(f64 d) {
+     u64 integral = f64_bits(d);
+     u64 exponent = integral & 0x7FF0000000000000ull;
+     u64 fraction = integral & 0x000FFFFFFFFFFFFFull;
+@@ -370,7 +543,7 @@ f64 force_25bit_c(f64 d) {
+     if (exponent == 0 && fraction != 0) {
+         s64 keep_mask = (s64)0xFFFFFFFFF8000000ll;
+         u64 round = 0x8000000u;
+-        unsigned shift = leading_zeroes_u64(fraction) - 11u;
++        unsigned shift = leading_zeroes_u64_i(fraction) - 11u;
+         keep_mask >>= shift;
+         round >>= shift;
+         integral = (integral & (u64)keep_mask) + (integral & round);
+@@ -380,6 +553,10 @@ f64 force_25bit_c(f64 d) {
+     return f64_value(integral);
+ }
+ 
++f64 force_25bit_c(f64 d) {
++    return force_25bit_c_i(d);
++}
++
+ FPRes ni_add(CPUState* cpu, f64 a, f64 b) {
+     FPRes result = {a + b, 0};
+ 
+@@ -475,13 +652,30 @@ FPRes ni_div(CPUState* cpu, f64 a, f64 b) {
+     return result;
+ }
+ 
+-FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
++/* NaN result of ni_madd_msub (Dolphin's NI_madd_msub NaN handling). */
++static GX_FP_COLD FPRes ni_madd_msub_nan(CPUState* cpu, f64 a, f64 c, f64 b, FPRes result) {
++        if (is_snan(a) || is_snan(b) || is_snan(c)) {
++            result.exception = FPSCR_VXSNAN_BIT;
++            set_fp_exception(cpu, FPSCR_VXSNAN_BIT);
++        }
++        clear_fifr(cpu);
++        if (isnan(a)) { result.value = make_quiet(a); return result; }
++        if (isnan(b)) { result.value = make_quiet(b); return result; }
++        if (isnan(c)) { result.value = make_quiet(c); return result; }
++        result.exception = isnan(a * c) ? FPSCR_VXIMZ_BIT : FPSCR_VXISI_BIT;
++        set_fp_exception(cpu, result.exception);
++        result.value = f64_value(PPC_F64_QNAN_BITS);
++        return result;
++}
++
++/* The value part of NI_madd_msub: no FPSCR access. */
++static GX_FP_INLINE f64 ni_madd_msub_value(f64 a, f64 c, f64 b, bool sub, bool single) {
+     FPRes result = {0.0, 0};
+ 
+     if (!single) {
+         result.value = fma(a, c, sub ? -b : b);
+     } else {
+-        f64 c_round = force_25bit_c(c);
++        f64 c_round = force_25bit_c_i(c);
+         f64 b_sign = sub ? -b : b;
+         result.value = fma(a, c_round, b_sign);
+ 
+@@ -503,26 +697,24 @@ FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
+         }
+     }
+ 
+-    if (isnan(result.value)) {
+-        if (is_snan(a) || is_snan(b) || is_snan(c)) {
+-            result.exception = FPSCR_VXSNAN_BIT;
+-            set_fp_exception(cpu, FPSCR_VXSNAN_BIT);
+-        }
+-        clear_fifr(cpu);
+-        if (isnan(a)) { result.value = make_quiet(a); return result; }
+-        if (isnan(b)) { result.value = make_quiet(b); return result; }
+-        if (isnan(c)) { result.value = make_quiet(c); return result; }
+-        result.exception = isnan(a * c) ? FPSCR_VXIMZ_BIT : FPSCR_VXISI_BIT;
+-        set_fp_exception(cpu, result.exception);
+-        result.value = f64_value(PPC_F64_QNAN_BITS);
+-        return result;
+-    }
++    return result.value;
++}
++
++static GX_FP_INLINE FPRes ni_madd_msub_i(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
++    FPRes result = {ni_madd_msub_value(a, c, b, sub, single), 0};
++
++    if (isnan(result.value))
++        return ni_madd_msub_nan(cpu, a, c, b, result);
+ 
+     if (isinf(a) || isinf(b) || isinf(c))
+-        clear_fifr(cpu);
++        clear_fifr_i(cpu);
+     return result;
+ }
+ 
++FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
++    return ni_madd_msub_i(cpu, a, c, b, sub, single);
++}
++
+ bool fp_invalid_gated(const CPUState* cpu, const FPRes* res) {
+     return (cpu->fpscr & FPSCR_VE_BIT) != 0 && (res->exception & FPSCR_VX_ANY_MASK) != 0;
+ }
+@@ -765,34 +957,128 @@ void ppc_ps_div_op(CPUState* cpu, u8 d, u8 a, u8 b) {
+     set_fprf(cpu, classify_f32(ps0));
+ }
+ 
+-void ppc_ps_madd_op(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
+-                    bool subtract, bool negative) {
+-    f32 tmp0 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b], subtract, true).value);
+-    f32 tmp1 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], subtract, true).value);
++/* The three paired multiply-adds. ps_madds0/1 are ps_madd with frC's ps0 or
++ * ps1 used for both lanes and no subtract/negate.
++ *
++ * ps_madd_body is the previous code, lane by lane. ps_madd_fast is the same
++ * computation for the case where neither lane's fused result is a NaN: it
++ * computes both values first, touches no state, and returns false if either
++ * is a NaN, so the caller can run ps_madd_body from the unchanged state. With
++ * no NaN, NI_madd_msub's only side effect is clearing FI/FR when an input is
++ * infinite, and force_single reads only FPSCR[NI], which that leaves alone;
++ * so doing both clears before both roundings gives the same state. Keeping
++ * the NaN work out of the fast path leaves it without calls (Win64 would
++ * otherwise save XMM6-9 on every call). */
++static GX_FP_INLINE void ps_madd_body(CPUState* cpu, u8 d, f64 a0, f64 c0, f64 b0,
++                                      f64 a1, f64 c1, f64 b1,
++                                      bool subtract, bool negative) {
++    f32 tmp0 = force_single_i(cpu, ni_madd_msub_i(cpu, a0, c0, b0, subtract, true).value);
++    f32 tmp1 = force_single_i(cpu, ni_madd_msub_i(cpu, a1, c1, b1, subtract, true).value);
+     f32 ps0 = (negative && !isnan(tmp0)) ? -tmp0 : tmp0;
+     f32 ps1 = (negative && !isnan(tmp1)) ? -tmp1 : tmp1;
+-    ps_write_both(cpu, d, ps0, ps1);
+-    set_fprf(cpu, classify_f32(ps0));
++    cpu->fpr[d] = (f64)ps0;
++    cpu->ps1[d] = (f64)ps1;
++    set_fprf_i(cpu, classify_f32_i(ps0));
++}
++
++static GX_FP_INLINE bool ps_madd_fast(CPUState* cpu, u8 d, f64 a0, f64 c0, f64 b0,
++                                      f64 a1, f64 c1, f64 b1,
++                                      bool subtract, bool negative) {
++    f64 r0 = ni_madd_msub_value(a0, c0, b0, subtract, true);
++    f64 r1 = ni_madd_msub_value(a1, c1, b1, subtract, true);
++    if (isnan(r0) || isnan(r1))
++        return false;
++    if (isinf(a0) || isinf(b0) || isinf(c0) || isinf(a1) || isinf(b1) || isinf(c1))
++        clear_fifr_i(cpu);
++    f32 tmp0 = force_single_i(cpu, r0);
++    f32 tmp1 = force_single_i(cpu, r1);
++    f32 ps0 = (negative && !isnan(tmp0)) ? -tmp0 : tmp0;
++    f32 ps1 = (negative && !isnan(tmp1)) ? -tmp1 : tmp1;
++    cpu->fpr[d] = (f64)ps0;
++    cpu->ps1[d] = (f64)ps1;
++    set_fprf_i(cpu, classify_f32_i(ps0));
++    return true;
++}
++
++static GX_FP_INLINE void ps_madd_op_body(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
++                                         bool subtract, bool negative) {
++    ps_madd_body(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
++                 cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], subtract, negative);
++}
++
++static GX_FP_INLINE void ps_madds0_body(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    ps_madd_body(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
++                 cpu->ps1[a], cpu->fpr[c], cpu->ps1[b], false, false);
++}
++
++static GX_FP_INLINE void ps_madds1_body(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    ps_madd_body(cpu, d, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b],
++                 cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], false, false);
++}
++
++#if GX_FMA_DISPATCH
++static GX_GENERIC void ps_madd_op_generic(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
++                                          bool subtract, bool negative) {
++    ps_madd_op_body(cpu, d, a, c, b, subtract, negative);
++}
++static GX_GENERIC void ps_madds0_generic(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    ps_madds0_body(cpu, d, a, c, b);
++}
++static GX_GENERIC void ps_madds1_generic(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    ps_madds1_body(cpu, d, a, c, b);
++}
++/* FMA3 variants: the fast path, and the generic code (the previous code) for
++ * an instruction with a NaN lane. */
++static GX_TARGET_FMA void ps_madd_op_fma3(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
++                                          bool subtract, bool negative) {
++    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
++                      cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], subtract, negative))
++        ps_madd_op_generic(cpu, d, a, c, b, subtract, negative);
++}
++static GX_TARGET_FMA void ps_madds0_fma3(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
++                      cpu->ps1[a], cpu->fpr[c], cpu->ps1[b], false, false))
++        ps_madds0_generic(cpu, d, a, c, b);
++}
++static GX_TARGET_FMA void ps_madds1_fma3(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b],
++                      cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], false, false))
++        ps_madds1_generic(cpu, d, a, c, b);
++}
++#endif
++
++void ppc_ps_madd_op(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
++                    bool subtract, bool negative) {
++#if GX_FMA_DISPATCH
++    if (gx_host_fma())
++        ps_madd_op_fma3(cpu, d, a, c, b, subtract, negative);
++    else
++        ps_madd_op_generic(cpu, d, a, c, b, subtract, negative);
++#else
++    ps_madd_op_body(cpu, d, a, c, b, subtract, negative);
++#endif
+ }
+ 
+ void ppc_ps_madds0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
+-    f32 ps0 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b], false, true).value);
+-    f32 ps1 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->ps1[a], cpu->fpr[c], cpu->ps1[b], false, true).value);
+-    ps_write_both(cpu, d, ps0, ps1);
+-    set_fprf(cpu, classify_f32(ps0));
++#if GX_FMA_DISPATCH
++    if (gx_host_fma())
++        ps_madds0_fma3(cpu, d, a, c, b);
++    else
++        ps_madds0_generic(cpu, d, a, c, b);
++#else
++    ps_madds0_body(cpu, d, a, c, b);
++#endif
+ }
+ 
+ void ppc_ps_madds1(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
+-    f32 ps0 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b], false, true).value);
+-    f32 ps1 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], false, true).value);
+-    ps_write_both(cpu, d, ps0, ps1);
+-    set_fprf(cpu, classify_f32(ps0));
++#if GX_FMA_DISPATCH
++    if (gx_host_fma())
++        ps_madds1_fma3(cpu, d, a, c, b);
++    else
++        ps_madds1_generic(cpu, d, a, c, b);
++#else
++    ps_madds1_body(cpu, d, a, c, b);
++#endif
+ }
+ 
+ void ppc_ps_sum0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
+diff --git a/Source/Core/Common/DynamicLibrary.cpp b/Source/Core/Common/DynamicLibrary.cpp
+index ca6c17be6dd93d13fccc5389191e2ee41c177ca7..3094fff875b045cd1b7a44d42ccfcf097e7b4faf 100644
+--- a/Source/Core/Common/DynamicLibrary.cpp
++++ b/Source/Core/Common/DynamicLibrary.cpp
+@@ -6,6 +6,7 @@
+ #include <cstring>
+ 
+ #include <fmt/format.h>
++#include "Common/StringUtil.h"
+ 
+ #ifdef _WIN32
+ #include <windows.h>
+@@ -80,7 +81,9 @@ std::string DynamicLibrary::GetVersionedFilename(const char* libname, int major,
+ bool DynamicLibrary::Open(const char* filename)
+ {
+ #ifdef _WIN32
+-  m_handle = reinterpret_cast<void*>(LoadLibraryA(filename));
++  // Callers pass UTF-8 paths (Dolphin's File functions use StringToPath), so convert to
++  // UTF-16 before LoadLibrary: LoadLibraryA would read them in the ANSI code page.
++  m_handle = reinterpret_cast<void*>(LoadLibraryW(StringToPath(filename).c_str()));
+ #else
+   m_handle = dlopen(filename, RTLD_NOW);
+ #endif
+diff --git a/Source/Core/Core/CMakeLists.txt b/Source/Core/Core/CMakeLists.txt
+index f30654ce5d07c00a821e7e9481b8aad218f2bfd0..59211e46bb1a6bb0389e99e1b053c6be88622a28 100644
+--- a/Source/Core/Core/CMakeLists.txt
++++ b/Source/Core/Core/CMakeLists.txt
+@@ -615,7 +615,14 @@ add_library(core
+   PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
+   PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+   PowerPC/StaticRecomp/StaticRecompCore.h
++  PowerPC/StaticRecomp/StaticRecompCoverage.cpp
++  PowerPC/StaticRecomp/StaticRecompCoverage.h
+   PowerPC/StaticRecomp/StaticRecompModuleSource.h
++  PowerPC/StaticRecomp/StaticRecompOverlayABI.h
++  PowerPC/StaticRecomp/StaticRecompHle.cpp
++  PowerPC/StaticRecomp/StaticRecompHle.h
++  PowerPC/StaticRecomp/StaticRecompOverlays.cpp
++  PowerPC/StaticRecomp/StaticRecompOverlays.h
+   PowerPC/StaticRecomp/StaticRecompLockstep.cpp
+   PowerPC/StaticRecomp/StaticRecompLockstep.h
+   PowerPC/StaticRecomp/StaticRecompLockstep_Trampolines.cpp
+diff --git a/Source/Core/Core/Config/GraphicsSettings.cpp b/Source/Core/Core/Config/GraphicsSettings.cpp
+index fb7f6a872b8c959d49ba4816ba85f527376d9eae..17ca5d9c0fe9afdccca93bb321b632817b5b0311 100644
+--- a/Source/Core/Core/Config/GraphicsSettings.cpp
++++ b/Source/Core/Core/Config/GraphicsSettings.cpp
+@@ -212,6 +212,8 @@ const Info<u32> GFX_HACK_MISSING_COLOR_VALUE{{System::GFX, "Hacks", "MissingColo
+                                              0xFFFFFFFF};
+ const Info<bool> GFX_HACK_FAST_TEXTURE_SAMPLING{{System::GFX, "Hacks", "FastTextureSampling"},
+                                                 true};
++const Info<bool> GFX_HACK_INDIRECT_TEXEL_CENTER{{System::GFX, "Hacks", "IndirectTexelCenter"},
++                                                false};
+ #ifdef __APPLE__
+ const Info<bool> GFX_HACK_NO_MIPMAPPING{{System::GFX, "Hacks", "NoMipmapping"}, false};
+ #endif
+diff --git a/Source/Core/Core/Config/GraphicsSettings.h b/Source/Core/Core/Config/GraphicsSettings.h
+index 831e04422b8db25c6e2dd6d0b27493c358f9cf5f..c25da5ce537b50b1fcb8fa80ce4d1ba461d199b1 100644
+--- a/Source/Core/Core/Config/GraphicsSettings.h
++++ b/Source/Core/Core/Config/GraphicsSettings.h
+@@ -183,6 +183,7 @@ extern const Info<bool> GFX_HACK_VERTEX_ROUNDING;
+ extern const Info<bool> GFX_HACK_VI_SKIP;
+ extern const Info<u32> GFX_HACK_MISSING_COLOR_VALUE;
+ extern const Info<bool> GFX_HACK_FAST_TEXTURE_SAMPLING;
++extern const Info<bool> GFX_HACK_INDIRECT_TEXEL_CENTER;
+ #ifdef __APPLE__
+ extern const Info<bool> GFX_HACK_NO_MIPMAPPING;
+ #endif
+diff --git a/Source/Core/Core/HW/EXI/EXI.cpp b/Source/Core/Core/HW/EXI/EXI.cpp
+index ba3e88f80d24e46125a6609f3f06d2d962ba3c58..1d8bd6cc72bdb691ed88d32f48a7e705e6a869bf 100644
+--- a/Source/Core/Core/HW/EXI/EXI.cpp
++++ b/Source/Core/Core/HW/EXI/EXI.cpp
+@@ -130,7 +130,9 @@ void ExpansionInterfaceManager::Init(const Sram* override_sram)
+     const u32 rtc_bias = sram.settings.rtc_bias;
+     const u32 sram_language = static_cast<u32>(sram.settings.language);
+     const u64 format_time =
+-        Common::Timer::GetLocalTimeSinceJan1970() - ExpansionInterface::CEXIIPL::GC_EPOCH;
++        (CEXIIPL::GetReplayClock() != 0 ? CEXIIPL::GetReplayClock() :
++                                          Common::Timer::GetLocalTimeSinceJan1970()) -
++        ExpansionInterface::CEXIIPL::GC_EPOCH;
+ 
+     for (u32 i = 0; i < MAX_EXI_CHANNELS; i++)
+     {
+diff --git a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp
+index 7bb21ca7b706a9f77314f6f7b046805e7ce6295f..e2074bbe3f76b0c5b72093b1a07d335f3dfc962c 100644
+--- a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp
++++ b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp
+@@ -398,6 +398,18 @@ void CEXIIPL::TransferByte(u8& data)
+   }
+ }
+ 
++static u64 s_replay_clock_start = 0;
++
++void CEXIIPL::SetReplayClock(u64 start_time)
++{
++  s_replay_clock_start = start_time;
++}
++
++u64 CEXIIPL::GetReplayClock()
++{
++  return s_replay_clock_start;
++}
++
+ u32 CEXIIPL::GetEmulatedTime(Core::System& system, u32 epoch)
+ {
+   u64 ltime = 0;
+@@ -417,6 +429,11 @@ u32 CEXIIPL::GetEmulatedTime(Core::System& system, u32 epoch)
+     // let's keep time moving forward, regardless of what it starts at
+     ltime += system.GetCoreTiming().GetTicks() / system.GetSystemTimers().GetTicksPerSecond();
+   }
++  else if (s_replay_clock_start != 0)
++  {
++    ltime = s_replay_clock_start +
++            system.GetCoreTiming().GetTicks() / system.GetSystemTimers().GetTicksPerSecond();
++  }
+   else
+   {
+     ASSERT(!Core::WantsDeterminism());
+diff --git a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h
+index 998362129399f341c27f8bf3be614357a8cbfa99..5cb53d7b03ca59e85f00c1c45977ca1152c9f663 100644
+--- a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h
++++ b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h
+@@ -27,6 +27,11 @@ public:
+   static constexpr u32 GC_EPOCH = 0x386D4380;  // 2000-01-01 00:00:00
+ 
+   static u32 GetEmulatedTime(Core::System& system, u32 epoch);
++
++  // Runs the clock from emulated time instead of the host's, starting at this Unix time, so
++  // that replays repeat exactly. Zero (the default) follows the host. Set before booting.
++  static void SetReplayClock(u64 start_time);
++  static u64 GetReplayClock();
+   static u64 NetPlay_GetEmulatedTime();
+ 
+   static void Descrambler(u8* data, u32 size);
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+index e3581cc9386ed6e9485993b7f7231f65a0cd239b..326840703d7a28208ca685a3999c69bbd84c7c97 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+@@ -4,10 +4,12 @@
+ #include "Core/PowerPC/StaticRecomp/StaticRecompCore.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <sstream>
++#include <thread>
+ 
+ #include "Common/Config/Config.h"
+ #include "Common/DynamicLibrary.h"
+@@ -16,6 +18,7 @@
+ #include "Core/Config/MainSettings.h"
+ #include "Core/Config/StaticRecompSettings.h"
+ #include "Core/Config/ConfigManager.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompHle.h"
+ #include "Core/PowerPC/StaticRecomp/StaticRecompLockstep.h"
+ #include "Core/System.h"
+ 
+@@ -129,11 +132,65 @@ bool StaticRecompCore::ShouldYieldAt(u32 address)
+   if (m_host_call_passthrough && m_host_call_passthrough_pc == address)
+   {
+     m_host_call_passthrough = false;
++    RecordJitBlock(address);
+     return false;
+   }
+   if (m_module_active && DispatchableAt(address))
+     return true;
+-  return IsHostCallAddress(address);
++  if (IsHostCallAddress(address))
++    return true;
++  RecordJitBlock(address);
++  return false;
++}
++
++// The fallback JIT never links blocks, so its dispatcher asks ShouldYieldAt
++// before every block. A block is counted twice when it is first compiled,
++// because the dispatcher runs again afterwards.
++void StaticRecompCore::RecordJitBlock(u32 address)
++{
++  ++m_jit_blocks;
++  if (!m_coverage.IsEnabled() && !StaticRecompCoverage::IsNativeRequired())
++    return;
++
++  StaticRecompMiss reason = StaticRecompMiss::Uncovered;
++  const int chunk = ChunkIndexOf(address);
++  if (IsForcedFallbackAddress(address))
++    reason = StaticRecompMiss::ForcedFallback;
++  else if (IsHostCallAddress(address))
++    reason = StaticRecompMiss::HostCall;
++  else if (chunk >= 0 ||
++           (m_overlays.IsLoaded() && m_overlays.Find(address, m_system.GetPPCState().msr.Hex, m_guest.ram,
++                                         m_guest.ram_size) == StaticRecompOverlays::Lookup::Mismatch))
++    reason = StaticRecompMiss::ChunkMismatch;
++  else if (address < m_guest.ram_size && ChunkIndexOf(address | 0x80000000u) >= 0)
++    reason = StaticRecompMiss::RealMode;
++  RecordFallback(address, reason);
++}
++
++std::string StaticRecompCore::DescribeMiss(u32 address) const
++{
++  std::string text;
++  if (const std::string place = m_overlays.Describe(address); !place.empty())
++    text += " in " + place;
++  char registers[64];
++  std::snprintf(registers, sizeof(registers), ", last native code 0x%08X, LR 0x%08X",
++                m_last_native_pc, m_guest.lr);
++  text += registers;
++  if (const std::string caller = m_overlays.Describe(m_guest.lr); !caller.empty())
++    text += " (" + caller + ")";
++  return text;
++}
++
++bool StaticRecompCore::StopAtMiss(const CPU::State* state)
++{
++  const u32 pc = m_system.GetPPCState().pc;
++  if (!StaticRecompCoverage::IsNativeRequired() || !m_module_active || m_host_call_passthrough ||
++      DispatchableAt(pc))
++    return false;
++  RecordJitBlock(pc);
++  while (*state == CPU::State::Running)
++    std::this_thread::sleep_for(std::chrono::milliseconds(1));
++  return true;
+ }
+ 
+ StaticRecompCore::StaticRecompCore(Core::System& system, StaticRecompModuleSource module_source)
+@@ -148,6 +205,9 @@ void StaticRecompCore::Init()
+   g_static_recomp_core = this;
+   RefreshConfig();
+   m_collect_dispatch_samples = std::getenv("STATICRECOMP_DISPATCH_SAMPLES") != nullptr;
++  const char* native_spr = std::getenv("STATICRECOMP_NATIVE_SPR");
++  m_native_spr = StaticRecompCoverage::IsNativeRequired() ||
++                 (native_spr && *native_spr != '\0' && *native_spr != '0');
+   const char* fallback_override = std::getenv("STATICRECOMP_FALLBACK_RANGES");
+   std::istringstream fallback_ranges(fallback_override ? fallback_override :
+                                                          Config::Get(Config::MAIN_STATICRECOMP_FALLBACK_RANGES));
+@@ -171,8 +231,8 @@ void StaticRecompCore::Init()
+   m_guest.external_read32 = HookExternalRead32;
+   m_guest.external_write32 = HookExternalWrite32;
+   m_guest.external_pointer = HookExternalPointer;
+-  m_guest.spr_read = HookSPRRead;
+-  m_guest.spr_write = HookSPRWrite;
++  m_guest.spr_read = HookGuestSPRRead;
++  m_guest.spr_write = HookGuestSPRWrite;
+   m_guest.cache_control = HookCacheControl;
+   m_guest.instruction_fallback = HookInstructionFallback;
+   m_guest.host_call = m_module_source.host_call ? HookHostCall : nullptr;
+@@ -203,12 +263,17 @@ void StaticRecompCore::Shutdown()
+   g_static_recomp_core = nullptr;
+   std::fprintf(stderr,
+                "[staticrecomp] shutdown: native=%llu fallback=%llu native_exc=%llu hook_fb=%llu "
+-               "smc_failed=%u verifications=%llu reverify_events=%llu bursts=%llu cycles=%llu\n",
++               "smc_failed=%u verifications=%llu reverify_events=%llu bursts=%llu cycles=%llu "
++               "jit_blocks=%llu hook_interp=%llu\n",
+                (unsigned long long)m_native_dispatches, (unsigned long long)m_fallback_steps,
+                (unsigned long long)m_native_exceptions,
+                (unsigned long long)m_hook_fallback_instructions, m_failed_chunks,
+                (unsigned long long)m_verifications, (unsigned long long)m_reverify_events,
+-               (unsigned long long)m_bursts, (unsigned long long)m_charged_cycles);
++               (unsigned long long)m_bursts, (unsigned long long)m_charged_cycles,
++               (unsigned long long)m_jit_blocks, (unsigned long long)m_hook_interpreted);
++  m_overlays.PrintStats();
++  StaticRecompHle::PrintStats();
++  m_coverage.Finish(m_charged_cycles);
+   std::vector<std::pair<u32, u64>> dispatch_samples(m_dispatch_samples.begin(),
+                                                     m_dispatch_samples.end());
+   std::sort(dispatch_samples.begin(), dispatch_samples.end(),
+@@ -229,6 +294,7 @@ void StaticRecompCore::Shutdown()
+   m_lockstep_verifier.reset();
+   m_block_cache.Shutdown();
+   m_module = nullptr;
++  m_overlays.Unload();
+   if (m_library.IsOpen())
+     m_library.Close();
+ 
+@@ -341,6 +407,19 @@ void StaticRecompCore::LoadModule()
+ 
+   std::fprintf(stderr, "[staticrecomp] module loaded: %s entry=0x%08X\n", path.c_str(),
+                desc->entry_point);
++  m_overlays.Load(desc->game_id);
++  const auto set_hle_hook = [](void* symbol, const char* library) {
++    StaticRecompHle::Attach(reinterpret_cast<StaticRecompHle::SetHook>(symbol), library);
++  };
++  set_hle_hook(m_library.IsOpen() ? m_library.GetSymbolAddress("ppc_set_hle_hook") : nullptr,
++               "the recompiled module");
++  if (m_overlays.IsLoaded())
++    set_hle_hook(m_overlays.GetSymbol("ppc_set_hle_hook"), "the overlay library");
++  m_overlays.SetWriteCallback([this](u32 address, u32 length) {
++    auto& ppc = m_system.GetPPCState();
++    for (u32 line = address & ~31u; line < address + length; line += 32)
++      ppc.iCache.Invalidate(m_system.GetMemory(), m_system.GetJitInterface(), line);
++  });
+   NOTICE_LOG_FMT(POWERPC,
+                  "StaticRecomp: loaded module '{}' (game_id={} entry=0x{:08X} "
+                  "code_ranges={} smc_ranges={})",
+@@ -348,10 +427,17 @@ void StaticRecompCore::LoadModule()
+                  desc->num_smc_ranges);
+ }
+ 
++void StaticRecompCore::OnExecutableReloaded()
++{
++  ClearCache();
++  m_overlays.PatchMain(m_guest.ram, m_guest.ram_size);
++}
++
+ void StaticRecompCore::ClearCache()
+ {
+   if (m_fallback_jit)
+     m_fallback_jit->ClearCache();
++  m_overlays.Reset();
+ 
+   if (!m_module)
+     return;
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
+index d084fea634a662590dda61faed30b0a1523771bb..ade6856d6733227dd39d5547e2bdf9ec6c6d57b0 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
+@@ -10,10 +10,13 @@
+ 
+ #include "Common/CommonTypes.h"
+ #include "Common/DynamicLibrary.h"
++#include "Core/HW/CPU.h"
+ #include "Core/PowerPC/JitCommon/JitBase.h"
+ #include "Core/PowerPC/JitCommon/JitCache.h"
+ #include "Core/PowerPC/StaticRecomp/StaticRecompABI.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompCoverage.h"
+ #include "Core/PowerPC/StaticRecomp/StaticRecompModuleSource.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompOverlays.h"
+ 
+ namespace Core
+ {
+@@ -55,6 +58,8 @@ public:
+   bool FastDispatchableAt(u32 address);
+   bool IsHostCallAddress(u32 address) const;
+   bool ShouldYieldAt(u32 address);
++  // The main executable was written to RAM again while the core runs.
++  void OnExecutableReloaded();
+ 
+   void ClearCache() override;
+   void Jit(u32 em_address) override {}
+@@ -130,6 +135,24 @@ private:
+   bool ResolveRuntimeAddress(u32 linked_address, u32* runtime_address) const;
+   u32 TranslateRelAddress(u32 linked_address);
+   void RefreshRelSections();
++  // m_guest.msr is current only inside a burst, ppc.msr only outside of one.
++  bool OverlayDispatchableAt(u32 address, u32 msr)
++  {
++    return m_overlays.IsLoaded() &&
++           m_overlays.Find(address, msr, m_guest.ram, m_guest.ram_size) ==
++               StaticRecompOverlays::Lookup::Dispatchable;
++  }
++  void RecordJitBlock(u32 address);
++  std::string DescribeMiss(u32 address) const;
++  // --no-fallback: waits for the stop instead of running code that isn't native.
++  bool StopAtMiss(const CPU::State* state);
++  void RecordFallback(u32 address, StaticRecompMiss reason)
++  {
++    if (StaticRecompCoverage::IsNativeRequired())
++      m_coverage.ReportMiss(address, reason, DescribeMiss(address));
++    if (m_coverage.IsEnabled())
++      m_coverage.Record(address, reason, m_guest.ram, m_guest.ram_size);
++  }
+ 
+   static void SetPPCStateFromGuestState(const CPUState& s, PowerPC::PowerPCState& ppc);
+ 
+@@ -137,6 +160,9 @@ private:
+   // full sync at every native-burst boundary.
+   void SyncIn();   // Dolphin PowerPCState -> m_guest
+   void SyncOut();  // m_guest -> Dolphin PowerPCState
++  void RefreshGuestTimebase();
++  // Runs mfspr/mtspr without the interpreter. False when it has to do it.
++  bool ExecuteSprMove(u32 raw, u32 cia);
+   void AdvanceGuestTimebase(u64 cpu_cycles);
+ 
+   // CPUState hooks (module -> chassis environment). `cpu->external_user_data`
+@@ -148,6 +174,12 @@ private:
+   static void* HookExternalPointer(CPUState* cpu, u32 ea, u32 size);
+   static u32 HookSPRRead(CPUState* cpu, u16 spr, u32 cia);
+   static void HookSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia);
++  // The same accesses made by generated code in the middle of a dispatch:
++  // they bring Dolphin's time up to date first, like ExecuteSprMove.
++  static u32 HookGuestSPRRead(CPUState* cpu, u16 spr, u32 cia);
++  static void HookGuestSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia);
++  void BeginGuestSprAccess(u32 cia);
++  void EndGuestSprAccess(u32 cia);
+   static void HookCacheControl(CPUState* cpu, u8 operation, u32 ea, u32 cia);
+   static void HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia);
+   static bool HookHostCall(CPUState* cpu, u32 address);
+@@ -168,11 +200,17 @@ private:
+   u32 m_host_call_passthrough_pc = 0;
+   bool m_host_call_passthrough = false;
+   std::unique_ptr<JitBase> m_fallback_jit;
++  StaticRecompCoverage m_coverage;
++  StaticRecompOverlays m_overlays;
+ 
+   u64 m_native_dispatches = 0;
+-  u64 m_fallback_steps = 0;
++  u64 m_fallback_steps = 0;  // interpreter steps only; JIT blocks are counted below
++  u64 m_jit_blocks = 0;      // blocks entered in the fallback JIT
++  u32 m_last_native_pc = 0;
+   u64 m_native_exceptions = 0;
+   u64 m_hook_fallback_instructions = 0;
++  u64 m_hook_interpreted = 0;  // the part of them that ran in the interpreter
++  bool m_native_spr = false;   // opt-in: STATICRECOMP_NATIVE_SPR=1
+   u64 m_timebase_cycle_remainder = 0;
+   std::unordered_map<u32, u64> m_dispatch_samples;
+   u64 m_bursts = 0;          // SyncIn..SyncOut native runs (diagnostic)
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
+index 7b3d845cee6f7173d7a722b9a0232506ef76dd14..7b5a95da3f50feb73558000cb889ca0abd05af24 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
+@@ -325,9 +325,54 @@ void StaticRecompCore::HookSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia)
+     system.GetMMU().DBATUpdated();
+ }
+ 
++// Generated code calls these through ppc_mfspr/ppc_mtspr in the middle of a
++// dispatch. Same order as ExecuteSprMove: the cycles charged so far go to
++// Dolphin first (DEC and the time base depend on them), the access runs, then
++// the guest time base is reloaded. The generated code charges the
++// instruction's own cost after the call.
++void StaticRecompCore::BeginGuestSprAccess(u32 cia)
++{
++  auto& ppc = m_system.GetPPCState();
++  ppc.downcount += static_cast<int>(m_guest.downcount);
++  m_guest.downcount = 0;
++  PropagateGuestMSR();
++  ppc.pc = cia;
++  ppc.npc = cia + 4u;
++  // Side effects outside the RAM journal: not safe to re-run on the shadow.
++  if (m_lockstep_verifier->m_ls_journaling)
++    m_lockstep_verifier->m_ls_fallback_seen = true;
++}
++
++void StaticRecompCore::EndGuestSprAccess(u32 cia)
++{
++  auto& ppc = m_system.GetPPCState();
++  ppc.pc = cia + 4u;
++  ppc.npc = cia + 4u;
++  RefreshGuestTimebase();
++}
++
++u32 StaticRecompCore::HookGuestSPRRead(CPUState* cpu, u16 spr, u32 cia)
++{
++  auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
++  core->BeginGuestSprAccess(cia);
++  const u32 value = HookSPRRead(cpu, spr, cia);
++  core->EndGuestSprAccess(cia);
++  return value;
++}
++
++void StaticRecompCore::HookGuestSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia)
++{
++  auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
++  core->BeginGuestSprAccess(cia);
++  HookSPRWrite(cpu, spr, value, cia);
++  core->EndGuestSprAccess(cia);
++}
++
+ void StaticRecompCore::HookCacheControl(CPUState* cpu, u8 operation, u32 ea, u32 cia)
+ {
+   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
++  if (core->m_lockstep_verifier->m_ls_journaling)
++    core->m_lockstep_verifier->m_ls_fallback_seen = true;
+   ea = core->TranslateRelAddress(ea);
+   core->PropagateGuestMSR();
+   auto& ppc = core->m_system.GetPPCState();
+@@ -362,6 +407,74 @@ void StaticRecompCore::HookCacheControl(CPUState* cpu, u8 operation, u32 ea, u32
+   }
+ }
+ 
++bool StaticRecompCore::ExecuteSprMove(u32 raw, u32 cia)
++{
++  const u32 xo = (raw >> 1) & 0x3FFu;
++  const bool write = xo == 467u;
++  // With MSR.PR set this can raise a program exception: leave it to the interpreter.
++  if ((raw >> 26) != 31u || (!write && xo != 339u) || (m_guest.msr & 0x4000u) != 0)
++    return false;
++  const u32 reg = (raw >> 21) & 31u;
++  const u16 spr = static_cast<u16>(((raw >> 16) & 31u) | ((raw >> 6) & 0x3E0u));
++  // These live in CPUState. Generated code handles them itself.
++  switch (spr)
++  {
++  case SPR_XER:
++  case SPR_LR:
++  case SPR_CTR:
++  case SPR_SRR0:
++  case SPR_SRR1:
++  case SPR_TL:
++  case SPR_TU:
++  case SPR_EAR:
++  case SPR_HID2:
++    return false;
++  default:
++    if (spr >= SPR_GQR0 && spr < SPR_GQR0 + 8)
++      return false;
++    break;
++  }
++
++  // Same order as SyncOut, SingleStepInner and SyncIn: pending cycles first
++  // (DEC and the timebase depend on them), this instruction's cost last.
++  auto& ppc = m_system.GetPPCState();
++  ppc.downcount += static_cast<int>(m_guest.downcount);
++  m_guest.downcount = 0;
++  PropagateGuestMSR();
++  ppc.pc = cia;
++  if (write)
++  {
++    const u32 value = m_guest.gpr[reg];
++    if (spr == SPR_DSISR)
++      m_guest.dsisr = value;
++    else if (spr == SPR_DAR)
++      m_guest.dar = value;
++    else
++      HookSPRWrite(&m_guest, spr, value, cia);
++  }
++  else if (spr == SPR_DSISR)
++  {
++    m_guest.gpr[reg] = m_guest.dsisr;
++  }
++  else if (spr == SPR_DAR)
++  {
++    m_guest.gpr[reg] = m_guest.dar;
++  }
++  else
++  {
++    m_guest.gpr[reg] = HookSPRRead(&m_guest, spr, cia);
++  }
++  ppc.pc = cia + 4u;
++  ppc.npc = cia + 4u;
++  m_guest.pc = cia + 4u;
++
++  const u32 cycles = write ? 2u : 1u;
++  PowerPC::UpdatePerformanceMonitor(cycles, 0, 0, ppc);
++  ppc.downcount -= static_cast<int>(cycles);
++  RefreshGuestTimebase();
++  return true;
++}
++
+ void StaticRecompCore::HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia)
+ {
+   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+@@ -405,6 +518,12 @@ void StaticRecompCore::HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia)
+     }
+   }
+ 
++  if (core->m_native_spr && core->ExecuteSprMove(raw, cia))
++    return;
++
++  ++core->m_hook_interpreted;
++  core->RecordFallback(cia, StaticRecompMiss::InterpretedOpcode);
++
+   // The recompiled segment resumes via the dispatcher at the PC this leaves
+   // behind, so this must execute exactly the instruction at cia via
+   // Dolphin's interpreter and hand the register state back.
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+index d91ec2dc1985c9aaa7e29ff2b99e01120caf4b7e..5cfa4a7a8add30b558706a447c151dbaa103e27d 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+@@ -79,12 +79,19 @@ void StaticRecompCore::Run()
+     {
+       lookup_index = static_cast<int>((m_lookup_ram_size >> 2) + ((address - 0x90000000u) >> 2));
+     }
+-    if (lookup_index < 0 || lookup_index >= static_cast<int>(m_chunk_lookup_table.size()))
++    if (lookup_index < 0)
++      return OverlayDispatchableAt(address, m_guest.msr);
++    if (lookup_index >= static_cast<int>(m_chunk_lookup_table.size()))
+       return false;
+     const int chunk = m_chunk_lookup_table[lookup_index];
+-    return chunk >= 0 && m_chunk_state[chunk] == CHUNK_VERIFIED;
++    if (chunk < 0)
++      return OverlayDispatchableAt(address, m_guest.msr);
++    return m_chunk_state[chunk] == CHUNK_VERIFIED ||
++           (m_chunk_state[chunk] == CHUNK_FAILED && OverlayDispatchableAt(address, m_guest.msr));
+   };
+ 
++  m_overlays.PatchMain(m_guest.ram, m_guest.ram_size);
++
+   const std::string initial_game_id = SConfig::GetInstance().GetGameID();
+   const auto after_mtmsr = [this](u32 pc) {
+     if (pc < 4u || (pc & 3u) != 0)
+@@ -155,7 +162,10 @@ void StaticRecompCore::Run()
+           if (m_has_rel_modules)
+             ResolveNativeAddress(runtime_dispatch_address, &linked_dispatch_address, nullptr);
+           m_guest.pc = linked_dispatch_address;
+-          m_module->dispatch(&m_guest, linked_dispatch_address);
++          m_last_native_pc = runtime_dispatch_address;
++          if (!m_overlays.Dispatch(&m_guest, runtime_dispatch_address) &&
++              !m_module->dispatch(&m_guest, linked_dispatch_address))
++            RecordFallback(runtime_dispatch_address, StaticRecompMiss::Uncovered);
+           if (m_has_rel_modules)
+             m_guest.pc = TranslateRelAddress(m_guest.pc);
+           ++m_native_dispatches;
+@@ -165,6 +175,11 @@ void StaticRecompCore::Run()
+             m_lockstep_verifier->Verify(m_guest);
+           }
+ 
++          // Memory accesses in real-mode code set Dolphin's MSR to "translation
++          // off". Not every hook updates it, so don't leave it like that.
++          if (runtime_dispatch_address < 0x80000000u)
++            PropagateGuestMSR();
++
+           // Flush the module's per-block cycle charges into Dolphin's
+           // downcount. A dispatch that charged nothing (PC-switch default,
+           // pure embedded data) still costs 1 so the burst always makes
+@@ -244,17 +259,26 @@ void StaticRecompCore::Run()
+         // interrupts are delivered at slice start, as in Interpreter::Run.
+         if (m_module_active && IsForcedFallbackAddress(ppc.pc))
+         {
++          RecordFallback(ppc.pc, StaticRecompMiss::ForcedFallback);
+           ppc.downcount -= interpreter.SingleStepInner();
+           ++m_fallback_steps;
+         }
++        else if (StopAtMiss(state_ptr))
++        {
++          break;
++        }
+         else if (m_fallback_jit)
+         {
++          const u64 start_ticks = m_coverage.IsEnabled() ? core_timing.GetTicks() : 0;
+           m_fallback_jit->Run();
++          if (m_coverage.IsEnabled())
++            m_coverage.AddFallbackCycles(core_timing.GetTicks() - start_ticks);
+         }
+         else
+         {
+           do
+           {
++            RecordFallback(ppc.pc, StaticRecompMiss::Uncovered);
+             ppc.downcount -= interpreter.SingleStepInner();
+             ++m_fallback_steps;
+           } while (!(m_module_active && DispatchableAt(ppc.pc)) &&
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+index 491c57ef3a471a5d3640334b479b38a43947f045..f122521d748d4d7a75e75591e55f9a713b3eba6e 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+@@ -220,7 +220,10 @@ bool StaticRecompCore::FastDispatchableAt(u32 address)
+   if (IsForcedFallbackAddress(address))
+     return false;
+   const int index = ChunkIndexOf(address);
+-  return index >= 0 && m_chunk_state[index] == CHUNK_VERIFIED;
++  if (index < 0)
++    return OverlayDispatchableAt(address, m_guest.msr);
++  return m_chunk_state[index] == CHUNK_VERIFIED ||
++         (m_chunk_state[index] == CHUNK_FAILED && OverlayDispatchableAt(address, m_guest.msr));
+ }
+ 
+ bool StaticRecompCore::DispatchableAt(u32 address)
+@@ -229,10 +232,11 @@ bool StaticRecompCore::DispatchableAt(u32 address)
+     return false;
+   const int index = ChunkIndexOf(address);
+   if (index < 0)
+-    return false;
++    return OverlayDispatchableAt(address, m_system.GetPPCState().msr.Hex);
+   if (m_chunk_state[index] == CHUNK_UNVERIFIED)
+     VerifyChunk(static_cast<u32>(index));
+-  return m_chunk_state[index] == CHUNK_VERIFIED;
++  return m_chunk_state[index] == CHUNK_VERIFIED ||
++         OverlayDispatchableAt(address, m_system.GetPPCState().msr.Hex);
+ }
+ 
+ bool StaticRecompCore::IsForcedFallbackAddress(u32 address) const
+@@ -319,6 +323,8 @@ void StaticRecompCore::VerifyChunk(u32 index)
+   {
+     m_chunk_state[index] = CHUNK_FAILED;
+     ++m_failed_chunks;
++    if (m_overlays.HasPatchedCode(chunk.start))
++      return;  // expected: the patched version runs instead
+     std::fprintf(stderr,
+                  "[staticrecomp] SMC: chunk [0x%08X,0x%08X) hash mismatch; interpreter until "
+                  "next invalidation (%u failed)\n",
+@@ -332,6 +338,8 @@ void StaticRecompCore::VerifyChunk(u32 index)
+ 
+ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
+ {
++  m_coverage.OnICacheInvalidate();
++  m_overlays.OnICacheInvalidate(address, length);
+   if (m_fallback_jit)
+   {
+     m_fallback_jit->GetBlockCache()->InvalidateICache(address, length, false);
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
-index e8d0287..94d988c 100644
+index e8d0287008a1e55dd48e408891260573c7fa9808..ddd9fb1b7308bfc6c92093d09d8a10f1064fe215 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
-@@ -99,6 +99,7 @@ void StaticRecompCore::SyncOut()
+@@ -44,6 +44,16 @@ void StaticRecompCore::AdvanceGuestTimebase(u64 cpu_cycles)
+   m_timebase_cycle_remainder = total_cycles % SystemTimers::TIMER_RATIO;
+ }
+ 
++void StaticRecompCore::RefreshGuestTimebase()
++{
++  // Dolphin materializes TB lazily on read (spr[TL/TU] is a stale cache);
++  // GetFakeTimeBase() is the live value, matching the interpreter's mftb.
++  m_guest.timebase = m_system.GetSystemTimers().GetFakeTimeBase();
++  const auto& core_timing = m_system.GetCoreTiming();
++  m_timebase_cycle_remainder =
++      (core_timing.GetTicks() - core_timing.GetFakeTBStartTicks()) % SystemTimers::TIMER_RATIO;
++}
++
+ void StaticRecompCore::SyncIn()
+ {
+   auto& power_pc = m_system.GetPowerPC();
+@@ -72,12 +82,7 @@ void StaticRecompCore::SyncIn()
+     m_guest.sr[i] = ppc.sr[i];
+   for (int i = 0; i < 8; ++i)
+     m_guest.gqr[i] = ppc.spr[SPR_GQR0 + i];
+-  // Dolphin materializes TB lazily on read (spr[TL/TU] is a stale cache);
+-  // GetFakeTimeBase() is the live value, matching the interpreter's mftb.
+-  m_guest.timebase = m_system.GetSystemTimers().GetFakeTimeBase();
+-  const auto& core_timing = m_system.GetCoreTiming();
+-  m_timebase_cycle_remainder =
+-      (core_timing.GetTicks() - core_timing.GetFakeTBStartTicks()) % SystemTimers::TIMER_RATIO;
++  RefreshGuestTimebase();
+   m_guest.reserve_addr = ppc.reserve_address;
+   m_guest.reserve_valid = ppc.reserve;
+   m_guest.exception = 0;
+@@ -99,6 +104,7 @@ void StaticRecompCore::SyncOut()
    ppc.downcount += static_cast<int>(m_guest.downcount);
    m_guest.downcount = 0;
  
@@ -10,7 +1649,7 @@ index e8d0287..94d988c 100644
    SetPPCStateFromGuestState(m_guest, ppc);
    // Timebase is owned by Dolphin's CoreTiming; native code cannot write it.
  
-@@ -107,7 +108,8 @@ void StaticRecompCore::SyncOut()
+@@ -107,7 +113,8 @@ void StaticRecompCore::SyncOut()
      ppc.msr.Hex = m_guest.msr;
      power_pc.MSRUpdated();
    }
@@ -20,8 +1659,54 @@ index e8d0287..94d988c 100644
  }
  
  void StaticRecompCore::PropagateGuestMSR()
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
+index 2bed07c23177d38623e2deccc1a79be4db5f8c25..d43d9a01f328fd3713ca40930c88531bcb5282e6 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
+@@ -64,6 +64,11 @@ void StaticRecompLockstepVerifier::Init()
+                          "lockstep DISABLED (rebuild the module).\n");
+     return;
+   }
++  if (m_core.m_overlays.IsLoaded())
++  {
++    m_set_overlay_journal = reinterpret_cast<SetMemJournalFn>(
++        m_core.m_overlays.GetSymbol("ppc_set_mem_write_journal"));
++  }
+ 
+   m_lockstep = true;
+   if (const char* s = std::getenv("STATICRECOMP_LOCKSTEP_START"))
+@@ -132,6 +137,8 @@ void StaticRecompLockstepVerifier::Prepare(const CPUState& guest)
+   m_ls_fallback_seen = false;
+   m_ls_journaling = true;
+   m_set_mem_journal(&StaticRecompLockstepVerifier::LsJournalTrampoline, this);
++  if (m_set_overlay_journal)
++    m_set_overlay_journal(&StaticRecompLockstepVerifier::LsJournalTrampoline, this);
+   StaticRecompLockstep::g_ram_write_journal = &StaticRecompLockstepVerifier::LsJournalTrampoline;
+   StaticRecompLockstep::g_ram_write_journal_user = this;
+   StaticRecompLockstep::g_lc_write_journal = &StaticRecompLockstepVerifier::LsNativeLcJournalTrampoline;
+@@ -144,6 +151,8 @@ void StaticRecompLockstepVerifier::Verify(const CPUState& guest)
+ {
+   m_ls_journaling = false;
+   m_set_mem_journal(nullptr, nullptr);
++  if (m_set_overlay_journal)
++    m_set_overlay_journal(nullptr, nullptr);
+   StaticRecompLockstep::g_ram_write_journal = nullptr;
+   StaticRecompLockstep::g_ram_write_journal_user = nullptr;
+   StaticRecompLockstep::g_lc_write_journal = nullptr;
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
+index fb544803895b67fc13617fadea993967d0d5e662..4074bc6930bb6e10c4cfe12f615f9f83e30e2d1c 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
+@@ -157,6 +157,7 @@ private:
+   u64 m_ls_undercharges = 0;      // blocks regs-exact but native undercharged downcount (D3)
+   s64 m_ls_max_undercharge = 0;   // worst per-block cycle deficit observed
+   SetMemJournalFn m_set_mem_journal = nullptr;  // resolved from the module
++  SetMemJournalFn m_set_overlay_journal = nullptr;  // same, for the overlay library
+   std::unordered_set<u32> m_ls_checked;    // entry PCs already checked (dedupe)
+   std::unordered_set<u32> m_ls_whitelist;  // entry PCs never reported (known-benign)
+   u32 m_ls_trace_pc = 0;  // STATICRECOMP_LOCKSTEP_TRACE: per-instr shadow dump for one entry PC
 diff --git a/Source/Core/DolphinNoGUI/PlatformWin32.cpp b/Source/Core/DolphinNoGUI/PlatformWin32.cpp
-index 3402fda..e50ed0d 100644
+index 3402fdae951b7ae8cde8ef4aab26ec2bb9108c5e..e50ed0df12b05d5fb0dcf684a998db49e3ebbe9e 100644
 --- a/Source/Core/DolphinNoGUI/PlatformWin32.cpp
 +++ b/Source/Core/DolphinNoGUI/PlatformWin32.cpp
 @@ -248,6 +248,7 @@ void PlatformWin32::ToggleFullscreen()
@@ -61,3 +1746,1863 @@ index 3402fda..e50ed0d 100644
    }
  }
  
+diff --git a/Source/Core/VideoCommon/PixelShaderGen.cpp b/Source/Core/VideoCommon/PixelShaderGen.cpp
+index 5ce120e9ff58c164e3dfc5468d9df3680e07ee9a..04a052c5351145fa9813cd533a6d6e834521968a 100644
+--- a/Source/Core/VideoCommon/PixelShaderGen.cpp
++++ b/Source/Core/VideoCommon/PixelShaderGen.cpp
+@@ -544,6 +544,40 @@ uint WrapCoord(int coord, uint wrap, int size) {{
+     }
+   }
+ 
++  // Indirect texture lookups go through sampleIndTexture. With indirect_texel_center the fast
++  // path samples a point-sampled indirect map at the centre of the fixed-point cell: uv / size
++  // alone can land a hair below an exact texel boundary for non-power-of-2 sizes, and nearest
++  // sampling then picks the previous texel, which the hardware (integer coordinates) never does.
++  // Linear-filtered lookups keep the plain coordinate.
++  if (host_config.indirect_texel_center && !host_config.manual_texture_sampling)
++  {
++    out.Write("\nint4 sampleIndTexture(uint texmap, in sampler2DArray tex, int2 uv, int layer) {{\n"
++              "  uint texmode0 = samp_texmode0(texmap);\n"
++              "  float centre = ({} == 0u && {} == 0u) ? 0.5 : 0.0;\n"
++              "  float size_s = float(" I_TEXDIMS "[texmap].x * 128);\n"
++              "  float size_t = float(" I_TEXDIMS "[texmap].y * 128);\n"
++              "  float3 coords = float3((float(uv.x) + centre) / size_s, (float(uv.y) + centre) / "
++              "size_t, layer);\n",
++              BitfieldExtract<&SamplerState::TM0::min_filter>("texmode0"),
++              BitfieldExtract<&SamplerState::TM0::mag_filter>("texmode0"));
++    if (!host_config.backend_sampler_lod_bias)
++    {
++      out.Write("  float lod_bias = float({}) / 256.0f;\n"
++                "  return iround(255.0 * texture(tex, coords, lod_bias));\n",
++                BitfieldExtract<&SamplerState::TM0::lod_bias>("texmode0"));
++    }
++    else
++    {
++      out.Write("  return iround(255.0 * texture(tex, coords));\n");
++    }
++    out.Write("}}\n");
++  }
++  else
++  {
++    out.Write("\n#define sampleIndTexture(texmap, tex, uv, layer) sampleTexture(texmap, tex, uv, "
++              "layer)\n");
++  }
++
+   out.Write("\nint4 sampleTexture(uint texmap, in sampler2DArray tex, int2 uv, int layer) {{\n");
+ 
+   if (!host_config.manual_texture_sampling)
+@@ -768,6 +802,8 @@ ShaderCode GeneratePixelShaderCode(APIType api_type, const ShaderHostConfig& hos
+ 
+   out.Write("\n#define sampleTextureWrapper(texmap, uv, layer) "
+             "sampleTexture(texmap, samp[texmap], uv, layer)\n");
++  out.Write("#define sampleIndTextureWrapper(texmap, uv, layer) "
++            "sampleIndTexture(texmap, samp[texmap], uv, layer)\n");
+ 
+   if (uid_data->ztest == EmulatedZ::ForcedEarly)
+   {
+@@ -1990,7 +2026,7 @@ void WriteFragmentBody(APIType api_type, const ShaderHostConfig& host_config,
+       out.Write("\ttempcoord = fixpoint_uv{} >> " I_INDTEXSCALE "[{}].{};\n", texcoord, i / 2,
+                 (i & 1) ? "zw" : "xy");
+ 
+-      out.Write("\tint3 iindtex{0} = sampleTextureWrapper({1}u, tempcoord, layer).abg;\n", i,
++      out.Write("\tint3 iindtex{0} = sampleIndTextureWrapper({1}u, tempcoord, layer).abg;\n", i,
+                 texmap);
+     }
+   }
+diff --git a/Source/Core/VideoCommon/ShaderCache.cpp b/Source/Core/VideoCommon/ShaderCache.cpp
+index 565e4f42f8d641858b755cda66e3a0633c0d7c9a..ec00aa62ad756c47e5fbbc50d88dec27ace5baed 100644
+--- a/Source/Core/VideoCommon/ShaderCache.cpp
++++ b/Source/Core/VideoCommon/ShaderCache.cpp
+@@ -3,6 +3,10 @@
+ 
+ #include "VideoCommon/ShaderCache.h"
+ 
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <functional>
+ #include <utility>
+ 
+ #include <fmt/format.h>
+@@ -31,6 +35,53 @@ std::unique_ptr<VideoCommon::ShaderCache> g_shader_cache;
+ 
+ namespace VideoCommon
+ {
++namespace
++{
++// GP7_SHADER_TIMING=1: prints every synchronous shader/pipeline creation on the video thread that
++// takes 1 ms or more (label, ms). Off: one cached getenv check per call.
++struct SyncCreateTimer
++{
++  explicit SyncCreateTimer(const char* label_) : label(label_)
++  {
++    if (Enabled())
++      start = std::chrono::steady_clock::now();
++  }
++  ~SyncCreateTimer()
++  {
++    if (!Enabled())
++      return;
++    const double ms =
++        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
++    if (ms >= 1.0)
++      std::fprintf(stderr, "[shader-sync] %s %.1f ms\n", label, ms);
++  }
++  static bool Enabled()
++  {
++    static const bool on = [] {
++      const char* v = std::getenv("GP7_SHADER_TIMING");
++      return v && *v && *v != '0';
++    }();
++    return on;
++  }
++  const char* label;
++  std::chrono::steady_clock::time_point start{};
++};
++}  // namespace
++
++// gp7: progress of WaitForAsyncCompiler for a precompile run without a window (completed, total).
++// When set, it replaces the ImGui "Compiling shaders" screen. Set by tools/gp7video.
++std::function<void(size_t, size_t)> g_gp7_shader_progress;
++
++// gp7: the list of uber pipelines the game used ({GameID}.uberuidcache next to the .uidcache).
++// Dolphin precompiles uber pipelines only for a dummy vertex format and fixed render states, so
++// every real one is created on the video thread at its first draw; with a cold driver cache that
++// takes 100-200 ms each (a visible stall at scene changes). The list is GPU independent like the
++// .uidcache, is loaded at start and compiled with the other known pipelines.
++namespace
++{
++constexpr u32 UBER_UID_CACHE_MAGIC = 0x44495555;  // UUID
++File::IOFile s_uber_uid_cache_file;
++}  // namespace
+ ShaderCache::ShaderCache() : m_api_type{APIType::Nothing}
+ {
+ }
+@@ -63,6 +114,8 @@ void ShaderCache::InitializeShaderCache()
+   {
+     LoadCaches();
+     LoadPipelineUIDCache();
++    if (g_ActiveConfig.UsingUberShaders())
++      LoadUberPipelineUIDCache();
+   }
+ 
+   // Queue ubershader precompiling if required.
+@@ -71,6 +124,41 @@ void ShaderCache::InitializeShaderCache()
+ 
+   // Compile all known UIDs.
+   CompileMissingPipelines();
++
++  // gp7: the GPU texture decoders are compiled from source at their first use (they have no
++  // disk cache), 2-10 ms each on the video thread, several at once when a scene loads; make
++  // them all here, while the async compiler works on the pipelines.
++  if (g_ActiveConfig.UseGPUTextureDecoding())
++  {
++    const auto start = std::chrono::steady_clock::now();
++    size_t count = 0;
++    for (const TextureFormat format :
++         {TextureFormat::I4, TextureFormat::I8, TextureFormat::IA4, TextureFormat::IA8,
++          TextureFormat::RGB565, TextureFormat::RGB5A3, TextureFormat::RGBA8, TextureFormat::C4,
++          TextureFormat::C8, TextureFormat::C14X2, TextureFormat::CMPR})
++    {
++      const auto* info = TextureConversionShaderTiled::GetDecodingShaderInfo(format);
++      if (!info)
++        continue;
++      if (info->palette_size == 0)
++      {
++        count += GetTextureDecodingShader(format, std::nullopt) != nullptr;
++        continue;
++      }
++      for (const TLUTFormat palette : {TLUTFormat::IA8, TLUTFormat::RGB565, TLUTFormat::RGB5A3})
++        count += GetTextureDecodingShader(format, palette) != nullptr;
++    }
++    INFO_LOG_FMT(VIDEO, "Compiled {} texture decoding shaders in {} ms", count,
++                 std::chrono::duration_cast<std::chrono::milliseconds>(
++                     std::chrono::steady_clock::now() - start)
++                     .count());
++    if (SyncCreateTimer::Enabled())
++      std::fprintf(stderr, "[shader-sync] startup: %zu texture decoding shaders %.1f ms\n", count,
++                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
++                                                             start)
++                       .count());
++  }
++
+   if (g_ActiveConfig.bWaitForShadersBeforeStarting)
+     WaitForAsyncCompiler();
+ 
+@@ -125,6 +213,7 @@ const AbstractPipeline* ShaderCache::GetPipelineForUid(const GXPipelineUid& uid)
+   auto it = m_gx_pipeline_cache.find(uid);
+   if (it != m_gx_pipeline_cache.end() && !it->second.second)
+     return it->second.first.get();
++  SyncCreateTimer sync_timer("specialized pipeline (sync)");
+ 
+   const bool exists_in_cache = it != m_gx_pipeline_cache.end();
+   std::unique_ptr<AbstractPipeline> pipeline;
+@@ -158,11 +247,14 @@ const AbstractPipeline* ShaderCache::GetUberPipelineForUid(const GXUberPipelineU
+   auto it = m_gx_uber_pipeline_cache.find(uid);
+   if (it != m_gx_uber_pipeline_cache.end() && !it->second.second)
+     return it->second.first.get();
+-
++  SyncCreateTimer sync_timer("uber pipeline (sync)");
++  const bool exists_in_cache = it != m_gx_uber_pipeline_cache.end();
+   std::unique_ptr<AbstractPipeline> pipeline;
+   std::optional<AbstractPipelineConfig> pipeline_config = GetGXPipelineConfig(uid);
+   if (pipeline_config)
+     pipeline = g_gfx->CreatePipeline(*pipeline_config);
++  if (g_ActiveConfig.bShaderCache && !exists_in_cache)
++    AppendGXUberPipelineUID(uid);
+   return InsertGXUberPipeline(uid, std::move(pipeline));
+ }
+ 
+@@ -193,16 +285,21 @@ void ShaderCache::WaitForAsyncCompiler()
+     g_presenter->Present();
+   };
+ 
++  const bool headless_progress = static_cast<bool>(g_gp7_shader_progress);
+   while (running &&
+          (m_async_shader_compiler->HasPendingWork() || m_async_shader_compiler->HasCompletedWork()))
+   {
+-    running = m_async_shader_compiler->WaitUntilCompletion(update_ui_progress);
++    if (headless_progress)
++      running = m_async_shader_compiler->WaitUntilCompletion(g_gp7_shader_progress);
++    else
++      running = m_async_shader_compiler->WaitUntilCompletion(update_ui_progress);
+ 
+     m_async_shader_compiler->RetrieveWorkItems();
+   }
+ 
+   // An extra Present to clear the screen
+-  g_presenter->Present();
++  if (!headless_progress)
++    g_presenter->Present();
+ }
+ 
+ template <typename SerializedUidType, typename UidType>
+@@ -869,6 +966,65 @@ void ShaderCache::ClosePipelineUIDCache()
+ {
+   // This is left as a method in case we need to append extra data to the file in the future.
+   m_gx_pipeline_uid_cache_file.Close();
++  s_uber_uid_cache_file.Close();
++}
++
++void ShaderCache::LoadUberPipelineUIDCache()
++{
++  constexpr size_t header_size = sizeof(u32) + sizeof(u32);
++  const std::string filename =
++      File::GetUserPath(D_CACHE_IDX) + SConfig::GetInstance().GetGameID() + ".uberuidcache";
++  size_t loaded = 0;
++  s_uber_uid_cache_file.Close();
++  if (s_uber_uid_cache_file.Open(filename, "rb+"))
++  {
++    u32 magic = 0, version = 0;
++    bool valid = s_uber_uid_cache_file.ReadBytes(&magic, sizeof(magic)) &&
++                 s_uber_uid_cache_file.ReadBytes(&version, sizeof(version)) &&
++                 magic == UBER_UID_CACHE_MAGIC && version == GX_PIPELINE_UID_VERSION;
++    const u64 size = valid ? s_uber_uid_cache_file.GetSize() : 0;
++    const size_t count = valid ? static_cast<size_t>(size - header_size) /
++                                     sizeof(SerializedGXUberPipelineUid) :
++                                 0;
++    // A torn last record (the program stopped while writing) is dropped by the seek below.
++    for (size_t i = 0; valid && i < count; i++)
++    {
++      SerializedGXUberPipelineUid serialized;
++      if (!s_uber_uid_cache_file.ReadBytes(&serialized, sizeof(serialized)))
++      {
++        valid = false;
++        break;
++      }
++      GXUberPipelineUid uid;
++      UnserializePipelineUid(serialized, uid);
++      if (!m_gx_uber_pipeline_cache.contains(uid))
++      {
++        m_gx_uber_pipeline_cache[uid].second = false;  // compiled by CompileMissingPipelines
++        loaded++;
++      }
++    }
++    if (valid)
++      valid = s_uber_uid_cache_file.Seek(header_size + count * sizeof(SerializedGXUberPipelineUid),
++                                         File::SeekOrigin::Begin);
++    if (!valid)
++      s_uber_uid_cache_file.Close();
++  }
++  if (!s_uber_uid_cache_file.IsOpen() && s_uber_uid_cache_file.Open(filename, "wb"))
++  {
++    s_uber_uid_cache_file.WriteBytes(&UBER_UID_CACHE_MAGIC, sizeof(UBER_UID_CACHE_MAGIC));
++    s_uber_uid_cache_file.WriteBytes(&GX_PIPELINE_UID_VERSION, sizeof(GX_PIPELINE_UID_VERSION));
++  }
++  INFO_LOG_FMT(VIDEO, "Read {} uber pipeline UIDs from {}", loaded, filename);
++}
++
++void ShaderCache::AppendGXUberPipelineUID(const GXUberPipelineUid& config)
++{
++  if (!s_uber_uid_cache_file.IsOpen())
++    return;
++  SerializedGXUberPipelineUid disk_uid;
++  SerializePipelineUid(config, disk_uid);
++  if (!s_uber_uid_cache_file.WriteBytes(&disk_uid, sizeof(disk_uid)))
++    s_uber_uid_cache_file.Close();
+ }
+ 
+ void ShaderCache::AddSerializedGXPipelineUID(const SerializedGXPipelineUid& uid)
+@@ -1265,6 +1421,7 @@ ShaderCache::GetEFBCopyToVRAMPipeline(const TextureConversionShaderGen::TCShader
+   auto iter = m_efb_copy_to_vram_pipelines.find(uid);
+   if (iter != m_efb_copy_to_vram_pipelines.end())
+     return iter->second.get();
++  SyncCreateTimer sync_timer("EFB copy to VRAM pipeline");
+ 
+   auto shader_code = TextureConversionShaderGen::GeneratePixelShader(m_api_type, uid.GetUidData());
+   auto shader = g_gfx->CreateShaderFromSource(
+@@ -1296,6 +1453,7 @@ const AbstractPipeline* ShaderCache::GetEFBCopyToRAMPipeline(const EFBCopyParams
+   auto iter = m_efb_copy_to_ram_pipelines.find(uid);
+   if (iter != m_efb_copy_to_ram_pipelines.end())
+     return iter->second.get();
++  SyncCreateTimer sync_timer("EFB copy to RAM pipeline");
+ 
+   const std::string shader_code =
+       TextureConversionShaderTiled::GenerateEncodingShader(uid, m_api_type);
+@@ -1416,6 +1574,7 @@ const AbstractPipeline* ShaderCache::GetTextureReinterpretPipeline(TextureFormat
+ 
+   if (!inserted)
+     return iter->second.get();
++  SyncCreateTimer sync_timer("texture reinterpret pipeline");
+ 
+   std::string shader_source =
+       FramebufferShaderGen::GenerateTextureReinterpretShader(from_format, to_format);
+@@ -1451,6 +1610,7 @@ ShaderCache::GetTextureDecodingShader(TextureFormat format,
+   const auto [iter, inserted] = m_texture_decoding_shaders.emplace(key, nullptr);
+   if (!inserted)
+     return iter->second.get();
++  SyncCreateTimer sync_timer("texture decoding compute shader");
+ 
+   const std::string shader_source =
+       TextureConversionShaderTiled::GenerateDecodingShader(format, palette_format, APIType::OpenGL);
+diff --git a/Source/Core/VideoCommon/ShaderCache.h b/Source/Core/VideoCommon/ShaderCache.h
+index c76f7dac16df3f136e72317f6c6450e99e13656d..294a39bc4c106b65236d4e4e9b22427633fcc5c7 100644
+--- a/Source/Core/VideoCommon/ShaderCache.h
++++ b/Source/Core/VideoCommon/ShaderCache.h
+@@ -122,6 +122,9 @@ private:
+   void ClearCaches();
+   void LoadPipelineUIDCache();
+   void ClosePipelineUIDCache();
++  // gp7: the uber pipeline UID list ({GameID}.uberuidcache), see ShaderCache.cpp.
++  void LoadUberPipelineUIDCache();
++  void AppendGXUberPipelineUID(const GXUberPipelineUid& config);
+   void CompileMissingPipelines();
+   void QueueUberShaderPipelines();
+   bool CompileSharedPipelines();
+diff --git a/Source/Core/VideoCommon/ShaderGenCommon.cpp b/Source/Core/VideoCommon/ShaderGenCommon.cpp
+index 8ad1269d96438f91ed252a2acb441d492b724d5c..6aa3ec898ca57ea8e07b0e3ec4e81097711a495e 100644
+--- a/Source/Core/VideoCommon/ShaderGenCommon.cpp
++++ b/Source/Core/VideoCommon/ShaderGenCommon.cpp
+@@ -45,6 +45,7 @@ ShaderHostConfig ShaderHostConfig::GetCurrent()
+   bits.backend_dynamic_vertex_loader = g_backend_info.bSupportsDynamicVertexLoader;
+   bits.backend_vs_point_line_expand = g_ActiveConfig.UseVSForLinePointExpand();
+   bits.backend_gl_layer_in_fs = g_backend_info.bSupportsGLLayerInFS;
++  bits.indirect_texel_center = g_ActiveConfig.bIndirectTexelCenter && g_ActiveConfig.bFastTextureSampling;
+   return bits;
+ }
+ 
+diff --git a/Source/Core/VideoCommon/ShaderGenCommon.h b/Source/Core/VideoCommon/ShaderGenCommon.h
+index 7d2c80f086378b93751a6fc32542fe91023a58e9..8bc2cfa313ae31c37e6466292b9fa33b33d54427 100644
+--- a/Source/Core/VideoCommon/ShaderGenCommon.h
++++ b/Source/Core/VideoCommon/ShaderGenCommon.h
+@@ -179,6 +179,7 @@ union ShaderHostConfig
+   BitField<27, 1, bool, u32> backend_dynamic_vertex_loader;
+   BitField<28, 1, bool, u32> backend_vs_point_line_expand;
+   BitField<29, 1, bool, u32> backend_gl_layer_in_fs;
++  BitField<30, 1, bool, u32> indirect_texel_center;
+ 
+   static ShaderHostConfig GetCurrent();
+ };
+diff --git a/Source/Core/VideoCommon/UberShaderPixel.cpp b/Source/Core/VideoCommon/UberShaderPixel.cpp
+index 3370f878adc20f96b53a30ccaee3e152893d3408..fd7593979b50e2c2e66ed7981f96b385c382d306 100644
+--- a/Source/Core/VideoCommon/UberShaderPixel.cpp
++++ b/Source/Core/VideoCommon/UberShaderPixel.cpp
+@@ -307,6 +307,9 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
+     out.Write("int4 sampleTextureWrapper(uint texmap, int2 uv, int layer) {{\n");
+     out.Write("  return sampleTexture(texmap, samp[texmap], uv, layer);\n");
+     out.Write("}}\n\n");
++    out.Write("int4 sampleIndTextureWrapper(uint texmap, int2 uv, int layer) {{\n");
++    out.Write("  return sampleIndTexture(texmap, samp[texmap], uv, layer);\n");
++    out.Write("}}\n\n");
+   }
+   else
+   {
+@@ -322,6 +325,14 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
+     }
+     out.Write("  }}\n"
+               "}}\n\n");
++    out.Write("int4 sampleIndTextureWrapper(uint sampler_num, int2 uv, int layer) {{\n"
++              "  switch(sampler_num) {{\n");
++    for (int i = 0; i < 8; i++)
++    {
++      out.Write("  case {0}u: return sampleIndTexture({0}u, samp[{0}u], uv, layer);\n", i);
++    }
++    out.Write("  }}\n"
++              "}}\n\n");
+   }
+ 
+   // ======================
+@@ -373,7 +384,7 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
+               "  else\n"
+               "    fixedPoint_uv = fixedPoint_uv >> " I_INDTEXSCALE "[{} >> 1].zw;\n"
+               "\n"
+-              "  {} = sampleTextureWrapper(texmap, fixedPoint_uv, layer).abg;\n"
++              "  {} = sampleIndTextureWrapper(texmap, fixedPoint_uv, layer).abg;\n"
+               "}}\n",
+               in_index_name, in_index_name, in_index_name, in_index_name, out_var_name);
+   };
+diff --git a/Source/Core/VideoCommon/VideoConfig.cpp b/Source/Core/VideoCommon/VideoConfig.cpp
+index a6193853f646b5eb664af1d92369515002b8b43e..6e81eb8aa81cacfa5d6f1d052250379934a5e0b9 100644
+--- a/Source/Core/VideoCommon/VideoConfig.cpp
++++ b/Source/Core/VideoCommon/VideoConfig.cpp
+@@ -191,6 +191,7 @@ void VideoConfig::Refresh()
+   iEFBAccessTileSize = Config::Get(Config::GFX_HACK_EFB_ACCESS_TILE_SIZE);
+   iMissingColorValue = Config::Get(Config::GFX_HACK_MISSING_COLOR_VALUE);
+   bFastTextureSampling = Config::Get(Config::GFX_HACK_FAST_TEXTURE_SAMPLING);
++  bIndirectTexelCenter = Config::Get(Config::GFX_HACK_INDIRECT_TEXEL_CENTER);
+ #ifdef __APPLE__
+   bNoMipmapping = Config::Get(Config::GFX_HACK_NO_MIPMAPPING);
+ #endif
+diff --git a/Source/Core/VideoCommon/VideoConfig.h b/Source/Core/VideoCommon/VideoConfig.h
+index ec06f4a606dc9db6c023622d4d790398b7f7f673..862dcf9a917f590c190609f83a0d7af0768aabc7 100644
+--- a/Source/Core/VideoCommon/VideoConfig.h
++++ b/Source/Core/VideoCommon/VideoConfig.h
+@@ -309,6 +309,10 @@ struct VideoConfig final
+   int iSaveTargetId = 0;  // TODO: Should be dropped
+   u32 iMissingColorValue = 0;
+   bool bFastTextureSampling = false;
++  // Sample indirect textures at the centre of the 1/128-texel fixed-point cell instead of its
++  // edge, so an integer coordinate on a texel boundary cannot round to the previous texel when
++  // it is normalised by a non-power-of-2 size (fast texture sampling only).
++  bool bIndirectTexelCenter = false;
+ #ifdef __APPLE__
+   bool bNoMipmapping = false;  // Used by macOS fifoci to work around an M1 bug
+ #endif
+diff --git a/module-template/CMakeLists.txt b/module-template/CMakeLists.txt
+index dac92e812dfb9b31a02fb524f045f4748c9107c4..dae9e46cbca049339978fbe09f84719f3bb3df50 100644
+--- a/module-template/CMakeLists.txt
++++ b/module-template/CMakeLists.txt
+@@ -172,3 +172,12 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+   target_compile_options(${MODULE_NAME} PRIVATE
+     -O${RECOMPCORE_MODULE_OPT_LEVEL} -ffp-contract=off -fno-fast-math)
+ endif()
++
++# Optional CPU target for the module, e.g. "native" (this PC; the module is then not portable
++# to older CPUs). Guest results must not depend on it: -ffp-contract=off above stops the
++# compiler from fusing multiply-adds, and only the explicit PowerPC fused-op helpers use FMA.
++set(RECOMPCORE_MODULE_MARCH "" CACHE STRING
++    "-march= value for the module's translation units (empty: baseline)")
++if(RECOMPCORE_MODULE_MARCH AND NOT MSVC)
++  target_compile_options(${MODULE_NAME} PRIVATE -march=${RECOMPCORE_MODULE_MARCH})
++endif()
+diff --git a/module-template/module.exports b/module-template/module.exports
+index 6a4e9cad0513d03a116ae71c91090c2a0f7d0b2b..2d3e0ff17e9182d2d2b6f2e7c378b293cd6b379c 100644
+--- a/module-template/module.exports
++++ b/module-template/module.exports
+@@ -8,6 +8,8 @@
+        already (GXRuntime marks it visibility("default")); only this version
+        script was hiding it on Linux. */
+     ppc_set_mem_write_journal;
++    ppc_set_hle_hook;
++    ppc_set_gather_pipe;
+   local:
+     *;
+ };
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ba2658d21e75e732da265be8cbaf4c7636ae441
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.cpp
+@@ -0,0 +1,288 @@
++// RecompCore: StaticRecomp coverage report (opt-in diagnostic).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "Core/PowerPC/StaticRecomp/StaticRecompCoverage.h"
++
++#include <algorithm>
++#include <cctype>
++#include <cstdio>
++#include <fstream>
++#include <iterator>
++#include <system_error>
++
++namespace
++{
++namespace fs = std::filesystem;
++
++fs::path s_report_path;
++fs::path s_rel_directory;
++
++constexpr u32 OS_MODULE_LIST_HEAD = 0x30C8;
++constexpr u32 OS_MODULE_HEADER_SIZE = 0x40;
++constexpr u32 MAX_SECTIONS = 4096;
++constexpr u32 MAX_LOADED_MODULES = 256;
++// Fixed names, interned first so that they keep these indices.
++constexpr u32 NAME_STATIC = 0;
++constexpr u32 NAME_LOW_MEMORY = 1;
++constexpr u32 NAME_UNKNOWN = 2;
++constexpr u32 LOW_MEMORY_END = 0x80003100;
++
++constexpr const char* REASON_NAMES[] = {"uncovered", "chunk_mismatch", "real_mode",
++                                        "host_call", "forced_fallback", "interpreted_opcode"};
++
++u32 ReadBE32(const u8* bytes)
++{
++  return (static_cast<u32>(bytes[0]) << 24) | (static_cast<u32>(bytes[1]) << 16) |
++         (static_cast<u32>(bytes[2]) << 8) | bytes[3];
++}
++
++// Section sizes survive linking unchanged, unlike the rest of the header.
++std::string MakeSignature(const u8* section_table, u32 section_count)
++{
++  std::string signature;
++  for (u32 i = 0; i < section_count; ++i)
++  {
++    char text[16];
++    std::snprintf(text, sizeof(text), "%x,", ReadBE32(section_table + i * 8 + 4));
++    signature += text;
++  }
++  return signature;
++}
++
++bool GuestRange(u32 address, u64 length, u32 ram_size, u32* offset)
++{
++  if (address < 0x80000000u)
++    return false;
++  *offset = address - 0x80000000u;
++  return static_cast<u64>(*offset) + length <= ram_size;
++}
++}  // namespace
++
++void StaticRecompCoverage::Configure(fs::path report, fs::path rel_directory)
++{
++  s_report_path = std::move(report);
++  s_rel_directory = std::move(rel_directory);
++}
++
++bool StaticRecompCoverage::LoadedModule::operator==(const LoadedModule& other) const
++{
++  return name == other.name &&
++         std::equal(sections.begin(), sections.end(), other.sections.begin(), other.sections.end(),
++                    [](const Section& a, const Section& b) {
++                      return a.index == b.index && a.start == b.start && a.size == b.size;
++                    });
++}
++
++StaticRecompCoverage::StaticRecompCoverage() : m_enabled(!s_report_path.empty())
++{
++  if (!m_enabled)
++    return;
++  InternName("static");
++  InternName("low_memory");
++  InternName("unknown");
++  LoadRelSignatures();
++  std::fprintf(stderr, "[coverage] recording fallback blocks; %zu REL file(s) known\n",
++               m_signatures.size());
++}
++
++u32 StaticRecompCoverage::InternName(const std::string& name)
++{
++  const auto it = std::find(m_names.begin(), m_names.end(), name);
++  if (it != m_names.end())
++    return static_cast<u32>(it - m_names.begin());
++  m_names.push_back(name);
++  return static_cast<u32>(m_names.size() - 1);
++}
++
++void StaticRecompCoverage::LoadRelSignatures()
++{
++  std::error_code ec;
++  fs::recursive_directory_iterator it(s_rel_directory, ec);
++  for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec))
++  {
++    std::error_code file_ec;
++    std::string extension = it->path().extension().string();
++    std::transform(extension.begin(), extension.end(), extension.begin(),
++                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++    if (extension != ".rel" || !it->is_regular_file(file_ec))
++      continue;
++
++    std::ifstream file(it->path(), std::ios::binary);
++    const std::vector<char> data((std::istreambuf_iterator<char>(file)),
++                                 std::istreambuf_iterator<char>());
++    if (data.size() < OS_MODULE_HEADER_SIZE)
++      continue;
++    const u8* bytes = reinterpret_cast<const u8*>(data.data());
++    const u32 count = ReadBE32(bytes + 0x0c);
++    const u32 table = ReadBE32(bytes + 0x10);
++    if (count > MAX_SECTIONS || static_cast<u64>(table) + count * 8ull > data.size())
++      continue;
++
++    const std::string name = it->path().filename().string();
++    const auto [existing, inserted] = m_signatures.emplace(MakeSignature(bytes + table, count), name);
++    if (!inserted)
++      existing->second += "|" + name;  // Same layout: report both candidates.
++  }
++}
++
++void StaticRecompCoverage::RefreshModules(const u8* ram, u32 ram_size)
++{
++  m_modules_dirty = false;
++  std::vector<LoadedModule> loaded;
++  u32 module_address = ReadBE32(ram + OS_MODULE_LIST_HEAD);
++  for (u32 visited = 0; module_address != 0 && visited < MAX_LOADED_MODULES; ++visited)
++  {
++    u32 header;
++    if (!GuestRange(module_address, OS_MODULE_HEADER_SIZE, ram_size, &header))
++      break;
++    const u32 count = ReadBE32(ram + header + 0x0c);
++    u32 table;
++    if (count > MAX_SECTIONS ||
++        !GuestRange(ReadBE32(ram + header + 0x10), count * 8ull, ram_size, &table))
++      break;
++
++    const std::string signature = MakeSignature(ram + table, count);
++    const auto known = m_signatures.find(signature);
++    LoadedModule module;
++    if (known != m_signatures.end())
++    {
++      module.name = InternName(known->second);
++    }
++    else
++    {
++      char name[32];
++      std::snprintf(name, sizeof(name), "unknown_rel_id%u", ReadBE32(ram + header));
++      module.name = InternName(name);
++    }
++    for (u32 i = 0; i < count; ++i)
++    {
++      const u32 start = ReadBE32(ram + table + i * 8) & ~1u;
++      const u32 size = ReadBE32(ram + table + i * 8 + 4);
++      if (start >= 0x80000000u && size != 0)
++        module.sections.push_back({i, start, size});
++    }
++    loaded.push_back(std::move(module));
++    module_address = ReadBE32(ram + header + 4);
++  }
++
++  if (loaded == m_loaded)
++    return;
++  m_loaded = std::move(loaded);
++  m_max_loaded = std::max(m_max_loaded, m_loaded.size());
++  std::string names;
++  for (const LoadedModule& module : m_loaded)
++    names += " " + m_names[module.name];
++  std::fprintf(stderr, "[coverage] linked RELs: %zu%s\n", m_loaded.size(), names.c_str());
++
++  // Keep what was recorded so far if a later overlay crashes the game.
++  if (!Write() && !m_write_failed)
++  {
++    m_write_failed = true;
++    std::fprintf(stderr, "[coverage] can't write the report\n");
++  }
++}
++
++void StaticRecompCoverage::ReportMiss(u32 address, StaticRecompMiss reason,
++                                      const std::string& details)
++{
++  if (m_miss_reported)
++    return;
++  m_miss_reported = true;
++  std::fprintf(stderr,
++               "[staticrecomp] not native: 0x%08X (%s)%s. Stopping because of --no-fallback.\n",
++               address, REASON_NAMES[static_cast<u32>(reason)], details.c_str());
++  s_on_miss();
++}
++
++void StaticRecompCoverage::Record(u32 address, StaticRecompMiss reason, const u8* ram, u32 ram_size)
++{
++  if (!m_enabled)
++    return;
++  if (m_modules_dirty && ram && ram_size > OS_MODULE_LIST_HEAD + 4)
++    RefreshModules(ram, ram_size);
++
++  if (address < ram_size)  // Real-mode alias, used by exception vectors.
++    address |= 0x80000000u;
++
++  u32 name = reason == StaticRecompMiss::Uncovered ? NAME_UNKNOWN : NAME_STATIC;
++  if (address < LOW_MEMORY_END)
++    name = NAME_LOW_MEMORY;
++  const Section* found = nullptr;
++  for (const LoadedModule& module : m_loaded)
++  {
++    for (const Section& section : module.sections)
++    {
++      if (address >= section.start && address - section.start < section.size)
++      {
++        found = &section;
++        name = module.name;
++        break;
++      }
++    }
++    if (found)
++      break;
++  }
++
++  Entry& entry = m_entries[(static_cast<u64>(name) << 32) | address];
++  if (found)
++  {
++    entry.in_section = true;
++    entry.section = found->index;
++    entry.offset = address - found->start;
++  }
++  ++entry.hits[static_cast<u32>(reason)];
++}
++
++bool StaticRecompCoverage::Write() const
++{
++  std::error_code ec;
++  if (s_report_path.has_parent_path())
++    fs::create_directories(s_report_path.parent_path(), ec);
++  std::ofstream file(s_report_path, std::ios::trunc);
++  if (!file)
++    return false;
++
++  std::vector<u64> keys;
++  keys.reserve(m_entries.size());
++  for (const auto& [key, entry] : m_entries)
++    keys.push_back(key);
++  std::sort(keys.begin(), keys.end());
++
++  file << "module,section,offset,address,reason,hits\n";
++  for (const u64 key : keys)
++  {
++    const Entry& entry = m_entries.at(key);
++    for (u32 reason = 0; reason < std::size(REASON_NAMES); ++reason)
++    {
++      if (entry.hits[reason] == 0)
++        continue;
++      char location[64] = ",";
++      if (entry.in_section)
++        std::snprintf(location, sizeof(location), "%u,0x%X", entry.section, entry.offset);
++      char address[16];
++      std::snprintf(address, sizeof(address), "0x%08X", static_cast<u32>(key));
++      file << m_names[key >> 32] << ',' << location << ',' << address << ','
++           << REASON_NAMES[reason] << ',' << entry.hits[reason] << '\n';
++    }
++  }
++  file.flush();
++  return file.good();
++}
++
++void StaticRecompCoverage::Finish(u64 native_cycles)
++{
++  if (!m_enabled)
++    return;
++  const u64 total = native_cycles + m_fallback_cycles;
++  std::fprintf(stderr,
++               "[coverage] distinct=%zu max_linked_rels=%zu native_cycles=%llu "
++               "fallback_cycles=%llu fallback_share=%.2f%%\n",
++               m_entries.size(), m_max_loaded, static_cast<unsigned long long>(native_cycles),
++               static_cast<unsigned long long>(m_fallback_cycles),
++               total ? 100.0 * static_cast<double>(m_fallback_cycles) / static_cast<double>(total) :
++                       0.0);
++  if (Write())
++    std::fprintf(stderr, "[coverage] report written: %s\n", s_report_path.string().c_str());
++  else
++    std::fprintf(stderr, "[coverage] can't write the report\n");
++}
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a87eaf0765aacde343afc24dfe6d60a9d005880
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.h
+@@ -0,0 +1,87 @@
++// RecompCore: StaticRecomp coverage report (opt-in diagnostic).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <filesystem>
++#include <string>
++#include <string_view>
++#include <unordered_map>
++#include <vector>
++
++#include "Common/CommonTypes.h"
++
++// Why a guest address did not run as statically recompiled code.
++enum class StaticRecompMiss : u8
++{
++  Uncovered,          // no recompiled chunk for this address (overlays, low memory)
++  ChunkMismatch,      // guest code differs from the module (patched or modified code)
++  RealMode,           // recompiled code entered through its physical address
++  HostCall,           // the chunk or address is hooked by a mod
++  ForcedFallback,     // StaticRecompFallbackRanges
++  InterpretedOpcode,  // one instruction that native code handed to the interpreter
++};
++
++// Counts every block the fallback JIT enters and every interpreter fallback,
++// keyed by the loaded REL (if any), and writes them as CSV.
++class StaticRecompCoverage
++{
++public:
++  // Call before the core starts. An empty report path disables the report.
++  // rel_directory is searched recursively for .rel files, to name loaded modules.
++  static void Configure(std::filesystem::path report, std::filesystem::path rel_directory);
++
++  // Makes the first miss an error: it is printed, and on_miss is called once,
++  // on the CPU thread. Call before the core starts.
++  static void RequireNative(void (*on_miss)()) { s_on_miss = on_miss; }
++  // Where that would be the JIT, nothing is run any more.
++  static bool IsNativeRequired() { return s_on_miss != nullptr; }
++
++  StaticRecompCoverage();
++
++  bool IsEnabled() const { return m_enabled; }
++  void ReportMiss(u32 address, StaticRecompMiss reason, const std::string& details);
++  void Record(u32 address, StaticRecompMiss reason, const u8* ram, u32 ram_size);
++  // The guest linker invalidates the icache whenever it loads or unloads a REL.
++  void OnICacheInvalidate() { m_modules_dirty = true; }
++  void AddFallbackCycles(u64 cycles) { m_fallback_cycles += cycles; }
++  void Finish(u64 native_cycles);
++
++private:
++  struct Section
++  {
++    u32 index;
++    u32 start;
++    u32 size;
++  };
++  struct LoadedModule
++  {
++    u32 name;
++    std::vector<Section> sections;
++    bool operator==(const LoadedModule& other) const;
++  };
++  struct Entry
++  {
++    u32 section = 0;
++    u32 offset = 0;
++    bool in_section = false;
++    u64 hits[6]{};
++  };
++
++  void LoadRelSignatures();
++  void RefreshModules(const u8* ram, u32 ram_size);
++  u32 InternName(const std::string& name);
++  bool Write() const;
++
++  static inline void (*s_on_miss)() = nullptr;
++  bool m_miss_reported = false;
++  bool m_enabled = false;
++  bool m_modules_dirty = true;
++  bool m_write_failed = false;
++  std::size_t m_max_loaded = 0;
++  u64 m_fallback_cycles = 0;
++  std::vector<std::string> m_names;
++  std::unordered_map<std::string, std::string> m_signatures;
++  std::vector<LoadedModule> m_loaded;
++  std::unordered_map<u64, Entry> m_entries;  // (name index << 32) | runtime address
++};
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e64514ba5402b15de9fd68cd2d9e05082aef6e34
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.cpp
+@@ -0,0 +1,36 @@
++// RecompCore: host replacements for guest functions (opt-in).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "Core/PowerPC/StaticRecomp/StaticRecompHle.h"
++
++#include <cstdio>
++
++#include "Core/PowerPC/StaticRecomp/StaticRecompCore.h"
++
++void StaticRecompHle::Configure(Hook hook, void (*print_stats)())
++{
++  s_hook = hook;
++  s_print_stats = hook ? print_stats : nullptr;
++}
++
++void StaticRecompHle::Attach(SetHook set_hook, const char* library)
++{
++  if (!s_hook)
++    return;
++  if (set_hook)
++    set_hook(s_hook);
++  else
++    std::fprintf(stderr, "[hle] %s can't call host functions; build it again\n", library);
++}
++
++void StaticRecompHle::PrintStats()
++{
++  if (s_print_stats)
++    s_print_stats();
++}
++
++void StaticRecompHle::OnExecutableReloaded()
++{
++  if (g_static_recomp_core)
++    g_static_recomp_core->OnExecutableReloaded();
++}
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7405cb3ea37f8a7ec3db3008821032965d0ed9c9
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.h
+@@ -0,0 +1,38 @@
++// RecompCore: host replacements for guest functions (opt-in).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include "Common/CommonTypes.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompABI.h"
++
++// Recompiled code that was generated with a hook list asks here at each listed
++// address. Unlike a mod's host call, this keeps the rest of the code native.
++//
++// The frontend owns the list of replaced functions and their statistics; this
++// only connects its hook to the loaded libraries, so the same handlers can run
++// on another host.
++class StaticRecompHle
++{
++public:
++  // Runs on the CPU thread, in the middle of a native burst: registers are in
++  // cpu, not in PowerPCState. Returns 0 and changes nothing, and the guest's own
++  // code runs, or does the work, sets cpu->pc and returns 1.
++  using Hook = int (*)(CPUState* cpu, u32 address);
++
++  // Call before the core starts. A null hook turns the feature off.
++  static void Configure(Hook hook, void (*print_stats)());
++  static bool IsConfigured() { return s_hook != nullptr; }
++
++  using SetHook = void (*)(int (*hook)(CPUState* cpu, u32 address));
++  // set_hook comes from the module (ppc_set_hle_hook), or is null.
++  static void Attach(SetHook set_hook, const char* library);
++  static void PrintStats();
++
++  // For a handler that replaced the main executable in memory.
++  static void OnExecutableReloaded();
++
++private:
++  static inline Hook s_hook = nullptr;
++  static inline void (*s_print_stats)() = nullptr;
++};
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..57768cb5f3080a0f0a36b35d1384306f2de4ca28
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h
+@@ -0,0 +1,142 @@
++// RecompCore: ABI of a library with recompiled REL modules (overlays).
++// SPDX-License-Identifier: GPL-2.0-or-later
++//
++// The guest links a REL wherever its heap has room, so the recompiled code
++// reads the loaded section addresses from a table that the chassis fills in.
++// This is separate from the main module and its ABI (StaticRecompABI.h).
++
++#ifndef STATICRECOMP_OVERLAY_ABI_H
++#define STATICRECOMP_OVERLAY_ABI_H
++
++#include "core/cpu.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define STATICRECOMP_OVERLAY_ABI_VERSION 1u
++
++// One relocated field in the code section. target_section 0 means that addend
++// is an address in the main executable.
++typedef struct StaticRecompOverlayReloc
++{
++  u32 offset;  // of the 16-bit or 32-bit field, from the start of the section
++  u8 type;     // R_PPC_*
++  u8 target_section;
++  u32 addend;
++} StaticRecompOverlayReloc;
++
++// One recompiled translation unit. Chunks are sorted and cover the section.
++typedef struct StaticRecompOverlayChunk
++{
++  u32 start;  // offsets from the start of the code section
++  u32 end;
++  u32 first_reloc;
++  u32 num_relocs;
++  u64 hash;  // FNV-1a 64 of the code, with the relocated bits cleared
++  void (*function)(CPUState* ctx);
++} StaticRecompOverlayChunk;
++
++typedef struct StaticRecompOverlay
++{
++  const char* name;  // file name of the REL
++  const u32* section_sizes;
++  u32 num_sections;
++  u32 text_section;
++  u32 linked_text;  // address the code section was recompiled at
++  // num_sections entries, written by the chassis before any function runs:
++  // [0] loaded minus linked address of the code section, [n] address of section n.
++  u32* section_table;
++  const StaticRecompOverlayChunk* chunks;
++  u32 num_chunks;
++  const StaticRecompOverlayReloc* relocs;
++} StaticRecompOverlay;
++
++typedef struct StaticRecompOverlayLibrary
++{
++  u32 abi_version;      // STATICRECOMP_OVERLAY_ABI_VERSION
++  u32 cpu_abi_version;  // GXRUNTIME_CPU_ABI_VERSION
++  u32 cpu_state_size;   // sizeof(CPUState)
++  char game_id[8];
++  const StaticRecompOverlay* const* overlays;
++  u32 num_overlays;
++} StaticRecompOverlayLibrary;
++
++typedef const StaticRecompOverlayLibrary* (*StaticRecompGetOverlaysFn)(void);
++#define STATICRECOMP_GET_OVERLAYS_SYMBOL "staticrecomp_get_overlays"
++
++// Optional second export: code that runs with address translation off, such as
++// the exception vectors the OS copies to low memory. Copies can share one
++// overlay; they differ in their address and in the value patched into them.
++typedef struct StaticRecompRealModeCode
++{
++  const StaticRecompOverlay* overlay;  // three sections: none, code, patched value
++  u32 address;                         // physical
++  u32 value;                           // "address" of section 2
++} StaticRecompRealModeCode;
++
++typedef struct StaticRecompRealModeTable
++{
++  const StaticRecompRealModeCode* entries;
++  u32 num_entries;
++} StaticRecompRealModeTable;
++
++typedef const StaticRecompRealModeTable* (*StaticRecompGetRealModeCodeFn)(void);
++#define STATICRECOMP_GET_REAL_MODE_CODE_SYMBOL "staticrecomp_get_real_mode_code"
++
++// Optional third export: game patches that are part of the library. A patch set
++// comes with its own version of every chunk it changes. The chassis writes the
++// patches to guest RAM once, so RAM always holds the code that really runs.
++typedef struct StaticRecompPatchWrite
++{
++  u32 section;  // of the REL; 0: offset is an address
++  u32 offset;
++  u32 original;
++  u32 value;
++  u32 is_branch;  // value is the target of a branch to write here
++} StaticRecompPatchWrite;
++
++// Code inserted at a hook, ending in a branch back to the return address.
++typedef struct StaticRecompPatchInsert
++{
++  const StaticRecompOverlay* overlay;  // three sections: none, code, return address
++  const u32* words;                    // without the final branch
++  u32 num_words;
++  u32 address;
++  u32 return_section;  // like StaticRecompPatchWrite
++  u32 return_offset;
++} StaticRecompPatchInsert;
++
++typedef struct StaticRecompPatchGroup
++{
++  const StaticRecompOverlay* original;  // NULL: the main executable
++  const StaticRecompOverlay* patched;
++  const StaticRecompPatchWrite* writes;
++  u32 num_writes;
++  const StaticRecompPatchInsert* inserts;
++  u32 num_inserts;
++} StaticRecompPatchGroup;
++
++typedef struct StaticRecompPatchSet
++{
++  const char* name;
++  const StaticRecompOverlay* const* main_code;  // patched parts, linked_text is their address
++  u32 num_main_code;
++  const StaticRecompPatchGroup* groups;
++  u32 num_groups;
++} StaticRecompPatchSet;
++
++typedef struct StaticRecompPatchSets
++{
++  const StaticRecompPatchSet* sets;
++  u32 num_sets;
++} StaticRecompPatchSets;
++
++typedef const StaticRecompPatchSets* (*StaticRecompGetPatchSetsFn)(void);
++#define STATICRECOMP_GET_PATCH_SETS_SYMBOL "staticrecomp_get_patch_sets"
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif  // STATICRECOMP_OVERLAY_ABI_H
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d9c23c1c2
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
+@@ -0,0 +1,628 @@
++// RecompCore: recompiled REL modules for the StaticRecomp CPU core (opt-in).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "Core/PowerPC/StaticRecomp/StaticRecompOverlays.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++
++#include "Common/FileUtil.h"
++
++namespace
++{
++std::string s_library_path;
++std::string s_patch_set;
++
++constexpr u32 OS_MODULE_LIST_HEAD = 0x30C8;
++constexpr u32 OS_MODULE_HEADER_SIZE = 0x40;
++constexpr u32 MAX_SECTIONS = 64;
++constexpr u32 MSR_TRANSLATION = 0x30;  // IR and DR
++constexpr u32 PHYSICAL_MASK = 0x3FFFFFFF;
++constexpr u32 MAX_LINKED_MODULES = 256;
++
++constexpr u8 R_PPC_ADDR32 = 1;
++constexpr u8 R_PPC_ADDR16_LO = 4;
++constexpr u8 R_PPC_ADDR16_HI = 5;
++constexpr u8 R_PPC_ADDR16_HA = 6;
++constexpr u8 R_PPC_REL24 = 10;
++
++u32 ReadBE32(const u8* bytes)
++{
++  return (static_cast<u32>(bytes[0]) << 24) | (static_cast<u32>(bytes[1]) << 16) |
++         (static_cast<u32>(bytes[2]) << 8) | bytes[3];
++}
++
++void WriteBE32(u8* bytes, u32 value)
++{
++  bytes[0] = static_cast<u8>(value >> 24);
++  bytes[1] = static_cast<u8>(value >> 16);
++  bytes[2] = static_cast<u8>(value >> 8);
++  bytes[3] = static_cast<u8>(value);
++}
++
++u32 MakeBranch(u32 from, u32 to)
++{
++  return 0x48000000u | ((to - from) & 0x03FFFFFCu);
++}
++
++// Returns the library's table, or null and the reason.
++const StaticRecompOverlayLibrary* OpenLibrary(Common::DynamicLibrary* library, const char** why)
++{
++  *why = "failed to open";
++  if (!File::Exists(s_library_path) || !library->Open(s_library_path.c_str()))
++    return nullptr;
++  *why = "no overlay table";
++  const auto get_overlays = reinterpret_cast<StaticRecompGetOverlaysFn>(
++      library->GetSymbolAddress(STATICRECOMP_GET_OVERLAYS_SYMBOL));
++  const StaticRecompOverlayLibrary* desc = get_overlays ? get_overlays() : nullptr;
++  if (!desc)
++    return nullptr;
++  *why = "built for another version";
++  if (desc->abi_version != STATICRECOMP_OVERLAY_ABI_VERSION ||
++      desc->cpu_abi_version != GXRUNTIME_CPU_ABI_VERSION ||
++      desc->cpu_state_size != sizeof(CPUState))
++    return nullptr;
++  return desc;
++}
++
++const StaticRecompPatchSet* FindPatchSet(const Common::DynamicLibrary& library,
++                                         const std::string& name)
++{
++  const auto get_sets = reinterpret_cast<StaticRecompGetPatchSetsFn>(
++      library.GetSymbolAddress(STATICRECOMP_GET_PATCH_SETS_SYMBOL));
++  const StaticRecompPatchSets* sets = get_sets ? get_sets() : nullptr;
++  for (u32 i = 0; sets && i < sets->num_sets; ++i)
++  {
++    if (name == sets->sets[i].name)
++      return &sets->sets[i];
++  }
++  return nullptr;
++}
++
++bool GuestRange(u32 address, u64 length, u32 ram_size, u32* offset)
++{
++  if (address < 0x80000000u)
++    return false;
++  *offset = address - 0x80000000u;
++  return static_cast<u64>(*offset) + length <= ram_size;
++}
++
++// Section sizes survive linking unchanged, unlike the rest of the header.
++// Module IDs don't identify a REL: many games give every REL the same one.
++std::string MakeSignature(const u32* sizes, u32 count)
++{
++  return std::string(reinterpret_cast<const char*>(sizes), count * sizeof(u32));
++}
++}  // namespace
++
++void StaticRecompOverlays::Configure(std::string library_path)
++{
++  s_library_path = std::move(library_path);
++  s_patch_set.clear();
++}
++
++bool StaticRecompOverlays::EnablePatchSet(const std::string& name)
++{
++  Common::DynamicLibrary library;
++  const char* why;
++  if (s_library_path.empty() || !OpenLibrary(&library, &why) || !FindPatchSet(library, name))
++    return false;
++  s_patch_set = name;
++  return true;
++}
++
++bool StaticRecompOverlays::Load(const std::string& game_id)
++{
++  if (s_library_path.empty())
++    return false;
++
++  const auto reject = [this](const char* why) {
++    std::fprintf(stderr, "[overlays] can't use %s: %s\n", s_library_path.c_str(), why);
++    Unload();
++    return false;
++  };
++  const char* why;
++  const StaticRecompOverlayLibrary* const desc = OpenLibrary(&m_library, &why);
++  if (!desc)
++    return reject(why);
++  if (!std::memchr(desc->game_id, '\0', sizeof(desc->game_id)) ||
++      (!game_id.empty() && game_id != desc->game_id))
++    return reject("built for another game");
++
++  for (u32 i = 0; i < desc->num_overlays; ++i)
++  {
++    const StaticRecompOverlay* overlay = desc->overlays[i];
++    if (overlay->num_sections > MAX_SECTIONS || overlay->text_section == 0 ||
++        overlay->text_section >= overlay->num_sections || overlay->num_chunks == 0 ||
++        overlay->chunks[0].end == 0)
++      return reject("malformed overlay");
++    if (!m_by_signature
++             .emplace(MakeSignature(overlay->section_sizes, overlay->num_sections), overlay)
++             .second)
++      return reject("two overlays have the same layout");
++  }
++  SelectPatchSet();  // before the real-mode code, because it runs far more often
++  const auto get_real_mode = reinterpret_cast<StaticRecompGetRealModeCodeFn>(
++      m_library.GetSymbolAddress(STATICRECOMP_GET_REAL_MODE_CODE_SYMBOL));
++  const StaticRecompRealModeTable* real_mode = get_real_mode ? get_real_mode() : nullptr;
++  for (u32 i = 0; real_mode && i < real_mode->num_entries; ++i)
++  {
++    const StaticRecompRealModeCode& entry = real_mode->entries[i];
++    if (entry.overlay->num_sections != 3 || entry.overlay->text_section != 1 ||
++        entry.overlay->num_chunks == 0 || entry.address >= 0x80000000u)
++      return reject("malformed real-mode code");
++    AddFixed(entry.overlay, entry.address, entry.value);
++  }
++  m_library_desc = desc;
++  Reset();
++  std::fprintf(stderr, "[overlays] loaded %s: %u recompiled REL(s)\n", s_library_path.c_str(),
++               desc->num_overlays);
++  return true;
++}
++
++void StaticRecompOverlays::AddFixed(const StaticRecompOverlay* overlay, u32 address, u32 value)
++{
++  Linked linked;
++  linked.overlay = overlay;
++  linked.sections = {0, address, value};
++  linked.text_start = address;
++  linked.text_end = address + overlay->section_sizes[1];
++  linked.chunk_state.assign(overlay->num_chunks, CHUNK_UNVERIFIED);
++  linked.fixed = true;
++  m_fixed_end = std::max(m_fixed_end, linked.text_end & PHYSICAL_MASK);
++  m_fixed.push_back(std::move(linked));
++}
++
++void StaticRecompOverlays::SelectPatchSet()
++{
++  m_patch_set = s_patch_set.empty() ? nullptr : FindPatchSet(m_library, s_patch_set);
++  if (!m_patch_set)
++    return;
++  m_patch_refused.assign(m_patch_set->num_groups, 0);
++  for (u32 i = 0; i < m_patch_set->num_main_code; ++i)
++    AddFixed(m_patch_set->main_code[i], m_patch_set->main_code[i]->linked_text, 0);
++  for (u32 i = 0; i < m_patch_set->num_groups; ++i)
++  {
++    const StaticRecompPatchGroup& group = m_patch_set->groups[i];
++    for (u32 k = 0; k < group.num_inserts; ++k)
++      AddFixed(group.inserts[k].overlay, group.inserts[k].address, group.inserts[k].return_offset);
++    if (!group.original)
++      continue;
++    const auto entry = m_by_signature.find(
++        MakeSignature(group.original->section_sizes, group.original->num_sections));
++    if (entry != m_by_signature.end())
++      entry->second = group.patched;
++  }
++  std::fprintf(stderr, "[overlays] patches on: %s\n", m_patch_set->name);
++}
++
++void StaticRecompOverlays::Unload()
++{
++  Reset();
++  m_library_desc = nullptr;
++  m_by_signature.clear();
++  m_fixed.clear();
++  m_fixed_end = 0;
++  m_patch_set = nullptr;
++  if (m_library.IsOpen())
++    m_library.Close();
++}
++
++void StaticRecompOverlays::Reset()
++{
++  m_linked.clear();
++  for (Linked& code : m_fixed)
++    std::fill(code.chunk_state.begin(), code.chunk_state.end(), u8{CHUNK_UNVERIFIED});
++  m_current = nullptr;
++  m_list_head = 0;
++  m_text_changed = true;
++  m_any_changed = true;
++}
++
++StaticRecompOverlays::Linked* StaticRecompOverlays::FindLinked(u32 address)
++{
++  for (Linked& linked : m_linked)
++  {
++    if (address >= linked.text_start && address < linked.text_end)
++      return &linked;
++  }
++  return nullptr;
++}
++
++StaticRecompOverlays::Linked* StaticRecompOverlays::FindFixed(u32 address, u32 msr)
++{
++  if ((address & PHYSICAL_MASK) >= m_fixed_end ||
++      (address < 0x80000000u && (msr & MSR_TRANSLATION) != 0))
++    return nullptr;
++  for (Linked& code : m_fixed)
++  {
++    if (address >= code.text_start && address < code.text_end)
++      return &code;
++  }
++  return nullptr;
++}
++
++StaticRecompOverlays::Lookup StaticRecompOverlays::Find(u32 address, u32 msr, u8* ram,
++                                                        u32 ram_size)
++{
++  if (!m_library_desc || (address & 3u) != 0 || ram_size < OS_MODULE_LIST_HEAD + 4)
++    return Lookup::None;
++  if (Linked* const code = FindFixed(address, msr))
++    return FindChunk(*code, address, ram, ram_size);
++  if (address < 0x80000000u)
++    return Lookup::None;
++
++  // The list head changes with every link and unlink. Reading it here avoids
++  // trusting a mapping whose REL is gone.
++  const bool head_changed = ReadBE32(ram + OS_MODULE_LIST_HEAD) != m_list_head;
++  Linked* linked = FindLinked(address);
++  if (head_changed || (linked ? m_text_changed : m_any_changed))
++  {
++    Refresh(ram, ram_size);
++    linked = FindLinked(address);
++  }
++  return linked ? FindChunk(*linked, address, ram, ram_size) : Lookup::None;
++}
++
++StaticRecompOverlays::Lookup StaticRecompOverlays::FindChunk(Linked& linked, u32 address,
++                                                             const u8* ram, u32 ram_size)
++{
++  const u32 offset = address - linked.text_start;
++  const StaticRecompOverlayChunk* const chunks = linked.overlay->chunks;
++  const StaticRecompOverlayChunk* const end = chunks + linked.overlay->num_chunks;
++  // Chunks have the same size, except for the last one. The search is only for
++  // libraries that are built in another way.
++  const u32 guess = offset / chunks[0].end;
++  const StaticRecompOverlayChunk* chunk = chunks + guess;
++  if (guess >= linked.overlay->num_chunks || offset < chunk->start || offset >= chunk->end)
++  {
++    chunk = std::upper_bound(
++        chunks, end, offset,
++        [](u32 value, const StaticRecompOverlayChunk& entry) { return value < entry.end; });
++  }
++  if (chunk == end || offset < chunk->start)
++    return Lookup::None;
++
++  const u32 index = static_cast<u32>(chunk - chunks);
++  u8& state = linked.chunk_state[index];
++  if (state == CHUNK_UNVERIFIED)
++  {
++    const bool ok = VerifyChunk(linked, index, ram, ram_size);
++    state = ok ? CHUNK_VERIFIED : CHUNK_FAILED;
++    if (!ok)
++    {
++      ++m_mismatches;
++      std::fprintf(stderr, "[overlays] %s: code at 0x%08X-0x%08X differs; not run natively\n",
++                   linked.overlay->name, linked.text_start + chunk->start,
++                   linked.text_start + chunk->end);
++    }
++  }
++  if (state != CHUNK_VERIFIED)
++    return Lookup::Mismatch;
++  m_current = &linked;
++  m_current_chunk = index;
++  m_current_start = linked.text_start + chunk->start;
++  m_current_size = chunk->end - chunk->start;
++  return Lookup::Dispatchable;
++}
++
++std::string StaticRecompOverlays::Describe(u32 address) const
++{
++  for (const std::vector<Linked>* list : {&m_linked, &m_fixed})
++  {
++    for (const Linked& linked : *list)
++    {
++      if (address < linked.text_start || address >= linked.text_end)
++        continue;
++      char offset[16];
++      std::snprintf(offset, sizeof(offset), "+0x%X", address - linked.text_start);
++      return std::string(linked.overlay->name) + offset;
++    }
++  }
++  return {};
++}
++
++void StaticRecompOverlays::OnICacheInvalidate(u32 address, u32 length)
++{
++  if (!m_library_desc || length == 0)
++    return;
++  m_any_changed = true;
++  const u64 end = static_cast<u64>(address) + length;
++  // The guest invalidates low memory through its cached addresses.
++  const u32 physical = address & PHYSICAL_MASK;
++  if (physical < m_fixed_end)
++  {
++    for (Linked& code : m_fixed)
++    {
++      const u32 start = code.text_start & PHYSICAL_MASK;
++      if (physical >= start + (code.text_end - code.text_start) ||
++          static_cast<u64>(physical) + length <= start)
++        continue;
++      std::fill(code.chunk_state.begin(), code.chunk_state.end(), u8{CHUNK_UNVERIFIED});
++      if (m_current == &code)
++        m_current = nullptr;
++    }
++  }
++  for (Linked& linked : m_linked)
++  {
++    if (address >= linked.text_end || end <= linked.text_start)
++      continue;
++    m_text_changed = true;
++    linked.discard = linked.unlinked;
++    for (u32 i = 0; i < linked.overlay->num_chunks; ++i)
++    {
++      const StaticRecompOverlayChunk& chunk = linked.overlay->chunks[i];
++      if (address < linked.text_start + chunk.end && end > linked.text_start + chunk.start)
++        linked.chunk_state[i] = CHUNK_UNVERIFIED;
++    }
++  }
++}
++
++void StaticRecompOverlays::PatchMain(u8* ram, u32 ram_size)
++{
++  for (u32 i = 0; m_patch_set && i < m_patch_set->num_groups; ++i)
++  {
++    if (!m_patch_set->groups[i].original)
++      ApplyPatches(m_patch_set->groups[i], nullptr, ram, ram_size);
++  }
++}
++
++// Writes a group completely or not at all. Does nothing if it is already there.
++void StaticRecompOverlays::ApplyPatches(const StaticRecompPatchGroup& group, const Linked* linked,
++                                        u8* ram, u32 ram_size)
++{
++  struct Word
++  {
++    u32 address;
++    u32 ram_offset;
++    u32 value;
++  };
++  std::vector<Word> words;
++  const auto locate = [linked](u32 section, u32 offset) {
++    return section ? linked->sections[section] + offset : offset;
++  };
++  const auto add = [&](u32 address, u32 value) {
++    u32 offset;
++    if (!GuestRange(address, 4, ram_size, &offset))
++      return false;
++    words.push_back({address, offset, value});
++    return true;
++  };
++
++  bool valid = true;
++  for (u32 i = 0; i < group.num_inserts; ++i)
++  {
++    const StaticRecompPatchInsert& insert = group.inserts[i];
++    const u32 back = locate(insert.return_section, insert.return_offset);
++    for (u32 k = 0; k < insert.num_words; ++k)
++      valid = add(insert.address + k * 4, insert.words[k]) && valid;
++    const u32 last = insert.address + insert.num_words * 4;
++    valid = add(last, MakeBranch(last, back)) && valid;
++    for (Linked& code : m_fixed)
++    {
++      if (code.overlay == insert.overlay && code.sections[2] != back)
++      {
++        code.sections[2] = back;
++        std::fill(code.chunk_state.begin(), code.chunk_state.end(), u8{CHUNK_UNVERIFIED});
++      }
++    }
++  }
++  for (u32 i = 0; i < group.num_writes && valid; ++i)
++  {
++    const StaticRecompPatchWrite& write = group.writes[i];
++    const u32 address = locate(write.section, write.offset);
++    const u32 value = write.is_branch ? MakeBranch(address, write.value) : write.value;
++    valid = add(address, value);
++    if (valid)
++    {
++      const u32 now = ReadBE32(ram + words.back().ram_offset);
++      valid = now == write.original || now == value;
++    }
++  }
++  u8& refused = m_patch_refused[&group - m_patch_set->groups];
++  if (!valid)
++  {
++    if (!refused)
++      std::fprintf(stderr, "[overlays] %s: %s has other code there; not patched\n",
++                   m_patch_set->name, group.original ? group.original->name : "main.dol");
++    refused = 1;
++    return;
++  }
++  refused = 0;
++
++  bool written = false;
++  for (const Word& word : words)
++  {
++    if (ReadBE32(ram + word.ram_offset) == word.value)
++      continue;
++    WriteBE32(ram + word.ram_offset, word.value);
++    written = true;
++    if (m_on_write)
++      m_on_write(word.address, 4);
++  }
++  if (written)
++    ++m_patches;
++}
++
++void StaticRecompOverlays::Refresh(u8* ram, u32 ram_size)
++{
++  m_text_changed = false;
++  m_any_changed = false;
++  m_current = nullptr;
++  m_list_head = ReadBE32(ram + OS_MODULE_LIST_HEAD);
++
++  std::vector<Linked> found;
++  u32 module_address = m_list_head;
++  for (u32 visited = 0; module_address != 0 && visited < MAX_LINKED_MODULES; ++visited)
++  {
++    u32 header;
++    if (!GuestRange(module_address, OS_MODULE_HEADER_SIZE, ram_size, &header))
++      break;
++    const u32 count = ReadBE32(ram + header + 0x0c);
++    u32 table;
++    if (!GuestRange(ReadBE32(ram + header + 0x10), static_cast<u64>(count) * 8, ram_size, &table))
++      break;
++    module_address = ReadBE32(ram + header + 4);
++    if (count > MAX_SECTIONS)
++      continue;
++
++    u32 sizes[MAX_SECTIONS];
++    for (u32 i = 0; i < count; ++i)
++      sizes[i] = ReadBE32(ram + table + i * 8 + 4);
++    const auto known = m_by_signature.find(MakeSignature(sizes, count));
++    if (known == m_by_signature.end())
++      continue;
++
++    Linked linked;
++    linked.overlay = known->second;
++    linked.sections.resize(count);
++    bool valid = true;
++    for (u32 i = 0; i < count; ++i)
++    {
++      linked.sections[i] = ReadBE32(ram + table + i * 8) & ~1u;
++      u32 offset;
++      if (sizes[i] != 0 && !GuestRange(linked.sections[i], sizes[i], ram_size, &offset))
++        valid = false;  // The guest is still linking this module.
++    }
++    // The code has one table per REL, so only one copy of it can be native.
++    for (const Linked& other : found)
++      valid = valid && other.overlay != linked.overlay;
++    if (!valid)
++      continue;
++    linked.text_start = linked.sections[linked.overlay->text_section];
++    linked.text_end = linked.text_start + sizes[linked.overlay->text_section];
++    linked.chunk_state.assign(linked.overlay->num_chunks, CHUNK_UNVERIFIED);
++
++    const auto previous = std::find_if(m_linked.begin(), m_linked.end(), [&](const Linked& old) {
++      return old.overlay == linked.overlay && old.sections == linked.sections;
++    });
++    if (previous != m_linked.end())
++    {
++      // Invalidated chunks are already marked as unverified.
++      linked.chunk_state = std::move(previous->chunk_state);
++    }
++    else
++    {
++      ++m_links;
++      std::fprintf(stderr, "[overlays] %s linked at 0x%08X\n", linked.overlay->name,
++                   linked.text_start);
++    }
++    found.push_back(std::move(linked));
++  }
++
++  // The overlay that asks for the next one is unlinked while it still runs: the
++  // linker returns into it once more. Its code stays usable until the memory is
++  // loaded with something else.
++  for (Linked& old : m_linked)
++  {
++    const bool replaced =
++        old.discard || std::any_of(found.begin(), found.end(), [&](const Linked& linked) {
++          return linked.overlay == old.overlay ||
++                 (linked.text_start < old.text_end && old.text_start < linked.text_end);
++        });
++    if (replaced)
++      continue;
++    if (!old.unlinked)
++    {
++      old.unlinked = true;
++      std::fill(old.chunk_state.begin(), old.chunk_state.end(), u8{CHUNK_UNVERIFIED});
++    }
++    found.push_back(std::move(old));
++  }
++
++  m_linked = std::move(found);
++  for (const Linked& linked : m_linked)
++    FillSectionTable(linked);
++
++  if (!m_patch_set)
++    return;
++  PatchMain(ram, ram_size);
++  for (u32 i = 0; i < m_patch_set->num_groups; ++i)
++  {
++    const StaticRecompPatchGroup& group = m_patch_set->groups[i];
++    for (const Linked& linked : m_linked)
++    {
++      if (group.original && linked.overlay == group.patched && !linked.unlinked)
++        ApplyPatches(group, &linked, ram, ram_size);
++    }
++  }
++  // The writes above are known, there is no need to look at the list again.
++  m_text_changed = false;
++  m_any_changed = false;
++}
++
++// Checks that guest RAM holds exactly the code the library was made from:
++// the fixed bits against the hash, every relocated field against its target.
++bool StaticRecompOverlays::VerifyChunk(const Linked& linked, u32 index, const u8* ram,
++                                       u32 ram_size) const
++{
++  const StaticRecompOverlay& overlay = *linked.overlay;
++  const StaticRecompOverlayChunk& chunk = overlay.chunks[index];
++  u32 ram_offset;
++  const u32 ram_address = linked.text_start + (linked.text_start < 0x80000000u ? 0x80000000u : 0u);
++  if (!GuestRange(ram_address + chunk.start, chunk.end - chunk.start, ram_size, &ram_offset))
++    return false;
++  std::vector<u8> code(ram + ram_offset, ram + ram_offset + (chunk.end - chunk.start));
++
++  for (u32 i = 0; i < chunk.num_relocs; ++i)
++  {
++    const StaticRecompOverlayReloc& reloc = overlay.relocs[chunk.first_reloc + i];
++    u8* const field = code.data() + (reloc.offset - chunk.start);
++    const u32 target =
++        (reloc.target_section ? linked.sections[reloc.target_section] : 0) + reloc.addend;
++    const u32 half = (static_cast<u32>(field[0]) << 8) | field[1];
++    u32 expected;
++    switch (reloc.type)
++    {
++    case R_PPC_ADDR32:
++      if (ReadBE32(field) != target)
++        return false;
++      std::memset(field, 0, 4);
++      continue;
++    case R_PPC_REL24:
++      if (((ReadBE32(field) ^ (target - (linked.text_start + reloc.offset))) & 0x03FFFFFCu) != 0)
++        return false;
++      field[0] &= 0xFC;
++      field[1] = 0;
++      field[2] = 0;
++      field[3] &= 0x03;
++      continue;
++    case R_PPC_ADDR16_LO:
++      expected = target & 0xFFFFu;
++      break;
++    case R_PPC_ADDR16_HI:
++      expected = target >> 16;
++      break;
++    case R_PPC_ADDR16_HA:
++      expected = (target + 0x8000u) >> 16;
++      break;
++    default:
++      return false;
++    }
++    if (half != expected)
++      return false;
++    field[0] = 0;
++    field[1] = 0;
++  }
++
++  u64 hash = 0xCBF29CE484222325ull;
++  for (const u8 byte : code)
++  {
++    hash ^= byte;
++    hash *= 0x100000001B3ull;
++  }
++  return hash == chunk.hash;
++}
++
++void StaticRecompOverlays::PrintStats() const
++{
++  if (!m_library_desc)
++    return;
++  std::fprintf(stderr,
++               "[overlays] shutdown: native=%llu links=%llu mismatched_chunks=%llu patched=%llu\n",
++               static_cast<unsigned long long>(m_dispatches),
++               static_cast<unsigned long long>(m_links),
++               static_cast<unsigned long long>(m_mismatches),
++               static_cast<unsigned long long>(m_patches));
++}
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0cad2925f7
+--- /dev/null
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h
+@@ -0,0 +1,137 @@
++// RecompCore: recompiled REL modules for the StaticRecomp CPU core (opt-in).
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <functional>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++#include "Common/CommonTypes.h"
++#include "Common/DynamicLibrary.h"
++#include "Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h"
++
++// Follows the guest's list of linked RELs and runs the recompiled code of the
++// ones the overlay library covers. Code is compared with the library before it
++// runs, so patched or unknown code still goes to the fallback.
++class StaticRecompOverlays
++{
++public:
++  enum class Lookup
++  {
++    None,        // not in a recompiled REL
++    Dispatchable,
++    Mismatch,    // guest code differs from the library
++  };
++
++  // Call before the core starts. An empty path turns the feature off.
++  static void Configure(std::string library_path);
++  // Turns on a patch set of the library, also before the core starts. Returns
++  // false, and changes nothing, when the configured library doesn't have it.
++  static bool EnablePatchSet(const std::string& name);
++
++  bool Load(const std::string& game_id);
++  void Unload();
++  bool IsLoaded() const { return m_library_desc != nullptr; }
++  void* GetSymbol(const char* name) const { return m_library.GetSymbolAddress(name); }
++
++  // msr has to be the current one: physical addresses count only with
++  // translation off.
++  Lookup Find(u32 address, u32 msr, u8* ram, u32 ram_size);
++  // Call after Find returned Dispatchable for this address. Returns false, and
++  // does nothing, when the address isn't in a recompiled REL.
++  bool Dispatch(CPUState* ctx, u32 address)
++  {
++    if (!m_current || address - m_current_start >= m_current_size)
++      return false;
++    ++m_dispatches;
++    if (m_current->fixed)
++      FillSectionTable(*m_current);  // copies of a vector share one table
++    m_current->overlay->chunks[m_current_chunk].function(ctx);
++    return true;
++  }
++
++  // "name+0xoffset" in the code section, or empty when the address isn't known.
++  std::string Describe(u32 address) const;
++  // Whether a patch set has its own version of the main executable's code there.
++  bool HasPatchedCode(u32 address) const
++  {
++    for (u32 i = 0; m_patch_set && i < m_patch_set->num_main_code; ++i)
++    {
++      const StaticRecompOverlay* const code = m_patch_set->main_code[i];
++      if (address - code->linked_text < code->section_sizes[1])
++        return true;
++    }
++    return false;
++  }
++  void OnICacheInvalidate(u32 address, u32 length);
++  // Writes the patches for the main executable. Call it when the core starts to
++  // run, and again after anything that may have reloaded the executable.
++  void PatchMain(u8* ram, u32 ram_size);
++  // Called after patches were written, to invalidate the code there.
++  void SetWriteCallback(std::function<void(u32 address, u32 length)> callback)
++  {
++    m_on_write = std::move(callback);
++  }
++  void Reset();
++  void PrintStats() const;
++
++private:
++  enum ChunkState : u8
++  {
++    CHUNK_UNVERIFIED,
++    CHUNK_VERIFIED,
++    CHUNK_FAILED,
++  };
++  struct Linked
++  {
++    const StaticRecompOverlay* overlay;
++    std::vector<u32> sections;  // runtime address per section
++    u32 text_start;
++    u32 text_end;
++    std::vector<u8> chunk_state;
++    bool unlinked = false;  // gone from the guest's list, but its code is still there
++    bool discard = false;   // unlinked, and something else was loaded over it
++    bool fixed = false;     // not from the guest's list: real-mode code and patches
++  };
++
++  static void FillSectionTable(const Linked& linked)
++  {
++    u32* const table = linked.overlay->section_table;
++    for (size_t i = 1; i < linked.sections.size(); ++i)
++      table[i] = linked.sections[i];
++    table[0] = linked.text_start - linked.overlay->linked_text;
++  }
++  Linked* FindLinked(u32 address);
++  Lookup FindChunk(Linked& linked, u32 address, const u8* ram, u32 ram_size);
++  Linked* FindFixed(u32 address, u32 msr);
++  void AddFixed(const StaticRecompOverlay* overlay, u32 address, u32 value);
++  void SelectPatchSet();
++  void ApplyPatches(const StaticRecompPatchGroup& group, const Linked* linked, u8* ram,
++                    u32 ram_size);
++  void Refresh(u8* ram, u32 ram_size);
++  bool VerifyChunk(const Linked& linked, u32 index, const u8* ram, u32 ram_size) const;
++
++  Common::DynamicLibrary m_library;
++  const StaticRecompOverlayLibrary* m_library_desc = nullptr;
++  std::unordered_map<std::string, const StaticRecompOverlay*> m_by_signature;
++  std::vector<Linked> m_linked;
++  // Never changes while the library is loaded, so pointers to it stay valid.
++  std::vector<Linked> m_fixed;
++  u32 m_fixed_end = 0;  // physical
++  const StaticRecompPatchSet* m_patch_set = nullptr;
++  std::vector<u8> m_patch_refused;  // per group, so that it is reported once
++  std::function<void(u32, u32)> m_on_write;
++  Linked* m_current = nullptr;  // result of the last successful Find
++  u32 m_current_chunk = 0;
++  u32 m_current_start = 0;  // runtime address of that chunk
++  u32 m_current_size = 0;
++  u32 m_list_head = 0;
++  bool m_text_changed = true;  // linked code was invalidated since the last refresh
++  bool m_any_changed = true;   // anything was invalidated since the last refresh
++  u64 m_dispatches = 0;
++  u64 m_links = 0;
++  u64 m_mismatches = 0;
++  u64 m_patches = 0;
++};

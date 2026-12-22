@@ -8,7 +8,7 @@
       "id": "game",
       "role": "game",
       "label": "Mario Party 7 (USA) disc image (.iso, .rvz) or extracted folder (GP7E01)",
-      "help": "Provide your legally dumped USA copy of Mario Party 7 (GP7E01). Both Rev 0 and Rev 1 are supported.",
+      "help": "Provide your legally dumped USA copy of Mario Party 7 (GP7E01), Rev 1. Only Rev 1 is supported for now; Rev 0 may come later.",
       "formats": [
         {
           "type": "file",
@@ -36,18 +36,23 @@
     "label": "Extracting & compiling Mario Party 7 natively",
     "done": [
       "{data}/Game/sys/main.dol",
-      "{data}/Game/sys/boot.bin"
+      "{data}/Game/sys/boot.bin",
+      "{data}/setup.ok",
+      "{data}/StaticRecompModules/module.ok"
     ],
     "keeps_copy": true
   },
   "start": {
-    "program": ["MP7RecompRunner.exe", "MP7RecompRunner"],
+    "program": ["MP7NativeHost.exe", "MP7NativeHost"],
     "args": [
       "--game",
       "{data}/Game",
       "--user-dir",
       "{data}",
-      "--allow-interpreter"
+      "--save-dir",
+      "{data}",
+      "--window",
+      "--skip-settings"
     ]
   },
   "config": [
@@ -65,11 +70,21 @@
         "Video/fullscreen": "true",
         "Video/show_fps_in_title": "false",
         "Video/vsync": "false",
+        "Video/frame_rate_cap": "60",
         "Video/shader_mode": "hybrid",
+        "Video/aspect_ratio": "auto",
+        "Video/antialiasing": "none",
+        "Video/anisotropic_filtering": "default",
+        "Video/scaling_filter": "default",
         "Netplay/nickname": "Player",
         "Netplay/address": "127.0.0.1",
         "Netplay/port": "2626",
-        "Netplay/buffer": "auto"
+        "Netplay/buffer": "auto",
+        "Core/native_overlays": "true",
+        "Audio/volume": "100",
+        "Audio/mute": "false",
+        "Audio/microphone": "true",
+        "UI/settings_at_start": "true"
       },
       "new": {
         "Video/resolution": "1280x720",
@@ -77,11 +92,21 @@
         "Video/fullscreen": "true",
         "Video/show_fps_in_title": "false",
         "Video/vsync": "false",
+        "Video/frame_rate_cap": "60",
         "Video/shader_mode": "hybrid",
+        "Video/aspect_ratio": "auto",
+        "Video/antialiasing": "none",
+        "Video/anisotropic_filtering": "default",
+        "Video/scaling_filter": "default",
         "Netplay/nickname": "Player",
         "Netplay/address": "127.0.0.1",
         "Netplay/port": "2626",
-        "Netplay/buffer": "auto"
+        "Netplay/buffer": "auto",
+        "Core/native_overlays": "true",
+        "Audio/volume": "100",
+        "Audio/mute": "false",
+        "Audio/microphone": "true",
+        "UI/settings_at_start": "true"
       }
     }
   ],
@@ -101,17 +126,84 @@
         { "label": "2x (1280x720)", "set": { "Video/resolution": "1280x720" } },
         { "label": "3x (1920x1080)", "set": { "Video/resolution": "1920x1080" } },
         { "label": "4x (2560x1440)", "set": { "Video/resolution": "2560x1440" } },
-        { "label": "6x (3840x2160)", "set": { "Video/resolution": "3840x2160" } }
+        { "label": "6x (3840x2160)", "set": { "Video/resolution": "3840x2160" } },
+        { "label": "8x (5120x2880)", "set": { "Video/resolution": "5120x2880" } },
+        { "label": "Auto (Match Window Size)", "set": { "Video/resolution": "auto" } }
       ],
       "defaults": {
         "Video/resolution": "1280x720"
       }
     },
     {
+      "id": "aspect_ratio",
+      "group": "Display",
+      "label": "Aspect Ratio",
+      "help": "16:9 Widescreen (Experimental) patches the game to show more of the scene and moves the HUD to the screen edges, with no stretching. It runs at full native speed. Netplay always uses 4:3 so both players stay in sync.",
+      "choices": [
+        { "label": "Original 4:3", "set": { "Video/aspect_ratio": "auto" } },
+        { "label": "16:9 Widescreen (Experimental)", "set": { "Video/aspect_ratio": "16:9" } },
+        { "label": "Stretch to Window", "set": { "Video/aspect_ratio": "stretch" } }
+      ],
+      "defaults": {
+        "Video/aspect_ratio": "auto"
+      }
+    },
+    {
+      "id": "antialiasing",
+      "group": "Display",
+      "label": "Anti-Aliasing",
+      "help": "Smooths jagged edges. MSAA is cheaper; SSAA also smooths textures and transparent edges but costs more GPU time.",
+      "choices": [
+        { "label": "Off", "set": { "Video/antialiasing": "none" } },
+        { "label": "2x MSAA", "set": { "Video/antialiasing": "msaa2" } },
+        { "label": "4x MSAA", "set": { "Video/antialiasing": "msaa4" } },
+        { "label": "8x MSAA", "set": { "Video/antialiasing": "msaa8" } },
+        { "label": "2x SSAA", "set": { "Video/antialiasing": "ssaa2" } },
+        { "label": "4x SSAA", "set": { "Video/antialiasing": "ssaa4" } },
+        { "label": "8x SSAA", "set": { "Video/antialiasing": "ssaa8" } }
+      ],
+      "defaults": {
+        "Video/antialiasing": "none"
+      }
+    },
+    {
+      "id": "anisotropic_filtering",
+      "group": "Display",
+      "label": "Anisotropic Filtering",
+      "help": "Keeps floor and board textures sharp at steep angles. Very cheap on modern GPUs.",
+      "choices": [
+        { "label": "Game Default", "set": { "Video/anisotropic_filtering": "default" } },
+        { "label": "2x", "set": { "Video/anisotropic_filtering": "2x" } },
+        { "label": "4x", "set": { "Video/anisotropic_filtering": "4x" } },
+        { "label": "8x", "set": { "Video/anisotropic_filtering": "8x" } },
+        { "label": "16x", "set": { "Video/anisotropic_filtering": "16x" } }
+      ],
+      "defaults": {
+        "Video/anisotropic_filtering": "default"
+      }
+    },
+    {
+      "id": "scaling_filter",
+      "group": "Display",
+      "advanced": true,
+      "label": "Output Scaling Filter",
+      "help": "How the rendered image is scaled to your screen. Sharp Bilinear suits 1x/2x internal resolution; Area is best when the internal resolution is higher than your screen.",
+      "choices": [
+        { "label": "Default", "set": { "Video/scaling_filter": "default" } },
+        { "label": "Bilinear", "set": { "Video/scaling_filter": "bilinear" } },
+        { "label": "Bicubic", "set": { "Video/scaling_filter": "bicubic" } },
+        { "label": "Sharp Bilinear", "set": { "Video/scaling_filter": "sharp_bilinear" } },
+        { "label": "Area Sampling", "set": { "Video/scaling_filter": "area" } }
+      ],
+      "defaults": {
+        "Video/scaling_filter": "default"
+      }
+    },
+    {
       "id": "backend",
       "group": "Display",
       "label": "Graphics Backend",
-      "help": "Vulkan is recommended for NVIDIA/Linux; Direct3D 12 is recommended for AMD Radeon on Windows 11 (hardware primitive restart and FreeSync/VRR).",
+      "help": "Vulkan is recommended for NVIDIA/Linux; Direct3D 12 is recommended for AMD Radeon on Windows 11 (hardware primitive restart and FreeSync/VRR). OpenGL and Metal aren't available in this version yet; they start on Vulkan.",
       "choices": [
         { "label": "Vulkan (Recommended for NVIDIA / Linux)", "set": { "Video/backend": "Vulkan" } },
         { "label": "Direct3D 12 (Recommended for AMD Radeon / Windows 11)", "set": { "Video/backend": "D3D12" } },
@@ -140,7 +232,7 @@
       "id": "vsync",
       "group": "Display",
       "label": "VSync",
-      "help": "Keep Off for VRR/FreeSync/G-Sync handhelds and lowest input lag, or turn On for tear-free 60 Hz desktop monitors.",
+      "help": "The game runs at its native 60 FPS either way; this only changes how frames reach the screen. Off gives the lowest input lag and works with VRR (FreeSync / G-Sync) displays. On removes tearing on fixed-refresh monitors.",
       "choices": [
         { "label": "Off (Recommended for VRR / FreeSync / G-Sync)", "set": { "Video/vsync": "false" } },
         { "label": "On (Fixed 60 Hz Monitors)", "set": { "Video/vsync": "true" } }
@@ -177,6 +269,20 @@
       }
     },
     {
+      "id": "native_overlays",
+      "group": "Display",
+      "advanced": true,
+      "label": "Recompiled Boards and Minigames",
+      "help": "Boards, minigames and menus always run as native code made during setup; this version has no just-in-time compiler, so this setting has no effect. It is kept so that settings from older releases stay valid.",
+      "choices": [
+        { "label": "On (Recommended)", "set": { "Core/native_overlays": "true" } },
+        { "label": "Off", "set": { "Core/native_overlays": "false" } }
+      ],
+      "defaults": {
+        "Core/native_overlays": "true"
+      }
+    },
+    {
       "id": "audio",
       "group": "Audio",
       "label": "Audio Output",
@@ -202,7 +308,7 @@
       "id": "play_mode",
       "group": "Multiplayer",
       "label": "Multiplayer Mode",
-      "help": "Local enables all 4 GameCube ports (1-4P and 8-Player Mode). Choose Online Netplay to host or join a party over Direct-IP UDP.",
+      "help": "Local enables all 4 GameCube ports (1-4P and 8-Player Mode). Choose Online Netplay to host or join a party over a direct IP connection (TCP, port 2626 by default; the host forwards that TCP port).",
       "in": "args",
       "choices": [
         { "label": "Local (1-4P / 8-Player)", "args": [] },
@@ -244,20 +350,11 @@
     "logs": [
       { "path": "{data}/Logs" }
     ],
-    "mods": [
-      { "path": "{data}/Mods" }
-    ],
     "cache": [
       { "path": "{data}/Cache/Shaders" }
     ]
   },
   "actions": [
-    {
-      "id": "mods",
-      "label": "Open Mods Folder",
-      "help": "Drop .mgm code mod packages here.",
-      "open": "mods"
-    },
     {
       "id": "logs",
       "label": "Open Logs Folder",
@@ -292,6 +389,13 @@
   },
   "exit_codes": {
     "1": "Mario Party 7 could not start. Check the Logs folder.",
-    "2": "Could not find or validate your extracted Mario Party 7 files. Run setup again."
+    "2": "Could not find or validate your extracted Mario Party 7 files. Run setup again.",
+    "3": "The game's native code is missing or out of date. Run setup again.",
+    "4": "The game reached a part that isn't recompiled yet. Please report the newest native-miss file in the Logs folder.",
+    "5": "The game was closed before it reached the chosen starting point.",
+    "10": "Netplay: the host couldn't be reached. Check the address, the port and the host's firewall.",
+    "12": "Netplay: your release, game files, settings or cheat codes differ from the host's. Use the same release, game copy and codes.",
+    "17": "Netplay: the players' games went out of sync. Start the game again together.",
+    "18": "Netplay: the connection to the other player was lost."
   }
 }

@@ -1,0 +1,220 @@
+# Functions of the console library that the host can replace, in Mario Party 7
+# (GP7E01, revision 1). DolRecomp reads this file with --hook-list.
+# A listed function costs one check when nothing replaces it.
+
+# Restart: loading main.dol again
+0x800A119C __OSBootDolSimple, after the disc drive is ready
+
+# Disc
+0x800A8658 __DVDInterruptHandler
+0x800A8A2C Read
+0x800A8BBC DVDLowRead
+0x800A8E54 DVDLowSeek
+0x800A8EE8 DVDLowWaitCoverClose
+0x800A8F14 DVDLowReadDiskID
+0x800A8FB8 DVDLowStopMotor
+0x800A9044 DVDLowRequestError
+0x800A90D0 DVDLowInquiry
+0x800A916C DVDLowAudioStream
+0x800A9204 DVDLowRequestAudioStatus
+0x800A9290 DVDLowAudioBufferConfig
+0x800A932C DVDLowReset
+0x800A93E8 DVDLowBreak
+0x800A93FC DVDLowClearCallback
+0x800ABDF8 DVDGetDriveStatus
+0x800AC258 DVDCheckDisk
+
+# Memory card
+0x800BF474 CARDInit
+0x800BF520 __CARDGetFontEncode
+0x800BF67C CARDFreeBlocks
+0x800BF7CC CARDGetSectorSize
+0x800BFCAC __CARDUnlock
+0x800C0C74 __CARDRead
+0x800C0DB4 __CARDWrite
+0x800C1E04 CARDCheckExAsync
+0x800C2394 CARDCheck
+0x800C24B4 CARDProbeEx
+0x800C2B78 CARDMountAsync
+0x800C2D18 CARDMount
+0x800C2DFC CARDUnmount
+0x800C3644 CARDFormat
+0x800C3B0C CARDOpen
+0x800C3C28 CARDClose
+0x800C3DB4 CARDCreateAsync
+0x800C3FD4 CARDCreate
+0x800C4304 CARDReadAsync
+0x800C4448 CARDRead
+0x800C46B0 CARDWriteAsync
+0x800C47C4 CARDWrite
+0x800C48B0 CARDDeleteAsync
+0x800C49C0 CARDDelete
+0x800C4C00 CARDGetStatus
+0x800C4D14 CARDSetStatusAsync
+0x800C4E88 CARDSetStatus
+0x800C4ED0 CARDGetSerialNo
+
+# Controllers
+0x800B02BC PADClampCircle
+0x800B056C PADOriginCallback
+0x800B0630 PADOriginUpdateCallback
+0x800B06FC PADProbeCallback
+0x800B07D4 PADTypeAndStatusCallback
+0x800B0B00 PADReceiveCheckCallback
+0x800B0C40 PADReset
+0x800B0D50 PADRecalibrate
+0x800B0E64 PADInit
+0x800B0FB4 PADRead
+0x800B12B4 PADControlMotor
+0x800B136C PADSetSpec
+0x800B1C40 PADSetSamplingCallback
+0x800C6F44 SIBusy
+0x800C6F64 SIIsChanBusy
+0x800C729C SIInterruptHandler
+0x800C7678 SIRegisterPollingHandler
+0x800C7744 SIUnregisterPollingHandler
+0x800C7838 SIInit
+0x800C7AF8 SIGetStatus
+0x800C7B74 SISetCommand
+0x800C7B88 SITransferCommands
+0x800C7B98 SISetXY
+0x800C7C04 SIEnablePolling
+0x800C7CA0 SIDisablePolling
+0x800C7D0C SIGetResponseRaw
+0x800C7DE0 SIGetResponse
+0x800C7F30 SITransfer
+0x800C8334 SIGetType
+0x800C84F8 SIGetTypeAsync
+0x800C8634 SIDecodeType
+0x800C8780 SIProbe
+0x800C87A4 SIGetTypeString
+0x800C88FC SISetSamplingRate
+0x800C89E0 SIRefreshSamplingRate
+
+# Microphone
+0x80106AC8 MICInit
+0x80106BA4 MICProbeEx
+0x80106CB0 MICMountAsync
+0x80106E64 MICMount
+0x80106EAC MICUnmount
+0x80106F24 MICGetRingbuffsize
+0x80106FBC MICGetSampleRate
+0x80107054 MICSetGainAsync
+0x80107150 MICSetGain
+0x80107198 MICGetButton
+0x80107230 MICGetDeviceID
+0x801072CC MICStartAsync
+0x801073B8 MICStart
+0x80107400 MICStopAsync
+0x801074C4 MICStop
+0x8010750C MICGetCurrentTop
+0x80107590 MICUpdateIndex
+0x8010764C MICGetSamplesLeft
+0x80107704 MICGetSamples
+0x8010780C MICIsActive
+0x80107848 MICIsAttached
+
+# EXI bus
+0x800C5088 EXIImm
+0x800C52E4 EXIImmEx
+0x800C5384 EXIDma
+0x800C5470 EXISync
+0x800C56BC EXIClearInterrupts
+0x800C5704 EXISetExiCallback
+0x800C58F4 EXIProbe
+0x800C5974 EXIProbeEx
+0x800C5A28 EXIAttach
+0x800C5B34 EXIDetach
+0x800C5BF0 EXISelect
+0x800C5D1C EXIDeselect
+0x800C5E2C EXIIntrruptHandler
+0x800C61DC EXIInit
+0x800C63B0 EXILock
+0x800C64A4 EXIUnlock
+0x800C6580 EXIGetState
+0x800C65C0 EXIGetID
+
+# Time and alarms
+0x8009E3CC OSInitAlarm
+0x8009E424 OSCreateAlarm
+0x8009E684 OSSetAlarm
+0x8009E6EC OSSetPeriodicAlarm
+0x8009E768 OSCancelAlarm
+0x800A3D00 __OSInitSram, before the read
+0x800A3E08 __OSLockSram
+0x800A40DC UnlockSram, before the write
+0x800A3E64 __OSLockSramEx
+0x800A41FC __OSUnlockSram
+0x800A4220 __OSUnlockSramEx
+0x800A4244 __OSSyncSram
+0x800A4254 OSGetSoundMode
+0x800A42D4 OSSetSoundMode
+0x800A4378 OSGetProgressiveMode
+0x800A43E8 OSSetProgressiveMode
+0x800A448C OSGetLanguage
+0x800A44F8 OSGetWirelessID
+0x800A457C OSSetWirelessID
+0x800A4628 OSGetGbsMode
+0x800A4698 OSSetGbsMode
+0x800A67F0 OSGetTime
+0x800A6808 OSGetTick
+0x800A6810 __OSGetSystemTime
+
+# Interrupts
+0x800A1D20 __OSMaskInterrupts
+0x800A1DA8 __OSUnmaskInterrupts
+0x800A1E30 __OSDispatchInterrupt
+
+# Video interface
+0x800ACE10 VISetPreRetraceCallback
+0x800ACE54 VISetPostRetraceCallback
+0x800AD138 VIInit
+0x800AD5E8 VIWaitForRetrace
+0x800ADAB0 VIConfigure
+0x800AE2D8 VIConfigurePan
+0x800AE66C VIFlush
+0x800AE79C VISetNextFrameBuffer
+0x800AE808 VISetBlack
+0x800AE884 VIGetRetraceCount
+0x800AE930 VIGetNextField
+0x800AE9CC VIGetCurrentLine
+0x800AEA64 VIGetTvFormat
+0x800AEACC VIGetDTVStatus
+
+# Audio and DSP
+0x8009F5E8 __OSInitAudioSystem
+0x8009F7A4 __OSStopAudioSystem
+0x800B1D10 AIRegisterDMACallback
+0x800B1D54 AIInitDMA
+0x800B1DDC AIStartDMA
+0x800B1DF4 AIStopDMA
+0x800B1E0C AIGetDMAStartAddr
+0x800B1E28 AISetStreamPlayState
+0x800B1F00 AIGetStreamPlayState
+0x800B1F10 AISetDSPSampleRate
+0x800B1FF0 AIGetDSPSampleRate
+0x800B20D8 AIGetStreamSampleRate
+0x800B20E8 AISetStreamVolLeft
+0x800B2104 AIGetStreamVolLeft
+0x800B2114 AISetStreamVolRight
+0x800B2130 AIGetStreamVolRight
+0x800B2140 AIInit
+0x800B2610 ARRegisterDMACallback
+0x800B2654 ARGetDMAStatus
+0x800B2690 ARStartDMA
+0x800B2780 ARAlloc
+0x800B27E8 ARFree
+0x800B285C ARCheckInit
+0x800B2864 ARInit
+0x800B2928 ARSetSize
+0x800B292C ARGetBaseAddress
+0x800B2934 ARGetSize
+0x800B4378 ARQInit
+0x800B43E8 ARQPostRequest
+0x800B4544 DSPCheckMailToDSP
+0x800B4554 DSPCheckMailFromDSP
+0x800B4564 DSPReadMailFromDSP
+0x800B457C DSPSendMailToDSP
+0x800B4590 DSPInit
+0x800B4654 DSPAddTask
+0x800B46C4 DSPCancelTask

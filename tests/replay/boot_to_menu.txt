@@ -1,0 +1,44 @@
+# Cold boot with an empty memory card: title, file select, name entry, main menu.
+# Format: <video field> pad <port> <fields held> <control[=value]>... | shot <name> | ram <name>
+every 300
+end 4500
+700 pad 0 6 a
+880 pad 0 6 a
+1060 pad 0 6 a
+1240 pad 0 6 start
+1420 pad 0 6 a
+1600 pad 0 6 a
+1780 pad 0 6 a
+1960 pad 0 6 start
+2140 pad 0 6 a
+2320 pad 0 6 a
+2500 pad 0 6 a
+2700 pad 0 6 a
+2800 pad 0 6 start
+2900 pad 0 6 a
+3000 pad 0 6 a
+3060 pad 0 6 a
+3120 pad 0 6 a
+3180 pad 0 6 a
+3240 pad 0 6 a
+3300 pad 0 6 a
+3360 pad 0 6 a
+3420 pad 0 6 a
+3480 pad 0 6 a
+3540 pad 0 6 a
+3600 pad 0 6 a
+3660 pad 0 6 a
+3720 pad 0 6 a
+3780 pad 0 6 a
+3840 pad 0 6 a
+3900 pad 0 6 a
+3960 pad 0 6 a
+4020 pad 0 6 a
+4080 pad 0 6 a
+4140 pad 0 6 a
+4200 pad 0 6 a
+4260 pad 0 6 a
+4320 pad 0 6 a
+4380 pad 0 6 a
+2620 shot name_entry
+4500 shot main_menu

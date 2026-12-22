@@ -32,6 +32,13 @@ set(RL_ACH_SAMPLES OFF CACHE BOOL "" FORCE)
 set(RL_ACH_RETROACHIEVEMENTS OFF CACHE BOOL "" FORCE)
 add_subdirectory(lib/RecompAchievements/sdk)
 
+# Phase 3 parts of the native host, each with its own CMakeLists.txt (one owner per folder).
+foreach(_mp7_part gp7runtime gp7video gp7audio)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/${_mp7_part}/CMakeLists.txt")
+    add_subdirectory(tools/${_mp7_part})
+  endif()
+endforeach()
+
 # Move upstream moderngekko-run out of the root build dir so our MP7-specific
 # runner (with 4-port local multiplayer + GameCube Netplay + Mic + Achievements)
 # owns MP7RecompRunner.
@@ -49,6 +56,16 @@ endif()
 # Mario Party 7 native runner (4-port local multiplayer + GameCube Netplay).
 add_executable(mp7-runner
   tools/mp7_run.cpp
+  tools/mp7_replay.cpp
+  tools/mp7_start_at.cpp
+  tools/mp7_start_at_core.cpp
+  tools/mp7_hle.cpp
+  tools/mp7_hle_card.cpp
+  tools/mp7_hle_disc.cpp
+  tools/mp7_hle_mic.cpp
+  tools/mp7_hle_pad.cpp
+  tools/mp7_hle_restart.cpp
+  tools/mp7_hle_time.cpp
   tools/mp7_netplay.cpp
   lib/ModernGekko/tools/netplay_compatibility.cpp
   lib/ModernGekko/tools/frontend_config.cpp
@@ -108,7 +125,7 @@ add_custom_command(TARGET mp7-runner POST_BUILD
 
 # Headless setup/extraction helper for RecompLauncher (supports ISO/RVZ/GCZ/WIA
 # and extracted folders, writes strictly under {data}, emits progress lines).
-add_executable(mp7-prepare tools/mp7_prepare.cpp)
+add_executable(mp7-prepare tools/mp7_prepare.cpp tools/mp7_overlays.cpp)
 set_target_properties(mp7-prepare PROPERTIES
   OUTPUT_NAME "MP7RecompPrepare"
   CXX_STANDARD 23
@@ -116,15 +133,28 @@ set_target_properties(mp7-prepare PROPERTIES
   CXX_EXTENSIONS OFF)
 target_include_directories(mp7-prepare PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/include"
-  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Source/Core")
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Source/Core"
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Source/Core/Core/PowerPC/StaticRecomp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/GXRuntime/include")
+# Players rebuild their libraries after an update only if one of these files changed.
+set(_mp7_dolphin "${CMAKE_CURRENT_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin")
+set(_mp7_hash_dir "${CMAKE_CURRENT_BINARY_DIR}/mp7_generated")
+add_custom_target(mp7-generator-hash
+  COMMAND ${CMAKE_COMMAND} "-DDOLPHIN_DIR=${_mp7_dolphin}"
+          "-DOUTPUT=${_mp7_hash_dir}/mp7_generator_hash.h"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/generator_hash.cmake"
+  BYPRODUCTS "${_mp7_hash_dir}/mp7_generator_hash.h"
+  VERBATIM)
+add_dependencies(mp7-prepare mp7-generator-hash)
+target_include_directories(mp7-prepare PRIVATE "${_mp7_hash_dir}")
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
   target_link_libraries(mp7-prepare PRIVATE
     "$<LINK_LIBRARY:WHOLE_ARCHIVE,moderngekko>"
-    discio core uicommon ${_mp7_sdl_target})
+    discio core uicommon MbedTLS::mbedtls ${_mp7_sdl_target})
 elseif((UNIX AND NOT APPLE) OR MINGW)
   target_link_libraries(mp7-prepare PRIVATE
     "-Wl,--whole-archive" moderngekko "-Wl,--no-whole-archive"
-    discio core uicommon ${_mp7_sdl_target})
+    discio core uicommon MbedTLS::mbedtls ${_mp7_sdl_target})
 else()
   target_link_libraries(mp7-prepare PRIVATE
     ModernGekko::Runtime discio core uicommon ${_mp7_sdl_target})
