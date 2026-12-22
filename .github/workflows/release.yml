@@ -84,7 +84,7 @@ jobs:
           curl -fsSL --retry 3 -o "${{ matrix.zig }}" "https://ziglang.org/download/0.14.0/${{ matrix.zig }}"
           python -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "${{ matrix.zig }}" "${{ matrix.zig_sha256 }}" || { echo "Zig's SHA-256 doesn't match"; exit 1; }
           case "${{ matrix.zig }}" in
-            *.zip) unzip -q "${{ matrix.zig }}" ;;
+            *.zip) python -m zipfile -e "${{ matrix.zig }}" . ;;
             *) tar -xf "${{ matrix.zig }}" ;;
           esac
           rm "${{ matrix.zig }}"
