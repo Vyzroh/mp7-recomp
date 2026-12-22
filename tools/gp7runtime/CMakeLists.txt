@@ -30,6 +30,8 @@ add_executable(gp7-native
   src/boot.cpp
   src/native_host.cpp
   src/netplay.cpp
+  src/netplay_protocol.cpp
+  src/lobby_script.cpp
   src/card_sync.cpp
   src/host_log.cpp
   src/sampler.cpp
@@ -51,6 +53,7 @@ add_executable(gp7-native
   ${GP7RUNTIME_ROOT}/tools/gp7audio/audio_hle.cpp
   ${GP7RUNTIME_ROOT}/tools/gp7audio/audio_out.cpp
   # The replacement handlers that need nothing from the emulator core.
+  ${GP7RUNTIME_ROOT}/tools/mp7_region.cpp
   ${GP7RUNTIME_ROOT}/tools/mp7_start_at_core.cpp
   ${GP7RUNTIME_ROOT}/tools/mp7_hle_card.cpp
   ${GP7RUNTIME_ROOT}/tools/mp7_hle_disc.cpp
@@ -121,6 +124,7 @@ if(GP7RUNTIME_WITH_GP7VIDEO)
     src/shader_cache.cpp
     src/window_sdl.cpp
     src/lobby_sdl.cpp
+    src/lobby_ui.cpp
     src/controls_config.cpp
     src/local_addresses.cpp
     src/settings_ui.cpp
@@ -168,6 +172,40 @@ set_target_properties(gp7-card-sync-test PROPERTIES
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF)
 target_include_directories(gp7-card-sync-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+# Netplay without a game: messages, lobby, refusals and a lockstep game on a made-up RAM
+# (tests/test_netplay.py runs its parts).
+add_executable(gp7-netplay-test
+  tests/netplay_test.cpp
+  src/netplay.cpp
+  src/netplay_protocol.cpp
+  src/card_sync.cpp)
+set_target_properties(gp7-netplay-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(gp7-netplay-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${GP7RUNTIME_DOLPHIN}/Source/Core")
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+  target_compile_definitions(gp7-netplay-test PRIVATE _ARCH_64=1)
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|amd64|AMD64")
+  target_compile_definitions(gp7-netplay-test PRIVATE _M_X86_64=1)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+  target_compile_definitions(gp7-netplay-test PRIVATE _M_ARM_64=1)
+endif()
+if(WIN32)
+  target_compile_definitions(gp7-netplay-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  if(MSVC)
+    target_compile_options(gp7-netplay-test PRIVATE /Zc:preprocessor)
+  endif()
+  target_link_libraries(gp7-netplay-test PRIVATE ws2_32)
+else()
+  find_package(Threads REQUIRED)
+  target_link_libraries(gp7-netplay-test PRIVATE Threads::Threads)
+endif()
 
 # Startup settings screen: config.ini helper unit test and standalone UI demo.
 add_executable(gp7-settings-config-test

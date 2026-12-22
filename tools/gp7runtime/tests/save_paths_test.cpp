@@ -111,6 +111,11 @@ int main() {
     const auto r4 = gp7::ResolveSaveRoot({{}, user, true}, no_docs);
     CHECK(r4.root == user);
 
+    // Without Documents, the data folder (XDG on Linux) comes before --user-dir.
+    const gp7::SavePathEnv data_only{fs::path{}, tmp.path / "FakeLocal", tmp.path / "FakeData"};
+    const auto r7 = gp7::ResolveSaveRoot({{}, user, true}, data_only);
+    CHECK(r7.root == tmp.path / "FakeData" / "Mario Party 7 Recompiled");
+
     // Non-interactive (automation) uses --user-dir and never Documents.
     const auto r5 = gp7::ResolveSaveRoot({{}, user, false}, env);
     CHECK(r5.root == user && r5.reason.find("non-interactive") != std::string::npos);
@@ -409,6 +414,70 @@ int main() {
     CHECK(gp7::BackupSaves(save_root, 10, "20261220-120000"));
     CHECK(fs::is_regular_file(save_root / "GC" / "Backups" / "20261220-120000" / fs::path(L"01-GP7E-\u00E9\u0416.gci")));
     CHECK(fs::is_regular_file(save_root / "GC" / "Backups" / "20261220-120000" / "SRAM.raw"));
+  }
+
+  // 12. Regions: every region's saves, SRAM and backups are apart from the others'.
+  {
+    const gp7::SaveRegion usa;
+    const gp7::SaveRegion eur{"EUR", "GP7P"};
+    const gp7::SaveRegion jap{"JAP", "GP7J"};
+    CHECK(usa.Usa() && usa.SramName() == "SRAM.raw" && usa.BackupsFolder() == "Backups");
+    CHECK(eur.SramName() == "SRAM.EUR.raw" && jap.SramName() == "SRAM.JAP.raw");
+
+    const fs::path root = tmp.path / "regions" / "Dest";
+    const fs::path user = tmp.path / "regions" / "User";
+    const gp7::SavePathEnv env{tmp.path / "regions" / "Docs", tmp.path / "regions" / "Local"};
+    const auto usa_gci = MakeGci("GP7E", 6, 0x01);
+    const auto eur_gci = MakeGci("GP7P", 6, 0x02);
+    const std::vector<std::uint8_t> usa_sram(68, 0x11);
+    const std::vector<std::uint8_t> eur_sram(68, 0x22);
+    const fs::path usa_source = user / "GC" / "USA" / "Card A" / "a.gci";
+    const fs::path eur_source = user / "GC" / "EUR" / "Card A" / "a.gci";
+    WriteBytes(usa_source, usa_gci);
+    WriteBytes(user / "GC" / "SRAM.raw", usa_sram);
+    CHECK(gp7::IsValidMp7Gci(usa_source) && !gp7::IsValidMp7Gci(usa_source, nullptr, eur));
+
+    // Only a USA save around: nothing for the others, and nothing written.
+    CHECK(!gp7::MigrateSavesIfNeeded(root, user, tmp.path / "none", env, eur).migrated);
+    CHECK(!gp7::MigrateSavesIfNeeded(root, user, tmp.path / "none", env, jap).migrated);
+    CHECK(!gp7::BackupSaves(user, 10, "20261222-000000", eur));
+    CHECK(!fs::exists(root / "GC" / "USA") && !fs::exists(root / "GC" / "SRAM.raw"));
+    CHECK(!fs::exists(user / "GC" / "Backups"));
+    // A USA save in the European folder isn't a European one.
+    WriteBytes(user / "GC" / "EUR" / "Card A" / "b.gci", usa_gci);
+    CHECK(!gp7::MigrateSavesIfNeeded(root, user, tmp.path / "none", env, eur).migrated);
+
+    WriteBytes(eur_source, eur_gci);
+    WriteBytes(user / "GC" / "SRAM.EUR.raw", eur_sram);
+    CHECK(gp7::MigrateSavesIfNeeded(root, user, tmp.path / "none", env, eur).migrated);
+    CHECK(ReadBytes(root / "GC" / "EUR" / "Card A" / "a.gci") == eur_gci);
+    CHECK(!fs::exists(root / "GC" / "EUR" / "Card A" / "b.gci"));
+    CHECK(ReadBytes(root / "GC" / "SRAM.EUR.raw") == eur_sram);
+    CHECK(fs::is_regular_file(root / "GC" / "migrated-from.EUR.txt"));
+    CHECK(!fs::exists(root / "GC" / "USA") && !fs::exists(root / "GC" / "SRAM.raw") &&
+          !fs::exists(root / "GC" / "migrated-from.txt"));
+
+    // The USA import still works next to them.
+    CHECK(gp7::MigrateSavesIfNeeded(root, user, tmp.path / "none", env).migrated);
+    CHECK(ReadBytes(root / "GC" / "USA" / "Card A" / "a.gci") == usa_gci);
+    CHECK(ReadBytes(root / "GC" / "SRAM.raw") == usa_sram);
+
+    // European settings and backups leave the USA ones alone, also when rotating.
+    std::array<std::uint8_t, 64> sram{};
+    sram.fill(0x33);
+    CHECK(gp7::WriteSramAtomic(root, {}, sram, eur));
+    CHECK(ReadBytes(root / "GC" / "SRAM.EUR.raw").back() == 0x33);
+    CHECK(ReadBytes(root / "GC" / "SRAM.raw") == usa_sram);
+    const fs::path backups = root / "GC" / "Backups";
+    CHECK(gp7::BackupSaves(root, 1, "20261222-000001"));
+    CHECK(gp7::BackupSaves(root, 1, "20261222-000002", eur));
+    CHECK(gp7::BackupSaves(root, 1, "20261222-000003", eur));
+    CHECK(ReadBytes(backups / "20261222-000001" / "a.gci") == usa_gci);
+    CHECK(!fs::exists(backups / "EUR" / "20261222-000002"));
+    CHECK(ReadBytes(backups / "EUR" / "20261222-000003" / "a.gci") == eur_gci);
+    CHECK(gp7::BackupSaves(root, 1, "20261222-000004"));
+    CHECK(!fs::exists(backups / "20261222-000001"));
+    CHECK(fs::is_directory(backups / "EUR" / "20261222-000003"));
   }
 
   if (g_failed) {

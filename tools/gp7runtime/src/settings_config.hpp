@@ -40,6 +40,9 @@ struct SettingsValues {
   int netplay_port = 2626;
   std::string netplay_buffer = "auto";  // "auto" or "1".."20" frames of input delay
 
+  // [Game]
+  std::string language = "english";  // the European game's: english, german, french, spanish, italian
+
   // [UI]
   bool settings_at_start = true;
 };
@@ -55,6 +58,9 @@ bool IsValidNetplayBuffer(std::string_view buffer);
 // What the "Join" field accepts: "address" or "address:port". `*port` is 0 when no port was
 // given. False for an empty or invalid address, or a port outside 1..65535.
 bool ParseHostAddress(std::string_view text, std::string *address, int *port);
+
+// The console's number for a [Game] language (SRAM); -1 for anything else.
+int ConsoleLanguage(std::string_view language);
 
 struct IniUpdate {
   std::string section;

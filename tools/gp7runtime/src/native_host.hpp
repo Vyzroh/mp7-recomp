@@ -6,6 +6,7 @@
 #include <chrono>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -15,6 +16,7 @@
 #include "cheats.hpp"
 #include "core.hpp"
 #include "mp7_host.hpp"
+#include "mp7_region.hpp"
 #include "mp7_start_at_core.hpp"
 #include "mic_cubeb.hpp"
 #include "netplay.hpp"
@@ -26,6 +28,7 @@ namespace gp7 {
 class NativeHost final : public mp7::host::Host {
 public:
   // `save_root` is the folder holding GC/ (USA/Card A, SRAM.raw, Backups); empty for no card.
+  // The files are the active region's (mp7::SetActiveRegion before this).
   NativeHost(Core &core, const std::filesystem::path &save_root);
   ~NativeHost() override;
   Core &GetCore() { return m_core; }
@@ -71,6 +74,12 @@ public:
     return m_achievements.Start(m_core.Ram(), m_core.RamSize(), m_start_at ? "start-at" : nullptr,
                                 m_cheats && m_cheats->Any() ? "cheats" : nullptr);
   }
+  // The field length of the picture mode the game runs in, from the VI (ViFieldCycles), for the
+  // pace of a netplay window. Without it, 59.94 fields a second.
+  void SetFieldCycles(std::function<u64()> cycles) { m_field_cycles = std::move(cycles); }
+  // The console's language setting (the European game reads it), with the checksums the
+  // console expects. 0 English, 1 German, 2 French, 3 Spanish, 4 Italian.
+  void SetLanguage(u8 language);
   // Player cheat codes (cheats.hpp), applied first at every VI field. Null for none.
   void SetCheats(cheats::Engine *engine) {
     m_cheats = engine;
@@ -114,11 +123,11 @@ public:
   }
   void CloseMic() override { m_mic.reset(); }
 
-  // Slot A is a folder of save files, <save_root>/GC/USA/Card A/, as the runner's
+  // Slot A is a folder of save files, <save_root>/GC/USA/Card A/ (EUR, JAP), as the runner's
   // default; without a save root there is no card.
   bool SlotAIsGciFolder() override { return !m_save_root.empty(); }
   std::filesystem::path GciFolderPath() const {
-    return m_card_folder.empty() ? m_save_root / "GC" / "USA" / "Card A" : m_card_folder;
+    return m_card_folder.empty() ? m_save_root / "GC" / m_save_region.folder / "Card A" : m_card_folder;
   }
   std::string GciFolder() override {
     return PathToUtf8(GciFolderPath()) + '/';
@@ -161,6 +170,7 @@ private:
   bool m_sram_writable = true;
   std::chrono::steady_clock::time_point m_last_sram_write{};
   std::filesystem::path m_save_root;
+  SaveRegion m_save_region{mp7::ActiveRegion().save_folder, mp7::ActiveRegion().game_code};
   std::filesystem::path m_card_folder;  // netplay joiner: the session copy; empty: Card A
 
   struct Press {
@@ -200,6 +210,9 @@ private:
   u64 m_poke_field = 0;  // GP7_NETPLAY_TEST_POKE: change one RAM byte at that field
   bool m_pace_started = false;
   std::chrono::steady_clock::time_point m_pace_start;
+  std::function<u64()> m_field_cycles;
+  u64 m_pace_field = 0;                    // the last field counted in m_pace_elapsed
+  std::chrono::nanoseconds m_pace_elapsed{};  // the game's time up to that field
 };
 
 // Turns on the parts in `options` that the native host has, and attaches them.

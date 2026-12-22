@@ -54,7 +54,10 @@ FORBIDDEN_NAMES = {
     "config.ini",
 }
 # Compiled game code, with any extension.
-FORBIDDEN_STEMS = {"ggp7e01_recomp", "ggp7e01_overlays"}
+FORBIDDEN_STEMS = {f"g{region}_{kind}" for region in ("gp7e01", "gp7p01", "gp7j01")
+                   for kind in ("recomp", "overlays")}
+# The other supported discs. What the setup needs for them is generated from addresses only.
+OTHER_REGIONS = ("GP7P01", "GP7J01")
 # Staged installs that packaging must never write into (the owner plays from them).
 PROTECTED_DIRS = (DIST_DIR / "MP7Recomp", DIST_DIR / "MP7Recomp-hybrid-2026-12-13")
 # The programs of the archive (without .exe), executable in a tar.
@@ -282,13 +285,21 @@ def collect_release_files() -> list[tuple[Path, str]]:
     # The shader seed: the game's GX pipeline states (no driver binaries, no game assets).
     # MP7NativeHost --precompile-shaders (run at the end of setup) compiles them so scenes
     # don't stutter the first time; the host looks in <exe dir>/ShaderSeed.
-    seed = sorted((REPO_ROOT / "config" / "ShaderSeed").glob("GP7E01.*uidcache"))
-    if len(seed) != 2:
-        raise FileNotFoundError("config/ShaderSeed must hold GP7E01.uidcache and GP7E01.uberuidcache")
-    files += [(item, f"ShaderSeed/{item.name}") for item in seed]
+    # Windows only: the lists hold MSVC's struct layout, which GCC and Clang builds can't read.
+    if platform.system() == "Windows":
+        seed = sorted((REPO_ROOT / "config" / "ShaderSeed").glob("GP7E01.*uidcache"))
+        if len(seed) != 2:
+            raise FileNotFoundError("config/ShaderSeed must hold GP7E01.uidcache and GP7E01.uberuidcache")
+        files += [(item, f"ShaderSeed/{item.name}") for item in seed]
     hook_list = REPO_ROOT / "config" / "hle_functions.txt"
     if hook_list.is_file():
         files.append((hook_list, "recomp-sdk/hle_functions.txt"))
+    for region in OTHER_REGIONS:
+        for name in (f"{region}_hle_functions.txt", f"{region}_overlay_patches.txt"):
+            source = REPO_ROOT / "config" / "regions" / name
+            if not source.is_file():
+                raise FileNotFoundError(f"Missing {source}: run tools/generate_regions.py")
+            files.append((source, f"recomp-sdk/regions/{name}"))
 
     sys_dir = BUILD_DIR / "Sys"
     if not sys_dir.is_dir():
@@ -298,10 +309,11 @@ def collect_release_files() -> list[tuple[Path, str]]:
             rel = "Sys/" + item.relative_to(sys_dir).as_posix()
             files.append((item, rel))
 
-    # Ensure our repo's GP7E01.ini is the one packaged in Sys/GameSettings/.
-    ini_override = REPO_ROOT / "config" / "GameSettings" / "GP7E01.ini"
-    files = [(src, arc) for src, arc in files if arc != "Sys/GameSettings/GP7E01.ini"]
-    files.append((ini_override, "Sys/GameSettings/GP7E01.ini"))
+    # Ensure our repo's settings files are the ones packaged in Sys/GameSettings/.
+    for region in ("GP7E01", *OTHER_REGIONS):
+        arc_name = f"Sys/GameSettings/{region}.ini"
+        files = [(src, arc) for src, arc in files if arc != arc_name]
+        files.append((REPO_ROOT / "config" / "GameSettings" / f"{region}.ini", arc_name))
     return files
 
 
@@ -363,6 +375,10 @@ def main() -> int:
         programs = {*PROGRAMS, "zig/zig"}
 
         def keep_runnable(info: tarfile.TarInfo) -> tarfile.TarInfo:
+            info.uid = info.gid = 0  # not the build machine's account
+            info.uname = info.gname = ""
+            if info.isfile():  # not the checkout's modes either
+                info.mode = 0o644
             if info.name in programs:
                 info.mode |= stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
             return info

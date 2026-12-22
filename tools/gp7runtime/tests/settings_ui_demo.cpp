@@ -36,13 +36,15 @@ int main(int argc, char **argv) {
       options.demo_capture_slot = std::stoi(argv[++i]);
     } else if (arg == "--shot-name" && i + 1 < argc) {
       options.shot_name = argv[++i];
+    } else if (arg == "--european") {
+      options.show_language = true;
     } else if (arg == "--copied") {
       options.demo_copied = true;
     } else {
       std::fprintf(stderr,
                    "usage: gp7-settings-ui-demo --user-dir <dir> [--shots <dir>] [--version <ver>]"
                    " [--width <px>] [--height <px>] [--tab <name>] [--controls-view keyboard|gamepad]"
-                   " [--capture-row <n>] [--capture-slot 0|1] [--shot-name <file.bmp>] [--copied]\n");
+                   " [--capture-row <n>] [--capture-slot 0|1] [--shot-name <file.bmp>] [--copied] [--european]\n");
       return 2;
     }
   }

@@ -58,6 +58,24 @@ bool SafeName(const std::string &name) {
   return true;
 }
 
+bool SameName(const std::string &a, const std::string &b) {
+  return a.size() == b.size() && HasExtension(a, b);
+}
+
+bool IsCardFile(const std::string &name) {
+  if (!SafeName(name))
+    return false;
+  if (name == "MC_SYSTEM_AREA")
+    return true;
+  if (!HasExtension(name, ".gci") || name.find_first_of("<>\"|?*") != std::string::npos)
+    return false;
+  const std::string stem = name.substr(0, name.find('.'));  // "NUL.gci" is still the device
+  for (const char *device : {"", "CON", "PRN", "AUX", "NUL"})
+    if (SameName(stem, device))
+      return false;
+  return !(stem.size() == 4 && (SameName(stem.substr(0, 3), "COM") || SameName(stem.substr(0, 3), "LPT")));
+}
+
 bool Collect(const fs::path &folder, const std::string &game_id, std::vector<File> *files, std::string *error) {
   files->clear();
   std::error_code ec;

@@ -20,7 +20,8 @@ struct VideoOptions {
   int anisotropy_log2 = -1;           // 0 (1x) .. 4 (16x); -1 = the game's own
   std::string scaling_filter = "default";  // default, bilinear, bicubic, sharp_bilinear, area
   bool vsync = false;
-  int frame_rate_cap = 60;            // present cap: 60 or 30; the guest stays at 59.94
+  int frame_rate_cap = 60;            // present cap: 60 or 30; 30 shows every second field (25 on the 50 Hz
+                                      // European game); the guest keeps its speed
   std::string shader_mode = "hybrid";  // hybrid or async_skip
   // --gpu / MP7_GPU: adapter index or part of its name; empty = the default adapter.
   std::string gpu;

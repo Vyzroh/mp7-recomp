@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-command setup for Mario Party 7 Recompiled (GP7E01).
+"""One-command setup for Mario Party 7 Recompiled (USA GP7E01, Europe GP7P01, Japan GP7J01).
 
 This script builds the ModernGekko runtime + DolRecomp static recompiler,
 extracts your legally owned Mario Party 7 disc image (.iso or .rvz), detects
@@ -8,6 +8,7 @@ recompiles sys/main.dol into a native x86-64 module (gGP7E01_recomp.dll) and the
 129 overlays into a second library (gGP7E01_overlays.dll), and stages a ready-to-play portable folder in a NEW folder dist/MP7Recomp-native-<date>/
 (--no-stage builds only; replacing an existing install needs --stage-to <folder> --replace,
 which backs up the old program files first and never touches user/).
+For the other discs the library names have GP7P01 or GP7J01 in them.
 
 No game files are included in or downloaded by this repository.
 
@@ -36,14 +37,17 @@ BUILD_MG = REPO_ROOT / "build" / "mg"
 BUILD_MOD = REPO_ROOT / "build" / "mod"
 WORK_GAME = REPO_ROOT / "work" / "game"
 DIST_DIR = REPO_ROOT / "dist" / "MP7Recomp"
-GAME_INI_TEMPLATE = REPO_ROOT / "config" / "GameSettings" / "GP7E01.ini"
+GAME_SETTINGS = REPO_ROOT / "config" / "GameSettings"
 
-SUPPORTED_DISC_IDS = {"GP7E01"}
+# Disc ID -> (name, supported revision)
+SUPPORTED_DISCS = {"GP7E01": ("USA", 1), "GP7P01": ("Europe", 0), "GP7J01": ("Japan", 0)}
 
 # Known retail USA main.dol SHA-256 hashes (informational only; other revisions
 # with Disc ID GP7E01 are still allowed with a warning).
 KNOWN_DOLS = {
     "57946fbbc2f24907dca8d77690c05150a0eb014e87f0335e51e4d978a2361a74": "GP7E01 (USA Rev 1)",
+    "5e3316a7468398e8ac16c1cd163db6bf3c1367c651720b913c5d001f8f5ccee4": "GP7P01 (Europe Rev 0)",
+    "f24da56cadf836ac1b7afd1f1ed89b0ca0ae2c4a6089a012d826e30b39b8c0c1": "GP7J01 (Japan Rev 0)",
 }
 
 
@@ -256,11 +260,11 @@ def detect_idle_pc(main_dol: Path) -> int | None:
     return loops[0][2]
 
 
-def write_game_ini(idle_pc: int | None) -> Path:
+def write_game_ini(idle_pc: int | None, game_id: str = "GP7E01") -> Path:
     """Create a local game INI in build/ with the detected StaticRecompIdlePC."""
-    out_ini = REPO_ROOT / "build" / "GP7E01.ini"
+    out_ini = REPO_ROOT / "build" / f"{game_id}.ini"
     out_ini.parent.mkdir(parents=True, exist_ok=True)
-    text = GAME_INI_TEMPLATE.read_text(encoding="utf-8")
+    text = (GAME_SETTINGS / f"{game_id}.ini").read_text(encoding="utf-8")
     if idle_pc is not None:
         text = re.sub(
             r"StaticRecompIdlePC\s*=\s*0x[0-9A-Fa-f]+",
@@ -325,20 +329,22 @@ def verify_extracted_game(game_dir: Path) -> tuple[str, str, int | None]:
     print(f"  DOL SHA-256: {dol_sha}")
     if dol_sha in KNOWN_DOLS:
         print(f"  Verified   : {KNOWN_DOLS[dol_sha]}")
-    if disc_id not in SUPPORTED_DISC_IDS:
+    if disc_id not in SUPPORTED_DISCS:
+        supported = ", ".join(f"{name} ({game_id}) Rev {number}"
+                              for game_id, (name, number) in SUPPORTED_DISCS.items())
+        raise RuntimeError(f"Unexpected Disc ID '{disc_id}'. Supported Mario Party 7 discs: {supported}.")
+    region_name, supported_rev = SUPPORTED_DISCS[disc_id]
+    if rev != supported_rev:
         raise RuntimeError(
-            f"Unexpected Disc ID '{disc_id}'. This project targets Mario Party 7 USA (GP7E01)."
-        )
-    if rev != 1:
-        raise RuntimeError(
-            f"Expected USA Mario Party 7 (GP7E01) Rev 1, found Rev {rev}. Only Rev 1 is supported for now."
+            f"Expected {region_name} Mario Party 7 ({disc_id}) Rev {supported_rev}, found Rev {rev}. "
+            f"Only Rev {supported_rev} is supported for now."
         )
 
     idle_pc = detect_idle_pc(main_dol)
     if idle_pc is not None:
         print(f"  Idle PC    : 0x{idle_pc:08X} (OSThread::SelectThread)")
     else:
-        print("  Idle PC    : not auto-detected (using default from config/GameSettings/GP7E01.ini)")
+        print("  Idle PC    : not auto-detected (using default from config/GameSettings/" f"{disc_id}.ini)")
     return disc_id, dol_sha, idle_pc
 
 
@@ -390,7 +396,7 @@ def build_runtime(game_ini: Path, jobs: int) -> None:
     run_in_build_env([configure_argv, build_argv])
 
 
-def recompile_game(game_dir: Path, toolchain: str, opt_level: int) -> Path:
+def recompile_game(game_dir: Path, toolchain: str, opt_level: int, game_id: str = "GP7E01") -> Path:
     step(f"Recompiling Mario Party 7 main.dol -> native module (toolchain={toolchain}, -O{opt_level})")
     exe = ".exe" if platform.system() == "Windows" else ""
     port_bin = BUILD_MG / f"moderngekko-port{exe}"
@@ -409,18 +415,20 @@ def recompile_game(game_dir: Path, toolchain: str, opt_level: int) -> Path:
         str(BUILD_MOD),
     ]
     hook_list = REPO_ROOT / "config" / "hle_functions.txt"
+    if game_id != "GP7E01":
+        hook_list = REPO_ROOT / "config" / "regions" / f"{game_id}_hle_functions.txt"
     if hook_list.is_file():
         argv += ["--hook-list", str(hook_list)]
     run_in_build_env([argv])
 
     ext = ".dll" if platform.system() == "Windows" else (".dylib" if platform.system() == "Darwin" else ".so")
     candidates = sorted(
-        BUILD_MOD.glob(f"GP7E01/*/gGP7E01_recomp{ext}"),
+        BUILD_MOD.glob(f"{game_id}/*/g{game_id}_recomp{ext}"),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
     if not candidates:
-        raise RuntimeError(f"Recompiled module gGP7E01_recomp{ext} was not found under {BUILD_MOD}")
+        raise RuntimeError(f"Recompiled module g{game_id}_recomp{ext} was not found under {BUILD_MOD}")
     print(f"  Built module: {candidates[0]}")
     return candidates[0]
 
@@ -446,14 +454,14 @@ def link_or_copy_tree(src: Path, dst: Path) -> None:
     print(f"  Game files  : {dst} ({'hard-linked' if linked else 'copied'})")
 
 
-def build_overlays(game_dir: Path, jobs: int) -> Path | None:
+def build_overlays(game_dir: Path, jobs: int, game_id: str = "GP7E01") -> Path | None:
     """The library with the recompiled overlays (boards, minigames, menus), or None."""
     step("Recompiling the overlays (129 RELs) -> native library; this can take 20 minutes")
     folder = REPO_ROOT / "build" / "overlays" / "native"
     result = subprocess.run([sys.executable, str(REPO_ROOT / "tools" / "build_overlays.py"),
                              "--all", "--game-dir", str(game_dir.resolve()),
                              "--jobs", str(jobs)], cwd=REPO_ROOT)
-    library = next((p for p in folder.glob("gGP7E01_overlays.*")
+    library = next((p for p in folder.glob(f"g{game_id}_overlays.*")
                     if p.suffix in (".dll", ".so", ".dylib")), None)
     if result.returncode == 0 and library:
         return library
@@ -551,7 +559,7 @@ def _populate_stage(stage: Path, module_path: Path, game_dir: Path, game_ini: Pa
 
     sys_dst = stage / "Sys"
     shutil.copytree(build_mg / "Sys", sys_dst)
-    shutil.copy2(game_ini, sys_dst / "GameSettings" / "GP7E01.ini")
+    shutil.copy2(game_ini, sys_dst / "GameSettings" / game_ini.name)
 
     if with_user:
         # Keep the extracted game inside the build (user/Game) and point
@@ -600,7 +608,7 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path,
     """
     if overlays is None:
         # MP7NativeHost has no JIT: without the overlay library the folder can't start.
-        raise StageError("the overlay library (gGP7E01_overlays) wasn't built, and the game "
+        raise StageError("the overlay library (g<game ID>_overlays) wasn't built, and the game "
                          "can't run without it; fix the overlay build and run setup again")
     build_mg = build_mg or BUILD_MG
     target = Path(stage_to) if stage_to else new_stage_folder(DIST_DIR.parent, today)
@@ -712,17 +720,17 @@ def main() -> int:
         game_ini = write_game_ini(None)
         build_runtime(game_ini, args.jobs)
         extract_disc(args.disc, args.game_dir)
-        _disc_id, _dol_sha, idle_pc = verify_extracted_game(args.game_dir)
-        game_ini = write_game_ini(idle_pc)
+        disc_id, _dol_sha, idle_pc = verify_extracted_game(args.game_dir)
+        game_ini = write_game_ini(idle_pc, disc_id)
     else:
         if not args.skip_extract and args.disc is not None:
             extract_disc(args.disc, args.game_dir)
-        _disc_id, _dol_sha, idle_pc = verify_extracted_game(args.game_dir)
-        game_ini = write_game_ini(idle_pc)
+        disc_id, _dol_sha, idle_pc = verify_extracted_game(args.game_dir)
+        game_ini = write_game_ini(idle_pc, disc_id)
         build_runtime(game_ini, args.jobs)
 
-    module_path = recompile_game(args.game_dir, toolchain, args.opt_level)
-    overlays = None if args.no_overlays else build_overlays(args.game_dir, args.jobs)
+    module_path = recompile_game(args.game_dir, toolchain, args.opt_level, disc_id)
+    overlays = None if args.no_overlays else build_overlays(args.game_dir, args.jobs, disc_id)
     staged = None
     if not args.no_stage:
         try:

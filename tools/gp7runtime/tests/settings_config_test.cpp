@@ -151,8 +151,13 @@ void TestAtomicRoundTrip() {
            "port=7777\n"
            "\n"
            "[MyMod]\n"
-           "enabled=true\n";
+           "enabled=true\n"
+           "[Game]\n"
+           "language=Klingon\n";
   }
+  CHECK(gp7::ConsoleLanguage("english") == 0 && gp7::ConsoleLanguage("german") == 1 &&
+        gp7::ConsoleLanguage("french") == 2 && gp7::ConsoleLanguage("spanish") == 3 &&
+        gp7::ConsoleLanguage("italian") == 4 && gp7::ConsoleLanguage("japanese") == -1);
 
   std::string err;
   gp7::SettingsValues loaded = gp7::LoadSettingsFromUserDir(temp_dir, &err);
@@ -161,7 +166,9 @@ void TestAtomicRoundTrip() {
   CHECK(loaded.resolution == "640x528");
   CHECK(loaded.frame_rate_cap == 60);  // default when absent
   CHECK(loaded.settings_at_start == true);
+  CHECK(loaded.language == "english");  // unknown: the default
 
+  loaded.language = "italian";
   loaded.backend = "D3D12";
   loaded.resolution = "2560x1440";
   loaded.fullscreen = false;
@@ -210,6 +217,7 @@ void TestAtomicRoundTrip() {
   CHECK(reloaded.audio_mute == true);
   CHECK(reloaded.audio_microphone == false);
   CHECK(reloaded.settings_at_start == false);
+  CHECK(reloaded.language == "italian");
 
   // Also test creating config.ini from scratch in a fresh folder.
   const fs::path fresh_dir = temp_dir / "fresh";

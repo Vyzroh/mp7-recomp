@@ -6,6 +6,7 @@
 // guest memory, where the library keeps them. The files are handled like
 // GCMemcardDirectory does, so the emulated card can be used on the same folder.
 #include "mp7_hle.hpp"
+#include "mp7_region.hpp"
 
 // The card format (GCIFile, Header, Directory, BlockAlloc) still comes from the
 // emulator's card classes; settings and paths come from the host.
@@ -53,7 +54,7 @@ enum : s32 {
 };
 
 // The library's state of slot A, and what is used of it.
-constexpr u32 kSlot = 0x802BA4B0;
+Region::Card s_card = ActiveRegion().card;
 constexpr u32 kAttached = 0, kResult = 4, kSizeMbit = 8, kSectorSize = 12, kBlocks = 16,
               kMountStep = 36, kWorkArea = 128, kDirectory = 132, kBlockTable = 136,
               kDiskId = 268;
@@ -78,7 +79,7 @@ std::array<Memcard::GCIFile, Memcard::DIRLEN> s_files;
 bool IsUsed(const DEntry &entry) { return entry.m_gamecode != DEntry::UNINITIALIZED_GAMECODE; }
 
 bool IsOwn(CPUState *cpu, const DEntry &entry) {
-  const u8 *id = Pointer(cpu, Read32(cpu, kSlot + kDiskId), 6);
+  const u8 *id = Pointer(cpu, Read32(cpu, s_card.slot + kDiskId), 6);
   return id && !std::memcmp(&entry, id, 6);
 }
 
@@ -211,9 +212,9 @@ void Load(Host &host, CPUState *cpu, WorkArea *card) {
 }
 
 WorkArea *Mounted(CPUState *cpu) {
-  return Read32(cpu, kSlot + kAttached) ?
+  return Read32(cpu, s_card.slot + kAttached) ?
              reinterpret_cast<WorkArea *>(
-                 Pointer(cpu, Read32(cpu, kSlot + kWorkArea), sizeof(WorkArea))) :
+                 Pointer(cpu, Read32(cpu, s_card.slot + kWorkArea), sizeof(WorkArea))) :
              nullptr;
 }
 
@@ -277,26 +278,26 @@ s32 Mount(Host &host, CPUState *cpu) {
     return kFatal;
   Load(host, cpu, card);
   const u16 size = CardSizeMbit();
-  Write32(cpu, kSlot + kAttached, 1);
-  Write32(cpu, kSlot + kResult, kReady);
-  Write16(cpu, kSlot + kSizeMbit, size);
-  Write32(cpu, kSlot + kSectorSize, BLOCK_SIZE);
-  Write16(cpu, kSlot + kBlocks, static_cast<u16>(size * Memcard::MBIT_TO_BLOCKS));
-  Write32(cpu, kSlot + kMountStep, kMounted);
-  Write32(cpu, kSlot + kWorkArea, work);
-  Write32(cpu, kSlot + kDirectory, work + offsetof(WorkArea, directory));
-  Write32(cpu, kSlot + kBlockTable, work + offsetof(WorkArea, blocks));
+  Write32(cpu, s_card.slot + kAttached, 1);
+  Write32(cpu, s_card.slot + kResult, kReady);
+  Write16(cpu, s_card.slot + kSizeMbit, size);
+  Write32(cpu, s_card.slot + kSectorSize, BLOCK_SIZE);
+  Write16(cpu, s_card.slot + kBlocks, static_cast<u16>(size * Memcard::MBIT_TO_BLOCKS));
+  Write32(cpu, s_card.slot + kMountStep, kMounted);
+  Write32(cpu, s_card.slot + kWorkArea, work);
+  Write32(cpu, s_card.slot + kDirectory, work + offsetof(WorkArea, directory));
+  Write32(cpu, s_card.slot + kBlockTable, work + offsetof(WorkArea, blocks));
   return kReady;
 }
 
 s32 Check(Host &, CPUState *cpu) { return Mounted(cpu) ? kReady : kNoCard; }
 
 s32 Unmount(Host &, CPUState *cpu) {
-  if (!Read32(cpu, kSlot + kAttached))
+  if (!Read32(cpu, s_card.slot + kAttached))
     return kNoCard;
-  Write32(cpu, kSlot + kAttached, 0);
-  Write32(cpu, kSlot + kResult, static_cast<u32>(kNoCard));
-  Write32(cpu, kSlot + kMountStep, 0);
+  Write32(cpu, s_card.slot + kAttached, 0);
+  Write32(cpu, s_card.slot + kResult, static_cast<u32>(kNoCard));
+  Write32(cpu, s_card.slot + kMountStep, 0);
   return kReady;
 }
 
@@ -320,7 +321,7 @@ s32 Create(Host &host, CPUState *cpu) {
   WorkArea *card = Mounted(cpu);
   if (!card)
     return kNoCard;
-  const u8 *id = Pointer(cpu, Read32(cpu, kSlot + kDiskId), 6);
+  const u8 *id = Pointer(cpu, Read32(cpu, s_card.slot + kDiskId), 6);
   if (!id || size == 0 || size % BLOCK_SIZE)
     return kFatal;
   if (Find(cpu, *card, *name) >= 0)
@@ -514,18 +515,19 @@ bool Unlock(Host &host, CPUState *cpu) {
 
 // The other asynchronous functions are only called by those here.
 void AddCard(Functions *functions) {
-  functions->insert(functions->end(), {{0x800BFCAC, Unlock, "__CARDUnlock"},
-                                       {0x800C2394, Handler<Check>, "CARDCheck"},
-                                       {0x800C24B4, Handler<Probe>, "CARDProbeEx"},
-                                       {0x800C2D18, Handler<Mount>, "CARDMount"},
-                                       {0x800C2DFC, Handler<Unmount>, "CARDUnmount"},
-                                       {0x800C3644, Handler<Format>, "CARDFormat"},
-                                       {0x800C3FD4, Handler<Create>, "CARDCreate"},
-                                       {0x800C4448, Handler<ReadFile, true>, "CARDRead"},
-                                       {0x800C46B0, WriteAsync, "CARDWriteAsync"},
-                                       {0x800C47C4, Handler<WriteFile, true>, "CARDWrite"},
-                                       {0x800C49C0, Handler<Delete>, "CARDDelete"},
-                                       {0x800C4E88, Handler<SetStatus>, "CARDSetStatus"}});
+  s_card = ActiveRegion().card;
+  functions->insert(functions->end(), {{s_card.card_unlock, Unlock, "__CARDUnlock"},
+                                       {s_card.card_check, Handler<Check>, "CARDCheck"},
+                                       {s_card.card_probe_ex, Handler<Probe>, "CARDProbeEx"},
+                                       {s_card.card_mount, Handler<Mount>, "CARDMount"},
+                                       {s_card.card_unmount, Handler<Unmount>, "CARDUnmount"},
+                                       {s_card.card_format, Handler<Format>, "CARDFormat"},
+                                       {s_card.card_create, Handler<Create>, "CARDCreate"},
+                                       {s_card.card_read, Handler<ReadFile, true>, "CARDRead"},
+                                       {s_card.card_write_async, WriteAsync, "CARDWriteAsync"},
+                                       {s_card.card_write, Handler<WriteFile, true>, "CARDWrite"},
+                                       {s_card.card_delete, Handler<Delete>, "CARDDelete"},
+                                       {s_card.card_set_status, Handler<SetStatus>, "CARDSetStatus"}});
 }
 
 } // namespace mp7::hle

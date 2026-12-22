@@ -6,6 +6,7 @@
 // input delay is counted in polls of it (Host::PadsThroughSerialInterface; the
 // native host's netplay feeds the pads here instead).
 #include "mp7_hle.hpp"
+#include "mp7_region.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,11 +17,8 @@ namespace {
 constexpr u32 kPorts = 4;
 constexpr u32 kAllPorts = 0xF0000000;
 
-// The library's variables, from r13.
-constexpr s32 kEnabledPorts = -27916;
-constexpr s32 kPendingPorts = -27896;
-constexpr s32 kSamplingRate = -27552;
-constexpr u32 kOrigins = 0x802B95E0;  // PADStatus[4]
+// The library's variables, from r13 and PADStatus[4].
+Region::Pad s_pad = ActiveRegion().pad;
 constexpr u32 kDisabledRumble = 0x800030E3;
 constexpr u8 kDisabledRumbleBit = 0x20;
 
@@ -90,7 +88,7 @@ s8 Centered(u8 value) { return static_cast<s8>(value - 128); }
 
 void WriteOrigin(CPUState *cpu, u32 port) {
   const GCPadStatus &origin = s_controllers[port].origin;
-  const u32 address = kOrigins + port * kStatusSize;
+  const u32 address = s_pad.origins + port * kStatusSize;
   // The library doesn't believe a center this far to the right.
   const s8 stick_x = Centered(origin.stickX);
   Write8(cpu, address + 2, stick_x > 64 ? 0 : stick_x);
@@ -120,7 +118,7 @@ void WriteError(CPUState *cpu, u32 address, s8 error) {
 }
 
 void WriteStatus(CPUState *cpu, u32 address, u32 port, const GCPadStatus &status) {
-  const u32 origin = kOrigins + port * kStatusSize;
+  const u32 origin = s_pad.origins + port * kStatusSize;
   Write16(cpu, address, status.button & 0x1F7F);
   Write8(cpu, address + 2, StickFromOrigin(status.stickX, Read8(cpu, origin + 2)));
   Write8(cpu, address + 3, StickFromOrigin(status.stickY, Read8(cpu, origin + 3)));
@@ -139,7 +137,7 @@ bool PadRead(Host &host, CPUState *cpu) {
     return false;
   UpdateHostInput(host);
   const u32 statuses = cpu->gpr[3];
-  u32 enabled = Read32(cpu, Small(cpu, kEnabledPorts));
+  u32 enabled = Read32(cpu, Small(cpu, s_pad.enabled_ports));
   u32 motors = 0;
   for (u32 port = 0; port < kPorts; ++port) {
     const u32 address = statuses + port * kStatusSize;
@@ -159,7 +157,7 @@ bool PadRead(Host &host, CPUState *cpu) {
       WriteStatus(cpu, address, port, status);
     }
   }
-  Write32(cpu, Small(cpu, kEnabledPorts), enabled);
+  Write32(cpu, Small(cpu, s_pad.enabled_ports), enabled);
   cpu->gpr[3] = motors;
   return true;
 }
@@ -169,15 +167,15 @@ bool PadReset(Host &host, CPUState *cpu) {
   if (UseSerialInterface())
     return false;
   const u32 ports = cpu->gpr[3] & kAllPorts;
-  u32 enabled = Read32(cpu, Small(cpu, kEnabledPorts)) & ~ports;
+  u32 enabled = Read32(cpu, Small(cpu, s_pad.enabled_ports)) & ~ports;
   for (u32 port = 0; port < kPorts; ++port) {
     if ((ports & PortBit(port)) && GetStatus(host, port).isConnected) {
       WriteOrigin(cpu, port);
       enabled |= PortBit(port);
     }
   }
-  Write32(cpu, Small(cpu, kEnabledPorts), enabled);
-  Write32(cpu, Small(cpu, kPendingPorts), 0);
+  Write32(cpu, Small(cpu, s_pad.enabled_ports), enabled);
+  Write32(cpu, Small(cpu, s_pad.pending_ports), 0);
   cpu->gpr[3] = 1;
   return true;
 }
@@ -186,7 +184,7 @@ bool PadControlMotor(Host &host, CPUState *cpu) {
   if (UseSerialInterface())
     return false;
   const u32 port = cpu->gpr[3];
-  if (port < kPorts && (Read32(cpu, Small(cpu, kEnabledPorts)) & PortBit(port))) {
+  if (port < kPorts && (Read32(cpu, Small(cpu, s_pad.enabled_ports)) & PortBit(port))) {
     const bool on =
         (cpu->gpr[4] & 3) == 1 && !(Read8(cpu, kDisabledRumble) & kDisabledRumbleBit);
     host.Rumble(port, on);
@@ -203,7 +201,7 @@ bool SiInit(Host &host, CPUState *cpu) {
     host.DetachSerialDevice(port);
     s_controllers[port].combo = 0;
   }
-  Write32(cpu, Small(cpu, kSamplingRate), 0);
+  Write32(cpu, Small(cpu, s_pad.sampling_rate), 0);
   return true;
 }
 
@@ -211,7 +209,7 @@ bool SiInit(Host &host, CPUState *cpu) {
 bool SiSetSamplingRate(Host &, CPUState *cpu) {
   if (UseSerialInterface())
     return false;
-  Write32(cpu, Small(cpu, kSamplingRate), std::min<u32>(cpu->gpr[3], 11));
+  Write32(cpu, Small(cpu, s_pad.sampling_rate), std::min<u32>(cpu->gpr[3], 11));
   return true;
 }
 
@@ -229,16 +227,17 @@ bool SiGetType(Host &host, CPUState *cpu) {
 } // namespace
 
 void AddPad(Functions *functions) {
+  s_pad = ActiveRegion().pad;
   s_controllers = {};
   functions->insert(functions->end(),
-                    {{0x800B0C40, PadReset, "PADReset"},
-                     {0x800B0D50, PadReset, "PADRecalibrate"},
-                     {0x800B0FB4, PadRead, "PADRead"},
-                     {0x800B12B4, PadControlMotor, "PADControlMotor"},
-                     {0x800C7838, SiInit, "SIInit"},
-                     {0x800C8334, SiGetType, "SIGetType"},
-                     {0x800C88FC, SiSetSamplingRate, "SISetSamplingRate"},
-                     {0x800C89E0, SiRefreshSamplingRate, "SIRefreshSamplingRate"}});
+                    {{s_pad.pad_reset, PadReset, "PADReset"},
+                     {s_pad.pad_recalibrate, PadReset, "PADRecalibrate"},
+                     {s_pad.pad_read, PadRead, "PADRead"},
+                     {s_pad.pad_control_motor, PadControlMotor, "PADControlMotor"},
+                     {s_pad.si_init, SiInit, "SIInit"},
+                     {s_pad.si_get_type, SiGetType, "SIGetType"},
+                     {s_pad.si_set_sampling_rate, SiSetSamplingRate, "SISetSamplingRate"},
+                     {s_pad.si_refresh_sampling_rate, SiRefreshSamplingRate, "SIRefreshSamplingRate"}});
 }
 
 } // namespace mp7::hle

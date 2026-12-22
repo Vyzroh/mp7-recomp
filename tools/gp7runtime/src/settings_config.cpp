@@ -171,6 +171,9 @@ void ParseSettingsFromText(const std::string &text, SettingsValues &values) {
         if (IsValidNetplayBuffer(val))
           values.netplay_buffer = val;
       }
+    } else if (section == "game") {
+      if (key == "language" && ConsoleLanguage(val) >= 0)
+        values.language = val;
     } else if (section == "ui") {
       if (key == "settings_at_start") {
         ParseBool(val, &values.settings_at_start);
@@ -201,6 +204,14 @@ std::vector<std::string> SplitLines(std::string_view text) {
 }
 
 }  // namespace
+
+int ConsoleLanguage(std::string_view language) {
+  constexpr std::string_view kLanguages[] = {"english", "german", "french", "spanish", "italian"};
+  for (int i = 0; i < 5; ++i)
+    if (language == kLanguages[i])
+      return i;
+  return -1;
+}
 
 bool IsValidNetplayAddress(std::string_view address) {
   if (address.empty() || address.size() > 253)
@@ -465,6 +476,7 @@ bool SaveSettingsToUserDir(const std::filesystem::path &user_dir,
       {"Audio", "volume", std::to_string(std::clamp(values.audio_volume, 0, 100))},
       {"Audio", "mute", values.audio_mute ? "true" : "false"},
       {"Audio", "microphone", values.audio_microphone ? "true" : "false"},
+      {"Game", "language", values.language},
       {"UI", "settings_at_start", values.settings_at_start ? "true" : "false"},
   };
   std::vector<IniUpdate> all = updates;

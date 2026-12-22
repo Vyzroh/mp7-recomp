@@ -109,13 +109,14 @@ class SameCodeTest(unittest.TestCase):
 
     def test_other_version_of_the_game(self):
         """One changed byte in a file that gets patched: an error, not a wrong patch."""
-        for name, message in (("files/dll/instdll.rel", "instdll.rel isn't the supported version"),
-                              ("sys/main.dol", "main.dol isn't the supported version")):
+        for name, message in (("files/dll/instdll.rel", "instdll.rel isn't the supported version (USA Rev 1)"),
+                              ("sys/main.dol", "main.dol isn't the supported version (USA Rev 1)")):
             with self.subTest(name):
                 game = self.folder / Path(name).stem
                 shutil.copytree(GAME / "files" / "dll", game / "files" / "dll")
                 (game / "sys").mkdir()
-                shutil.copy2(GAME / "sys" / "main.dol", game / "sys")
+                for file in ("boot.bin", "main.dol"):  # boot.bin has the game ID and revision
+                    shutil.copy2(GAME / "sys" / file, game / "sys")
                 data = bytearray((game / name).read_bytes())
                 data[-1] ^= 1
                 (game / name).write_bytes(data)
@@ -134,6 +135,20 @@ class PackageTest(unittest.TestCase):
         manifest = json.loads((REPO_ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         self.assertIn(manifest["start"]["program"][-1], package_release.PROGRAMS)
         self.assertIn(manifest["prepare"]["program"][-1], package_release.PROGRAMS)
+
+    @unittest.skipUnless(PREPARE.is_file() and DOLRECOMP.is_file(), "needs the built tools")
+    def test_ships_every_region(self):
+        try:
+            names = [arc for _, arc in package_release.collect_release_files()]
+        except FileNotFoundError as error:
+            self.skipTest(str(error))
+        self.assertEqual(len(names), len(set(names)))
+        for region in ("GP7P01", "GP7J01"):
+            for name in (f"recomp-sdk/regions/{region}_hle_functions.txt",
+                         f"recomp-sdk/regions/{region}_overlay_patches.txt",
+                         f"Sys/GameSettings/{region}.ini"):
+                self.assertIn(name, names)
+        self.audit(*names)
 
     def test_never_writes_into_a_staged_install(self):
         for folder in package_release.PROTECTED_DIRS:
@@ -175,7 +190,7 @@ class PackageTest(unittest.TestCase):
     def test_audit_refuses_game_code(self):
         self.audit("zig/zig", "zig/lib/std/std.zig", "recomp-sdk/overlay_patches.txt")
         for name in ("gGP7E01_overlays.dll", "a/gGP7E01_overlays.so", "gGP7E01_overlays.version",
-                     "gGP7E01_recomp.dylib", "zig/lib/main.dol", "zig/a.rel", "Game/x"):
+                     "gGP7E01_recomp.dylib", "gGP7P01_overlays.dll", "gGP7J01_recomp.so", "zig/lib/main.dol", "zig/a.rel", "Game/x"):
             with self.subTest(name), self.assertRaises(RuntimeError):
                 self.audit(name)
 
@@ -300,7 +315,7 @@ class ZigHashTest(unittest.TestCase):
         workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         used = re.findall(r"zig: (zig-[a-z0-9_-]+-)0\.14\.0\.(?:zip|tar\.xz)\n"
                           r"\s*zig_sha256: ([0-9a-f]{64})\n", workflow)
-        self.assertEqual(len(used), 1)  # Windows only for now
+        self.assertEqual(len(used), 3)  # Windows, Linux, macOS
         for name, sha256 in used:
             self.assertEqual(known[name], sha256)
 

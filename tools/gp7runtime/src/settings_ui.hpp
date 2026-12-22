@@ -10,8 +10,8 @@ enum class SettingsResult {
   Quit,
   Error,
   // Netplay buttons of the Multiplayer tab: config.ini is saved (nickname, port, buffer and,
-  // for Join, the host address) and the caller starts netplay as --netplay-host /
-  // --netplay-join would. The game itself still starts offline.
+  // for Join, the host address) and the caller opens the netplay lobby (lobby_ui.hpp).
+  // Play still starts offline.
   Host,
   Join,
 };
@@ -19,6 +19,8 @@ enum class SettingsResult {
 struct SettingsScreenOptions {
   // Host version string displayed in the sidebar (e.g. MP7_RECOMP_VERSION).
   std::string version;
+  // The European game: the Display tab has its language.
+  bool show_language = false;
   // Optional: when non-empty, automatically renders each tab, writes BMP screenshots
   // under this directory via SDL_RenderReadPixels, saves config.ini, and returns Play.
   std::filesystem::path screenshot_dir;

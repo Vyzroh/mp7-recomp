@@ -68,6 +68,8 @@ class PrecompileNullTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("--precompile-shaders needs --user-dir", result.stderr)
 
+    # The lists hold structs as MSVC lays them out; a GCC or Clang host ignores such a seed.
+    @unittest.skipUnless(os.name == "nt", "the test's record sizes are MSVC's")
     def test_runs_without_game_and_merges_seed(self):
         seed = self.root / "seed"
         write_list(seed / UID, UID, [1, 2, 3])

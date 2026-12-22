@@ -34,6 +34,14 @@ set_target_properties(gp7audio_tests PROPERTIES
   JOB_POOL_COMPILE gp7audio_jobs
   JOB_POOL_LINK gp7audio_jobs)
 
+# ModernGekko turns Cubeb off on Linux, where its runner plays through PulseAudio. The native
+# host and gp7audio_runner always use Cubeb (PulseAudio or ALSA, loaded at run time).
+if(NOT TARGET cubeb::cubeb AND TARGET common)
+  add_subdirectory("${CMAKE_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Externals/cubeb"
+                   "${CMAKE_BINARY_DIR}/gp7-cubeb" EXCLUDE_FROM_ALL)
+  set_property(GLOBAL PROPERTY GP7_OWN_CUBEB ON)
+endif()
+
 if(NOT TARGET core)
   message(STATUS "gp7audio: emulator target core missing; building gp7audio_core only")
   return()
@@ -81,6 +89,14 @@ set_target_properties(gp7audio_runner PROPERTIES
 function(gp7audio_link_runner)
   if(TARGET mp7-runner)
     target_link_libraries(mp7-runner PRIVATE gp7audio_runner)
+    if(TARGET cubeb::cubeb)  # its microphone (mp7_hle.cpp) includes cubeb.h; Linux: see above
+      target_link_libraries(mp7-runner PRIVATE cubeb::cubeb)
+    endif()
+    get_property(_own_cubeb GLOBAL PROPERTY GP7_OWN_CUBEB)
+    if(_own_cubeb)  # Dolphin's audiocommon leaves these out without Cubeb
+      target_sources(mp7-runner PRIVATE
+        "${CMAKE_SOURCE_DIR}/lib/ModernGekko/vendor/dolphin/Source/Core/AudioCommon/CubebUtils.cpp")
+    endif()
   endif()
 endfunction()
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL gp7audio_link_runner)
