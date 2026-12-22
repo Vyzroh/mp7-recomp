@@ -1,8 +1,8 @@
-# =======================================================================
+# ==============================================================================
 # STRICT ZERO-GAME-FILES POLICY
 # Never commit Nintendo disc images, extracted game files, DOL/REL binaries,
 # assets, saves, or generated game C code.
-# =======================================================================
+# ==============================================================================
 
 # Disc images & console executables
 *.iso
