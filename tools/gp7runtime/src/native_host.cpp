@@ -31,7 +31,7 @@ NativeHost::NativeHost(Core &core, const std::filesystem::path &save_root)
     : m_core(core), m_save_root(save_root) {
   std::memcpy(m_sram.data(), kDefaultSram, sizeof(kDefaultSram));
   if (!save_root.empty()) {
-    std::ifstream file(save_root / "GC" / "SRAM.raw", std::ios::binary);
+    std::ifstream file(save_root / "GC" / m_save_region.SramName(), std::ios::binary);
     std::array<char, 4 + 64> raw{};
     if (file.read(raw.data(), raw.size())) {
       std::memcpy(m_sram_prefix.data(), raw.data(), m_sram_prefix.size());
@@ -41,6 +41,21 @@ NativeHost::NativeHost(Core &core, const std::filesystem::path &save_root)
 }
 
 NativeHost::~NativeHost() { FlushSram(); }
+
+void NativeHost::SetLanguage(u8 language) {
+  m_sram[0x12] = language;
+  // The checksums cover the four 16-bit words from the clock bias to the flags.
+  u16 sum = 0, inverse = 0;
+  for (std::size_t at = 0x0C; at < 0x14; at += 2) {
+    const u16 word = static_cast<u16>(m_sram[at] << 8 | m_sram[at + 1]);
+    sum = static_cast<u16>(sum + word);
+    inverse = static_cast<u16>(inverse + static_cast<u16>(~word));
+  }
+  m_sram[0] = static_cast<u8>(sum >> 8);
+  m_sram[1] = static_cast<u8>(sum);
+  m_sram[2] = static_cast<u8>(inverse >> 8);
+  m_sram[3] = static_cast<u8>(inverse);
+}
 
 void NativeHost::OnSramWritten() {
   if (m_save_root.empty() || !m_sram_writable)
@@ -57,7 +72,7 @@ void NativeHost::OnSramWritten() {
 void NativeHost::FlushSram() {
   if (!m_sram_dirty || m_save_root.empty() || !m_sram_writable)
     return;
-  if (WriteSramAtomic(m_save_root, m_sram_prefix, m_sram)) {
+  if (WriteSramAtomic(m_save_root, m_sram_prefix, m_sram, m_save_region)) {
     m_sram_dirty = false;
     m_last_sram_write = std::chrono::steady_clock::now();
   }
@@ -67,7 +82,7 @@ void NativeHost::BackupSavesBeforeWrite() {
   if (m_save_root.empty() || !m_card_folder.empty())
     return;
   FlushSram();
-  BackupSaves(m_save_root, 10);
+  BackupSaves(m_save_root, 10, {}, m_save_region);
 }
 
 int NativeHost::RegisterEvent(const char *, EventCallback callback) {
@@ -279,6 +294,8 @@ void NativeHost::OnField(void *context, u64 field) {
   if (self->m_window && !self->m_window->Pump()) {
     std::fprintf(stderr, "[native] the window was closed\n");
     self->m_core.RequestStop();
+    if (self->m_netplay)
+      self->m_netplay->Quit();
   }
   if (self->m_window)
     self->WindowExtras(field);
@@ -301,20 +318,46 @@ void NativeHost::OnField(void *context, u64 field) {
     std::array<GCPadStatus, 4> local;
     for (u32 port = 0; port < 4; ++port)
       local[port] = self->LocalPad(port, field);
-    if (!self->m_netplay->OnField(field, local, self->m_core))
+    if (!self->m_window)  // tests: the controllers this side brings, played by a replay script
+      for (u32 port = 0; port < 4; ++port)
+        local[port].isConnected = static_cast<int>(port) < self->m_netplay->LocalPads();
+    if (!self->m_netplay->OnField(field, local, self->m_core.Ram(), self->m_core.RamSize()))
       self->m_core.RequestStop();
-    // Deterministic mode doesn't pace; in a window, netplay paces itself to 59.94 fields/s.
+    // GP7_LOG_PAD=1: also what each GameCube port gets, the same on every PC.
+    static const bool log_ports = std::getenv("GP7_LOG_PAD") != nullptr;
+    for (u32 port = 0; log_ports && port < 4; ++port) {
+      static std::array<u64, 4> last{};
+      const GCPadStatus pad = self->m_netplay->Pad(port, field);
+      const u64 key = pad.button | u64(pad.stickX) << 16 | u64(pad.stickY) << 24 | u64(pad.isConnected) << 32;
+      if (key == std::exchange(last[port], key))
+        continue;
+      std::fprintf(stderr, "[netpad] port %u field %llu connected=%d buttons=0x%04x stick=%u,%u\n", port + 1,
+                   static_cast<unsigned long long>(field), pad.isConnected, pad.button, pad.stickX, pad.stickY);
+    }
+    // Deterministic mode doesn't pace; in a window, netplay paces itself to the game's
+    // field rate (59.94 a second, 50 for the European game).
     if (self->m_window) {
       const auto now = std::chrono::steady_clock::now();
       if (!self->m_pace_started) {
         self->m_pace_started = true;
         self->m_pace_start = now;
       }
-      const auto due = self->m_pace_start + std::chrono::nanoseconds(field * 1'001'000'000ull / 60);
+      const u64 cycles = self->m_field_cycles ? self->m_field_cycles() : Machine::kCyclesPerSecond * 1001 / 60000;
+      self->m_pace_elapsed += std::chrono::nanoseconds((field - self->m_pace_field) * cycles * 1'000'000'000ull /
+                                                       Machine::kCyclesPerSecond);
+      self->m_pace_field = field;
+      const auto due = self->m_pace_start + self->m_pace_elapsed;
       if (now > due + std::chrono::milliseconds(100))
-        self->m_pace_start = now - std::chrono::nanoseconds(field * 1'001'000'000ull / 60);
-      else
+        self->m_pace_start = now - self->m_pace_elapsed;
+      else {
+        // The host passes the players' input on while it waits for its next field.
+        if (self->m_netplay->IsHost())
+          while (due - std::chrono::steady_clock::now() > std::chrono::milliseconds(3)) {
+            PreciseSleepUntil(std::chrono::steady_clock::now() + std::chrono::milliseconds(1));
+            self->m_netplay->Poll(0);
+          }
         PreciseSleepUntil(due);
+      }
     }
   }
 }

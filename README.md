@@ -6,20 +6,20 @@
   <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 </p>
 
-# Mario Party 7 Recompiled (`GP7E01`)
+# Mario Party 7 Recompiled
 
-A static recompilation project that builds a native PC port of **Mario Party 7 (USA / `GP7E01`)** using [DolRecomp](https://github.com/ExpansionPak/DolRecomp) and [ModernGekko](https://github.com/ExpansionPak/ModernGekko).
+A static recompilation project that builds a native PC port of **Mario Party 7** (USA `GP7E01`, Europe `GP7P01`, Japan `GP7J01`; see [Supported Discs](#supported-discs)) using [DolRecomp](https://github.com/ExpansionPak/DolRecomp) and [ModernGekko](https://github.com/ExpansionPak/ModernGekko).
 
 > **Legal / No Game Files Notice**
-> This repository contains **zero Nintendo game files, disc images, executables, assets, or generated game code**. You must supply your own legally dumped copy of *Mario Party 7* (USA, `GP7E01`, `.iso` or `.rvz`). All extraction and static recompilation happen locally on your machine.
+> This repository contains **zero Nintendo game files, disc images, executables, assets, or generated game code**. You must supply your own legally dumped copy of *Mario Party 7* (`.iso` or `.rvz`). All extraction and static recompilation happen locally on your machine.
 
 ## How It Works
 
 1. `tools/gcdisc.py` extracts your local *Mario Party 7* disc into `work/game/` (`sys/` + `files/`, gitignored).
-2. `tools/find_idle_loops.py` locates your disc revision's `OSThread::SelectThread` idle spin loop (`0x800A5248` on USA Rev 1) and configures `StaticRecompIdlePC` in `GP7E01.ini` so waits idle cleanly at 59.94 Hz.
+2. `tools/find_idle_loops.py` locates your disc revision's `OSThread::SelectThread` idle spin loop (`0x800A5248` on USA Rev 1) and configures `StaticRecompIdlePC` in `GP7E01.ini` so waits idle cleanly. (File names here are those of the USA version; the other versions have `GP7P01` or `GP7J01` in their place.)
 3. **DolRecomp** translates all ~586,000 Gekko PowerPC instructions in `main.dol` into split C chunks (`144` chunks, `0` unknown instructions).
 4. **Clang (`-O3` + ThinLTO)** compiles the generated C into a native shared library (`gGP7E01_recomp.dll` / `.so` / `.dylib`).
-5. The 129 overlays (`.rel` files with the boards, minigames and menus) are recompiled the same way into a second library, `gGP7E01_overlays`. This works with USA Rev 1. Setup needs both libraries: there is no just-in-time fallback.
+5. The 129 overlays (`.rel` files with the boards, minigames and menus) are recompiled the same way into a second library, `gGP7E01_overlays`. Setup needs both libraries: there is no just-in-time fallback.
 6. **MP7NativeHost** (no emulator core) loads `gGP7E01_recomp` and `gGP7E01_overlays`, runs the whole game natively, and provides Vulkan/Direct3D 12/Direct3D 11 graphics (Dolphin's VideoCommon), Cubeb audio, SDL3 GameCube controllers and netplay.
 
 ## Windows Quick Start (Portable Folder)
@@ -42,7 +42,7 @@ This section walks a Windows 10/11 player from nothing to a working portable ins
 ### Option A: RecompLauncher (Recommended)
 
 1. Install [RecompLauncher](https://recomplauncher.com) and add **Mario Party 7 Recompiled**.
-2. Run **Easy Setup** and select your Mario Party 7 (USA) `.iso` / `.rvz` when asked. The launcher verifies the disc, extracts a private copy, and compiles the game natively. Your original image is left untouched.
+2. Run **Easy Setup** and select your Mario Party 7 `.iso` / `.rvz` when asked. The launcher verifies the disc, extracts a private copy, and compiles the game natively. Your original image is left untouched.
 3. Click **Play**. RecompLauncher handles the install folder, updates, user data, and save backups for you.
 
 ### Option B: Portable Release Zip (No Launcher, No Dev Tools)
@@ -50,7 +50,7 @@ This section walks a Windows 10/11 player from nothing to a working portable ins
 1. Install the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) if you don't have it.
 2. Download `MP7Recomp-v<version>-Windows-x64.zip` from [Releases](https://github.com/Vyzroh/mp7-recomp/releases) and extract it into your chosen folder, for example `D:\Games\Roms\PC\Mario Party 7\`. You should see `MP7RecompPortable.exe`, `MP7NativeHost.exe`, `MP7RecompPrepare.exe`, `dolrecomp.exe`, the Microsoft C++ runtime DLLs the programs need, `Sys\`, `recomp-sdk\` and `zig\` directly inside that folder (not inside an extra sub-folder). `Play.bat` isn't in the zip; setup writes it.
 3. Double-click **`MP7RecompPortable.exe`**. In its window:
-   - Next to **disc image**, click **Browse...** and pick your own Mario Party 7 (USA) `.iso` / `.rvz` (you can also drag the file onto the window).
+   - Next to **disc image**, click **Browse...** and pick your own Mario Party 7 `.iso` / `.rvz` (you can also drag the file onto the window).
    - **Install folder** is already set to the folder you extracted to. Leave it, or click **Browse...** to pick another folder and the program files are copied there for you.
    - Optionally tick **Create a desktop shortcut**, then click **Set up**.
 
@@ -133,10 +133,10 @@ Once your install folder launches correctly from its new location:
 ## Prerequisites
 
 ### Playing via RecompLauncher (Recommended)
-> The native version (0.3.7 and later) is Windows-only for now. The last release for Linux and macOS is [v0.3.6](https://github.com/Vyzroh/mp7-recomp/releases/tag/v0.3.6).
+> Windows is the main platform. The Linux (x64) and macOS (Apple Silicon) versions are built and checked automatically, but they have had little testing on real desktops. Please report problems on GitHub.
 
 - **Windows:** Only the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) is required (usually already installed). No Clang, CMake, Ninja, Python, or Visual Studio is needed — Easy Setup handles everything automatically, without an internet connection.
-- **Linux:** Needs `curl`, `tar`, and standard runtime libraries (`libcurl`, `libusb-1.0`, `libpulse`, `libasound2`, `libudev`, `libevdev`, `libxrandr`, `libxi`, `libxkbcommon`, `libvulkan1`).
+- **Linux:** Needs `curl`, `tar`, and standard runtime libraries (`libcurl`, `libusb-1.0`, `libpulse`, `libasound2`, `libudev`, `libevdev`, `libxrandr`, `libxi`, `libxkbcommon`, `libwayland-client`, `libwayland-cursor`, `libvulkan1`).
 
 ### Building from Source — Windows
 - **[Git for Windows](https://git-scm.com/download/win)**
@@ -148,7 +148,7 @@ Once your install folder launches correctly from its new location:
     scoop install cmake ninja llvm
     ```
   - Or download directly: [CMake](https://cmake.org/download/) · [Ninja](https://github.com/ninja-build/ninja/releases) · [LLVM/Clang](https://releases.llvm.org/)
-- Your own dumped **Mario Party 7 (USA)** `.iso` or `.rvz`
+- Your own dumped **Mario Party 7** `.iso` or `.rvz`
   - Optional for `.rvz` direct extraction via `tools/gcdisc.py`: `pip install zstandard` (otherwise `setup.py` automatically falls back to ModernGekko's built-in extractor).
 
 ### Building from Source — Linux (Ubuntu / Debian)
@@ -206,7 +206,7 @@ On macOS, also pass `-DCMAKE_CXX_FLAGS=-fexperimental-library` when configuring.
 Up to 4 connected gamepads (Xbox, PlayStation, Switch Pro, generic USB/Bluetooth) take GameCube Ports 1–4 in the order they are found, and the keyboard plays Port 1 while no gamepad is there. If a gamepad disconnects during a game, the other players keep their ports, and it takes the free port again when it comes back. Mario Party 7's **8-Player Mode** (2 players sharing each controller across 4 ports) works out of the box.
 
 ### Online Multiplayer (Direct-IP Netplay)
-Play with 2 PCs over TCP lockstep netplay with adaptive input buffering. The host's controllers play Ports 1, 3 and 4, and the joining player's first controller (or keyboard) plays Port 2. The microphone and achievements are off during netplay.
+Play with 2 to 4 PCs over TCP lockstep netplay with adaptive input buffering. One PC hosts and the others join it. Each PC brings one or more controllers (the keyboard counts as one when there is no gamepad), up to 4 in total. The microphone and achievements are off during netplay.
 
 - **Via RecompLauncher:** Configure netplay in RecompLauncher (or in `config.ini` under `[Netplay]`) and launch `MP7NativeHost.exe`.
 - **Via CLI:**
@@ -214,32 +214,37 @@ Play with 2 PCs over TCP lockstep netplay with adaptive input buffering. The hos
   # Host a party on TCP port 2626 (forward TCP 2626 or use LAN / Tailscale / ZeroTier)
   MP7NativeHost.exe --game user\Game --user-dir user --window --netplay-host --netplay-port 2626 --netplay-nickname Mario
 
+  # The same with a lobby (chat, ports, Ready), or without one for 3 PCs
+  MP7NativeHost.exe --game user\Game --user-dir user --window --netplay-host --netplay-lobby
+  MP7NativeHost.exe --game user\Game --user-dir user --window --netplay-host --netplay-players 3
+
   # Join a friend's party
   MP7NativeHost.exe --game user\Game --user-dir user --window --netplay-join <host-ip> --netplay-port 2626 --netplay-nickname Luigi
   ```
-- **From the settings window:** the **Multiplayer** tab (the startup settings window, also `--settings`) takes a nickname, input buffer (Auto, 2, 4, 6 or 8 frames) and port, with a **Host a party** card (shows this PC's LAN / Tailscale IPv4 addresses and a **Copy invite** button) and a **Join a party** card (**Paste invite** or paste the whole invite into the host address box, or type `address` / `address:port`). **Host** and **Join** save `config.ini` and start netplay exactly like `--netplay-host` and `--netplay-join <address>` with those settings. The game window opens and waits (its title says so; close it to cancel), and the game starts as soon as both PCs are connected. Both players need the same release, game copy and cheat codes, and widescreen is turned off during netplay. For step-by-step Tailscale, port forwarding, and troubleshooting help, see the [Netplay Setup Guide](docs/NETPLAY.md).
-- All players must use the same Mario Party 7 disc revision (`GP7E01` USA Rev 1).
-- **Saves:** players don't need the same saves. When the game starts, the host's memory card (and console settings) is copied to the joining player, who plays the session on that copy in `GC\Netplay\Card A` inside the save folder (replaced at every session; see "Where are my saves?"). The joining player's own saves in `GC\USA\Card A` are never read or changed in netplay. The host plays on its own card as usual, so anything saved during a netplay session (unlocks, records) is kept on the host's PC only.
-- **Graphics:** each player can use any GPU and backend (Vulkan, Direct3D 12 or Direct3D 11). Graphics output never reaches game memory, so the two PCs stay in sync.
+- **From the settings window:** the **Multiplayer** tab (the startup settings window, also `--settings`) takes a nickname, input buffer (Auto, 2, 4, 6 or 8 frames) and port, with a **Host a party** card (shows this PC's LAN / Tailscale IPv4 addresses and a **Copy invite** button) and a **Join a party** card (**Paste invite** or paste the whole invite into the host address box, or type `address` / `address:port`). **Host** and **Join** save `config.ini` and open the **lobby**: it shows the players with their ping and controllers, who plays which port (the host can change it), a chat, and a **Ready** button. The host clicks **Start Party** once everybody is ready. Players can join until then. If a player leaves during the game, it ends for everybody. All players need the same release, game copy and cheat codes, and widescreen is turned off during netplay. For step-by-step Tailscale, port forwarding, and troubleshooting help, see the [Netplay Setup Guide](docs/NETPLAY.md).
+- All players must use the same version of the game: USA, Europe and Japan can't play with each other (exit code 12).
+- **Saves:** players don't need the same saves. When a player joins, the host's memory card (and console settings) is copied to their PC, and they play the session on that copy in `GC\Netplay\Card A` inside the save folder (replaced at every session; see "Where are my saves?"). A joining player's own saves in `GC\USA\Card A` (or `EUR`, `JAP`) are never read or changed in netplay. The host plays on its own card as usual, so anything saved during a netplay session (unlocks, records) is kept on the host's PC only.
+- **Graphics:** each player can use any GPU and backend (Vulkan, Direct3D 12 or Direct3D 11). Graphics output never reaches game memory, so the PCs stay in sync.
 
 ## GameCube Microphone & Recomp Achievements
 
 - **GameCube Microphone (Slot B):** Enabled by default using your system's default recording microphone (Windows / macOS / Linux via Cubeb) for Mario Party 7's Mic Minigames. Hold **Back / Select** or **L1** on a controller (or **M** on keyboard) to talk. Toggle it off anytime via `--no-mic` or in RecompLauncher under **Audio → GameCube Microphone (Slot B)**.
-- **Recomp Achievements:** Integrates the [RecompAchievements](https://github.com/elripalda/RecompAchievements) SDK (`gc` memory reader, 60 Hz frame polling) for RecompLauncher achievements, Beaten/Mastered tracking, and leaderboards. Automatically acts as a no-op outside RecompLauncher.
+- **Recomp Achievements:** Integrates the [RecompAchievements](https://github.com/elripalda/RecompAchievements) SDK (`gc` memory reader, 60 Hz frame polling) for RecompLauncher achievements, Beaten/Mastered tracking, and leaderboards. Automatically acts as a no-op outside RecompLauncher. Achievements work with the USA version only: their conditions are tied to that version's memory, so they stay off with a European or Japanese disc.
 - **RecompLauncher Native Recomp (Zero External Dev Tools):** Release archives bundle `dolrecomp`, the open-source `recomp-sdk/` sources and the C compiler **Zig 0.14.0** (zero game data). During Easy Setup, `MP7RecompPrepare` recompiles the game for your CPU, first the main program and then the boards, minigames and menus. Expect about an hour on a fast PC and several hours on a slow one, and keep 2 GB free for temporary files. Setup writes its finished marks (`setup.ok` and `StaticRecompModules/module.ok`) only when both libraries are built, so cancelling after the main program leaves no playable game: run setup again and it continues, reusing what is already built. If something can't be compiled, setup fails with an error code and the reason in the `Logs` folder; there is no JIT fallback. The **Recompiled Boards and Minigames** setting has no effect.
 
 ## Controllers & Settings
 
 - Configure settings in **RecompLauncher** (or edit `config.ini` in your user folder before starting `MP7NativeHost.exe`), where you can:
-  - Select your graphics backend (**Vulkan** for NVIDIA/Linux, **Direct3D 12** recommended for AMD Radeon on Windows 11, **Direct3D 11**; **OpenGL** and **Metal** aren't available in this version yet and start on Vulkan), internal resolution (default `1280x720` 2x for smooth handheld/iGPU performance; 1x–8x plus Auto selectable), **Shader Compilation** (**Hybrid UberShaders** or **Async Skip Drawing** for handhelds/iGPUs), and **VSync**
+  - Select your graphics backend (**Vulkan** for NVIDIA/Linux, **Direct3D 12** recommended for AMD Radeon on Windows 11, **Direct3D 11**; Macs always use **Metal**; **OpenGL** isn't available in this version yet and starts on Vulkan), internal resolution (default `1280x720` 2x for smooth handheld/iGPU performance; 1x–8x plus Auto selectable), **Shader Compilation** (**Hybrid UberShaders** or **Async Skip Drawing** for handhelds/iGPUs), and **VSync**
   - In RecompLauncher (or `config.ini`), also pick the **Aspect Ratio** (original 4:3, true 16:9 widescreen, or Stretch to Window), **Anti-Aliasing**, **Anisotropic Filtering** and output scaling filter (see [Graphics Settings](#graphics-settings))
   - Toggle fullscreen and FPS counter
-  - Set up netplay (the settings window's **Multiplayer** tab hosts or joins a party directly)
+  - Set up netplay (the settings window's **Multiplayer** tab hosts or joins a party and opens its lobby)
 - **Remapping controls:** the **Controls** tab of the settings window (shown at startup, or with `--settings`) lists every GameCube input (A/B/X/Y, Start, Z, L, R, D-Pad, main stick and C-stick directions, microphone push-to-talk) with a **Keyboard** and a **Gamepad** view, each with a primary and a secondary binding. Click a binding (or press Enter / A on it), then press the new key, button, stick direction or trigger; **Esc** cancels, **Delete** clears, **Reset controls** restores that device's defaults. Gamepad capture also times out after 10 seconds. The layout applies to every connected gamepad (and the keyboard on Port 1), is saved in `config.ini` under `[Controls]` (`kb_a=Z`, `kb_stick_up2=Up`, `pad_a=South`, `pad_l=LeftTrigger`, `stick_deadzone=4000`; a missing or invalid entry keeps the default) and stays on your PC: netplay only exchanges the resulting GameCube pad state, so it is not part of the compatibility check. F10, F11 and F12 (overlay, fullscreen, screenshot) can't be rebound. Set `GP7_LOG_PAD=1` to log every change of the local pad state when checking a layout.
 - See [Where are my saves?](#where-are-my-saves) for save locations, automatic migration from older versions, and backups.
 
 ## Where are my saves?
 
+- **Each version has its own saves.** The paths below are those of the USA version. Europe uses `GC\EUR\Card A` and `GC\SRAM.EUR.raw`, Japan `GC\JAP\Card A` and `GC\SRAM.JAP.raw`, with backups in `GC\Backups\EUR` and `GC\Backups\JAP`. One version never reads or changes the saves of another.
 - **Standalone and portable runs** (`MP7RecompPortable.exe`, `Play.bat`, or launching `MP7NativeHost.exe` directly): saves live in `Documents\My Games\Mario Party 7 Recompiled\` — `GC\USA\Card A\*.gci` and `GC\SRAM.raw` (resolved via Windows' Documents known folder, so OneDrive/redirected Documents folders work automatically). Storing saves outside the install folder means updating or extracting into a new folder will not lose your progress.
 - **RecompLauncher:** saves stay in `{data}\GC\USA\Card A\*.gci` and `{data}\GC\SRAM.raw` (RecompLauncher passes `--save-dir {data}`, which also keeps its built-in save backups working).
 - **Custom location:** pass `--save-dir <folder>` (the folder containing `GC\`) to override the default save location.
@@ -264,13 +269,17 @@ All graphics options live in the **Display** group of the game's page in RecompL
 
 To restore the default graphics settings, use **Reset to Default** in RecompLauncher. It resets resolution, aspect ratio, anti-aliasing, filtering, V-Sync, shader mode and the FPS counter, and keeps your backend, window mode, controllers and netplay settings. Without the launcher, delete the `[Video]` section of `config.ini` (this also resets the backend and window mode).
 
-**Frame rate.** Mario Party 7 runs at 60 FPS, and its game logic, animations, cutscenes and input are timed to the 60 Hz video signal. The recomp always runs at that native 60 FPS. Running it faster speeds up the whole game rather than adding frames, and the community 30 Hz code is known to break some minigames, so neither is offered as an option. V-Sync and VRR only change how those 60 frames reach your screen.
+**Frame rate.** The USA and Japanese versions of Mario Party 7 run at 60 FPS, and its game logic, animations, cutscenes and input are timed to the 60 Hz video signal. The recomp always runs at that native 60 FPS. Running it faster speeds up the whole game rather than adding frames, and the community 30 Hz code is known to break some minigames, so neither is offered as an option. V-Sync and VRR only change how those 60 frames reach your screen.
 
-**Widescreen notes (experimental).** The 16:9 patch is the community code from Dolphin's game settings database. The library with the recompiled overlays contains a recompiled version of it. Avoid combining it with SSAA. During Online Netplay it is turned off (4:3 is used) so that both players' game memory stays identical.
+**The European version runs at 50 Hz.** It has no 60 Hz mode, on a GameCube either: Nintendo retimed the game for 50 Hz, so it plays at the right speed with 50 instead of 60 fields per second. There is no option to change that.
+
+**Language (European version).** English, German, French, Spanish and Italian: pick one in the settings window (**Display** tab, shown for the European version only) or in RecompLauncher, or set `language=german` under `[Game]` in `config.ini` (`english`, `german`, `french`, `spanish`, `italian`). `--language german` sets it for one start. This is the console's language, which the game uses until there is a save; the save then keeps its own language, and you change it under **LANGUAGE** on the game's title screen. The USA and Japanese versions ignore it.
+
+**Widescreen notes (experimental).** The 16:9 patch is the community code from Dolphin's game settings database. The library with the recompiled overlays contains a recompiled version of it. Avoid combining it with SSAA. During Online Netplay it is turned off (4:3 is used) so that all players' game memory stays identical.
 
 ## Cheat Codes (Gecko / Action Replay) and Mods
 
-Codes go in `GameSettings/GP7E01.ini` in your user folder (`{data}/GameSettings/` under RecompLauncher, `user/GameSettings/` for portable installs), in the same format as Dolphin's game settings, so a file from Dolphin or from older versions keeps working:
+Codes go in `GameSettings/GP7E01.ini` (`GP7P01.ini` for the European, `GP7J01.ini` for the Japanese version; codes for one version don't work in another) in your user folder (`{data}/GameSettings/` under RecompLauncher, `user/GameSettings/` for portable installs), in the same format as Dolphin's game settings, so a file from Dolphin or from older versions keeps working:
 
 ```ini
 [Gecko]
@@ -287,7 +296,7 @@ $My AR code
 
 - Codes are applied once per frame. Data codes work: Gecko `00`-`08` writes (also through `po`), `20`-`2E` conditionals with `E0`/`E2`, base/pointer codes `40`/`42`/`44`/`48`/`4A`/`4C`; Action Replay writes, pointer writes, add, conditionals and fill-and-slide, decrypted or encrypted.
 - Codes that change the game's code don't work: the game no longer runs its PowerPC code. Insert-ASM (`C2`), execute (`C0`), branch (`C6`), `F2`/`F4`, and writes into the program or a loaded board/minigame. Each one logs `[codes] <name>: changes game code, not supported in the recompiled version`, and the other codes keep working. Gecko registers, loops and gotos aren't supported either.
-- With codes on, achievements unlocked in that session count as Casual. In Online Netplay both players need the same codes; if they differ, the game won't connect (exit code 12).
+- With codes on, achievements unlocked in that session count as Casual. In Online Netplay all players need the same codes; a player whose codes differ can't join (exit code 12).
 - 16:9 isn't a code here: use `aspect_ratio=16:9`.
 - **Mods:** `.mgm` code mods were for older versions and aren't loaded. The program logs a `[mods]` line for each one it finds in `Mods`.
 
@@ -305,7 +314,7 @@ $My AR code
 
 ## RecompLauncher Integration & Releases
 
-This project ships a schema-validated `recomplauncher.json` manifest and a headless native setup helper (`MP7RecompPrepare`) so players can install, configure, and play through [RecompLauncher](https://github.com/elripalda/RecompLauncher) (including Easy Setup, verified USA disc checks, in-launcher video/audio settings, Big Picture mode, save backups, and a Logs shortcut).
+This project ships a schema-validated `recomplauncher.json` manifest and a headless native setup helper (`MP7RecompPrepare`) so players can install, configure, and play through [RecompLauncher](https://github.com/elripalda/RecompLauncher) (including Easy Setup, disc checks, in-launcher video/audio settings, Big Picture mode, save backups, and a Logs shortcut).
 
 To package a clean, zero-game-data GitHub Release zip with `recomplauncher.json` at the top level:
 
@@ -319,16 +328,19 @@ This creates `dist/MP7Recomp-v0.1.0-Windows-x64.zip`, validates `recomplauncher.
 
 ## Supported Discs
 
-| Region | Disc ID | Revision | Retail Size | Redump CRC-32 | `main.dol` SHA-256 | `StaticRecompIdlePC` |
+| Region | Disc ID | Revision | Retail Size | CRC-32 | `main.dol` SHA-256 | `StaticRecompIdlePC` |
 | --- | --- | --- | --- | --- | --- | --- |
 | USA | `GP7E01` | Rev 1 | `1,459,978,240` | `8582361b` | `57946fbbc2f24907dca8d77690c05150a0eb014e87f0335e51e4d978a2361a74` | `0x800A5248` |
+| Europe | `GP7P01` | Rev 0 | `1,459,978,240` | `a543adbc` | `5e3316a7468398e8ac16c1cd163db6bf3c1367c651720b913c5d001f8f5ccee4` | `0x800AA194` |
+| Japan | `GP7J01` | Rev 0 | `1,459,978,240` | `78c91bb8` | `f24da56cadf836ac1b7afd1f1ed89b0ca0ae2c4a6089a012d826e30b39b8c0c1` | `0x800A57D4` |
 
-*Only USA Rev 1 is supported for now. Setup rejects USA Rev 0 (`GP7E01`); support for it may come later.*
+*Setup rejects any other disc, including USA Rev 0; support for that one may come later. One install folder holds one version: setting up another disc replaces the extracted game, and the saves of both stay.*
 
 ## Repository Layout
 
 ```text
 config/GameSettings/GP7E01.ini   Mario Party 7 runtime & GX/EFB settings
+config/regions/                  Addresses, hook lists and 16:9 patches of the European and Japanese versions
 config/overlay_patches.txt       Resolved 16:9 patches for setup (made by tools/gecko_patches.py --table)
 lib/ModernGekko/                 Submodule: ModernGekko runtime + RecompCore + DolRecomp
 tools/gcdisc.py                  GameCube ISO/RVZ inspector and extractor

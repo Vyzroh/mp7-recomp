@@ -6,6 +6,7 @@
 // console writes the sound to the ring buffer in interrupts; here that happens
 // when the game looks at the buffer.
 #include "mp7_hle.hpp"
+#include "mp7_region.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -21,9 +22,8 @@
 namespace mp7::hle {
 namespace {
 
-// The library's variables. There is one block for each slot.
-constexpr s32 kInitialized = -26680;  // from r13
-constexpr u32 kBlocks = 0x802E7468, kBlockSize = 104;
+// The library's variables. There is one block for each slot (104 B in USA, 108 B in EU/JP).
+Region::Mic s_mic = ActiveRegion().mic;
 constexpr u32 kResult = 0, kAttached = 4, kActive = 8, kWaitingThreads = 12;
 constexpr u32 kExiCallback = 20, kTransferCallback = 24, kDetachCallback = 28;
 constexpr u32 kApiCallback = 32, kUnlockCallback = 36, kControlCallback = 40;
@@ -152,7 +152,9 @@ bool IsPresent(u32 slot) {
 
 // 0 if there is no such slot or MICInit wasn't called.
 u32 Block(CPUState *cpu, u32 slot) {
-  return slot < kSlots && Read32(cpu, Small(cpu, kInitialized)) ? kBlocks + slot * kBlockSize : 0;
+  return slot < kSlots && Read32(cpu, Small(cpu, s_mic.initialized))
+             ? s_mic.blocks + slot * s_mic.block_size
+             : 0;
 }
 
 bool Return(CPUState *cpu, s32 result) {
@@ -163,16 +165,16 @@ bool Return(CPUState *cpu, s32 result) {
 // The library also starts a timer here that looks at the microphone's state every
 // 5 ms. Nothing needs it now.
 bool MicInit(Host &host, CPUState *cpu) {
-  if (Read32(cpu, Small(cpu, kInitialized)))
+  if (Read32(cpu, Small(cpu, s_mic.initialized)))
     return true;
   GetCapture().Stop(host);  // the game was started again
   for (u32 slot = 0; slot < kSlots; ++slot) {
-    const u32 block = kBlocks + slot * kBlockSize;
-    if (u8 *memory = Pointer(cpu, block, kBlockSize))
-      std::memset(memory, 0, kBlockSize);
+    const u32 block = s_mic.blocks + slot * s_mic.block_size;
+    if (u8 *memory = Pointer(cpu, block, s_mic.block_size))
+      std::memset(memory, 0, s_mic.block_size);
     Write32(cpu, block + kResult, static_cast<u32>(kNoDevice));
   }
-  Write32(cpu, Small(cpu, kInitialized), 1);
+  Write32(cpu, Small(cpu, s_mic.initialized), 1);
   return true;
 }
 
@@ -316,17 +318,18 @@ bool UpdateButton(Host &host, CPUState *cpu) {
 } // namespace
 
 void AddMic(Functions *functions) {
-  functions->insert(functions->end(), {{0x80106AC8, MicInit, "MICInit"},
-                                       {0x80106BA4, MicProbeEx, "MICProbeEx"},
-                                       {0x80106CB0, MicMountAsync, "MICMountAsync"},
-                                       {0x80106EAC, MicUnmount, "MICUnmount"},
-                                       {0x80107054, MicSetGainAsync, "MICSetGainAsync"},
-                                       {0x80107198, UpdateButton, "MICGetButton"},
-                                       {0x801072CC, MicStartAsync, "MICStartAsync"},
-                                       {0x80107400, MicStopAsync, "MICStopAsync"},
-                                       {0x8010750C, UpdateRing, "MICGetCurrentTop"},
-                                       {0x8010764C, UpdateRing, "MICGetSamplesLeft"},
-                                       {0x80107704, UpdateRing, "MICGetSamples"}});
+  s_mic = ActiveRegion().mic;
+  functions->insert(functions->end(), {{s_mic.mic_init, MicInit, "MICInit"},
+                                       {s_mic.mic_probe_ex, MicProbeEx, "MICProbeEx"},
+                                       {s_mic.mic_mount_async, MicMountAsync, "MICMountAsync"},
+                                       {s_mic.mic_unmount, MicUnmount, "MICUnmount"},
+                                       {s_mic.mic_set_gain_async, MicSetGainAsync, "MICSetGainAsync"},
+                                       {s_mic.mic_get_button, UpdateButton, "MICGetButton"},
+                                       {s_mic.mic_start_async, MicStartAsync, "MICStartAsync"},
+                                       {s_mic.mic_stop_async, MicStopAsync, "MICStopAsync"},
+                                       {s_mic.mic_get_current_top, UpdateRing, "MICGetCurrentTop"},
+                                       {s_mic.mic_get_samples_left, UpdateRing, "MICGetSamplesLeft"},
+                                       {s_mic.mic_get_samples, UpdateRing, "MICGetSamples"}});
 }
 
 } // namespace mp7::hle

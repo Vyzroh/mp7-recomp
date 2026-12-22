@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -144,13 +145,52 @@ def write_if_changed(path: Path, text: str) -> None:
         path.write_text(text, encoding="ascii", newline="\n")
 
 
-def recompile(rel: Rel, dolrecomp: Path, generated: Path) -> None:
+def detect_region(game_dir: Path) -> str:
+    boot_bin = game_dir / "sys" / "boot.bin"
+    if boot_bin.is_file():
+        raw = boot_bin.read_bytes()[:6]
+        if len(raw) == 6:
+            return raw.decode("ascii", errors="replace")
+    return GAME_ID
+
+
+def region_config(region: str) -> tuple[Path, Path, dict]:
+    """Return (hook_list, patch_ini, real_mode_code) for a region ID."""
+    if region == "GP7E01":
+        return HOOK_LIST, PATCH_INI, REAL_MODE_CODE
+    hook_list = REPO_ROOT / "config" / "regions" / f"{region}_hle_functions.txt"
+    patch_ini = REPO_ROOT / "config" / "GameSettings" / f"{region}.ini"
+    json_path = REPO_ROOT / "config" / "regions" / f"{region}.json"
+    if not json_path.is_file():
+        raise BuildError(f"unsupported region {region!r} (no {json_path.name})")
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    by_name = {e["name"]: e for e in data["entries"]["real_mode_code"]}
+    vectors = REAL_MODE_CODE["os_vector"][4]
+    rm = {}
+    for name in ("os_vector", "os_syscall", "os_config24mb", "os_config48mb"):
+        e = by_name[name]
+        addr = int(e["ported"], 16)
+        size = int(e["size"], 16)
+        sha1 = e["sha1"]
+        patched = int(e["patch_offset"], 16) if "patch_offset" in e else None
+        if name == "os_vector":
+            places = vectors
+        elif name == "os_syscall":
+            places = [(0xC00, 0)]
+        else:
+            places = [(addr & 0x3FFFFFFF, 0)]
+        rm[name] = (addr, size, sha1, patched, places)
+    return hook_list, patch_ini, rm
+
+
+def recompile(rel: Rel, dolrecomp: Path, generated: Path, hook_list: Path = HOOK_LIST,
+              build_dir: Path = BUILD_DIR) -> None:
     output = generated / rel.path.stem
     stamp = output / "stamp.txt"
     state = f"{rel.base:08X} {CHUNK_INSTRUCTIONS} {hashlib.sha1(rel.data).hexdigest()} " \
-            f"{dolrecomp.stat().st_mtime_ns} {hashlib.sha1(HOOK_LIST.read_bytes()).hexdigest()}\n"
+            f"{dolrecomp.stat().st_mtime_ns} {hashlib.sha1(hook_list.read_bytes()).hexdigest()}\n"
     if not stamp.is_file() or stamp.read_text(encoding="ascii") != state:
-        previous = BUILD_DIR / "previous_code" / output.name
+        previous = build_dir / "previous_code" / output.name
         shutil.rmtree(previous, ignore_errors=True)
         if output.is_dir():
             previous.parent.mkdir(parents=True, exist_ok=True)
@@ -158,7 +198,7 @@ def recompile(rel: Rel, dolrecomp: Path, generated: Path) -> None:
         output.mkdir(parents=True)
         result = subprocess.run(
             [str(dolrecomp), str(rel.path), str(output), "--gamecube", "--rel-relocatable",
-             f"--rel-base=0x{rel.base:08X}", f"--hook-list={HOOK_LIST}"],
+             f"--rel-base=0x{rel.base:08X}", f"--hook-list={hook_list}"],
             capture_output=True, text=True,
             env={**os.environ, "DOLRECOMP_C_CHUNK_INSTRUCTIONS": str(CHUNK_INSTRUCTIONS)})
         if result.returncode:
@@ -375,15 +415,16 @@ class PatchSet:
         self.groups.append((original, patched, writes, inserts))
 
 
-def patch_sets(main_dol: bytes, rels: list[Rel], folder: Path) -> list[PatchSet]:
+def patch_sets(main_dol: bytes, rels: list[Rel], folder: Path,
+               patch_ini: Path = PATCH_INI) -> list[PatchSet]:
     import gecko_patches as gecko  # imports this file
     try:
-        result = gecko.compile_codes(gecko.parse_ini(PATCH_INI.read_text(encoding="utf-8")),
+        result = gecko.compile_codes(gecko.parse_ini(patch_ini.read_text(encoding="utf-8")),
                                      gecko.Dol(main_dol), [gecko.Overlay(r.path) for r in rels])
     except (gecko.PatchError, gecko.BuildError) as error:
         raise BuildError(str(error)) from error
     if len(result["codes"]) > 1:  # two codes could change the same chunk
-        raise BuildError(f"{PATCH_INI.name}: only one Gecko code can be built in")
+        raise BuildError(f"{patch_ini.name}: only one Gecko code can be built in")
     folder.mkdir(parents=True, exist_ok=True)
     last = rels[-1]
     cursor = INSERT_ADDRESS
@@ -426,10 +467,11 @@ def patch_lines(sets: list[PatchSet]) -> list[str]:
     return lines
 
 
-def real_mode_rels(main_dol: bytes, folder: Path) -> list[Rel]:
+def real_mode_rels(main_dol: bytes, folder: Path,
+                   real_mode_code: dict = REAL_MODE_CODE) -> list[Rel]:
     """Wraps each piece of real-mode code in a REL: no section, code, patched value."""
     rels = []
-    for index, (name, (address, size, sha1, patched, _)) in enumerate(REAL_MODE_CODE.items()):
+    for index, (name, (address, size, sha1, patched, _)) in enumerate(real_mode_code.items()):
         code = read_dol(main_dol, address, size)
         if hashlib.sha1(code).hexdigest() != sha1:
             raise BuildError(f"{name}: main.dol differs from the supported version")
@@ -441,10 +483,11 @@ def real_mode_rels(main_dol: bytes, folder: Path) -> list[Rel]:
 
 
 def write_library(rels: list[Rel], real_mode: list[Rel], generated: Path,
-                  sets: list[PatchSet]) -> None:
+                  sets: list[PatchSet], game_id: str = GAME_ID,
+                  real_mode_code: dict = REAL_MODE_CODE) -> None:
     entries = [f"    {{&overlay_{rel.base:08X}, 0x{address:X}u, {value}u}},  // {rel.path.stem}"
                for rel in real_mode
-               for address, value in REAL_MODE_CODE[rel.path.stem][4]]
+               for address, value in real_mode_code[rel.path.stem][4]]
     export = [
         "#if defined(_WIN32)",
         "__declspec(dllexport)",
@@ -463,7 +506,7 @@ def write_library(rels: list[Rel], real_mode: list[Rel], generated: Path,
         "};",
         "static const StaticRecompOverlayLibrary s_library = {",
         "    STATICRECOMP_OVERLAY_ABI_VERSION, GXRUNTIME_CPU_ABI_VERSION, (u32)sizeof(CPUState),",
-        f'    "{GAME_ID}", s_overlays, {len(rels)}u}};',
+        f'    "{game_id}", s_overlays, {len(rels)}u}};',
         "static const StaticRecompRealModeCode s_real_mode[] = {",
         *entries,
         "};",
@@ -511,15 +554,22 @@ def main() -> int:
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     parser.add_argument("--game-dir", type=Path, default=REPO_ROOT / "work" / "game",
                         help="extracted game (default: work/game)")
+    parser.add_argument("--region", default=None,
+                        help="region ID (GP7E01, GP7P01, GP7J01; default: auto from boot.bin)")
+    parser.add_argument("--build-dir", type=Path, default=None,
+                        help="output build folder (default: build/overlays)")
     args = parser.parse_args()
     suffix = ".exe" if os.name == "nt" else ""
     rel_dir = args.game_dir / "files" / "dll"
     dolrecomp = REPO_ROOT / "build" / "mg" / f"dolrecomp{suffix}"
+    build_dir = args.build_dir or BUILD_DIR
     try:
         if bool(args.names) == args.all:
             raise BuildError("name at least one overlay, or use --all")
         if not dolrecomp.is_file():
             raise BuildError(f"{dolrecomp} is missing; run setup.py first")
+        region = args.region or detect_region(args.game_dir)
+        hook_list, patch_ini, real_mode_code = region_config(region)
         every = [Rel(p) for p in sorted(rel_dir.glob("*.rel"), key=lambda p: p.name.lower())]
         assign_bases(every)
         wanted = {name.lower() for name in args.names}
@@ -528,11 +578,11 @@ def main() -> int:
         if missing or not rels:
             raise BuildError(f"not found in {rel_dir}: {', '.join(sorted(missing)) or 'any .rel'}")
 
-        generated = BUILD_DIR / "generated"
+        generated = build_dir / "generated"
         generated.mkdir(parents=True, exist_ok=True)
         main_dol = (args.game_dir / "sys" / "main.dol").read_bytes()
-        real_mode = real_mode_rels(main_dol, BUILD_DIR / "real_mode")
-        sets = patch_sets(main_dol, every, BUILD_DIR / "patched")
+        real_mode = real_mode_rels(main_dol, build_dir / "real_mode", real_mode_code)
+        sets = patch_sets(main_dol, every, build_dir / "patched", patch_ini)
         # A part of a patch set would silently replace the whole Gecko code.
         built = {rel.name for rel in rels}
         sets = [s for s in sets if all(original.name in built for original, _ in s.overlays)]
@@ -542,22 +592,23 @@ def main() -> int:
             if old.is_dir() and old.name not in keep:
                 shutil.rmtree(old)
         with ThreadPoolExecutor(args.jobs) as pool:
-            list(pool.map(lambda rel: recompile(rel, dolrecomp, generated), rels + extra))
-        write_library(rels, real_mode, generated, sets)
+            list(pool.map(lambda rel: recompile(rel, dolrecomp, generated, hook_list, build_dir),
+                          rels + extra))
+        write_library(rels, real_mode, generated, sets, region, real_mode_code)
     except (BuildError, OSError, struct.error) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 
-    native = BUILD_DIR / "native"
+    native = build_dir / "native"
     setup.run_in_build_env([
         ["cmake", "-G", "Ninja", "-S", str(REPO_ROOT / "tools" / "overlays"), "-B", str(native),
          "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang",
-         "-DCMAKE_NINJA_FORCE_RESPONSE_FILE=1", f"-DGAME_ID={GAME_ID}",
+         "-DCMAKE_NINJA_FORCE_RESPONSE_FILE=1", f"-DGAME_ID={region}",
          f"-DGENERATED_DIR={generated.as_posix()}", f"-DDOLPHIN_DIR={DOLPHIN_DIR.as_posix()}"],
         ["cmake", "--build", str(native), "-j", str(args.jobs)],
     ])
     library = next(p for p in native.iterdir()
-                   if p.stem == f"g{GAME_ID}_overlays" and p.suffix in (".dll", ".so", ".dylib"))
+                   if p.stem == f"g{region}_overlays" and p.suffix in (".dll", ".so", ".dylib"))
     print(f"{library}: {len(rels)} overlay(s), {library.stat().st_size / 1e6:.1f} MB")
     return 0
 

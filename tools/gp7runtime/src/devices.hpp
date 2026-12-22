@@ -28,6 +28,10 @@ void DspSetAramConfig(Devices &devices, u16 value);
 void AiReset(Devices &devices, u32 control);
 void AiSetInterruptMask(Devices &devices, bool enabled);
 
+// Active VI field duration (8,108,100 cycles for NTSC/PAL60; 9,720,000 for PAL 50 Hz).
+u64 ViFieldCycles(const Devices &devices);
+double ViFieldSeconds(const Devices &devices);
+
 // Big-endian access to a byte array of registers, for the simple windows.
 u64 LoadBig(const u8 *p, u32 size);
 void StoreBig(u8 *p, u64 value, u32 size);

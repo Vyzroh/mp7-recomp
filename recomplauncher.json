@@ -7,8 +7,8 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Mario Party 7 (USA) disc image (.iso, .rvz) or extracted folder (GP7E01)",
-      "help": "Provide your legally dumped USA copy of Mario Party 7 (GP7E01), Rev 1. Only Rev 1 is supported for now; Rev 0 may come later.",
+      "label": "Mario Party 7 disc image (.iso, .rvz) or extracted folder (USA, Europe or Japan)",
+      "help": "Provide your legally dumped copy of Mario Party 7: USA Rev 1 (GP7E01), Europe Rev 0 (GP7P01) or Japan Rev 0 (GP7J01). USA Rev 0 isn't supported. The European version runs at 50 Hz, as on a GameCube.",
       "formats": [
         {
           "type": "file",
@@ -19,13 +19,23 @@
         }
       ],
       "check": {
-        "ids": ["GP7E01"]
+        "ids": ["GP7E01", "GP7P01", "GP7J01"]
       },
       "dumps": [
         {
           "name": "USA (Rev 1)",
           "size": 1459978240,
           "crc32": "8582361b"
+        },
+        {
+          "name": "Europe (Rev 0)",
+          "size": 1459978240,
+          "crc32": "a543adbc"
+        },
+        {
+          "name": "Japan (Rev 0)",
+          "size": 1459978240,
+          "crc32": "78c91bb8"
         }
       ]
     }
@@ -84,6 +94,7 @@
         "Audio/volume": "100",
         "Audio/mute": "false",
         "Audio/microphone": "true",
+        "Game/language": "english",
         "UI/settings_at_start": "true"
       },
       "new": {
@@ -106,6 +117,7 @@
         "Audio/volume": "100",
         "Audio/mute": "false",
         "Audio/microphone": "true",
+        "Game/language": "english",
         "UI/settings_at_start": "true"
       }
     }
@@ -203,7 +215,7 @@
       "id": "backend",
       "group": "Display",
       "label": "Graphics Backend",
-      "help": "Vulkan is recommended for NVIDIA/Linux; Direct3D 12 is recommended for AMD Radeon on Windows 11 (hardware primitive restart and FreeSync/VRR). OpenGL and Metal aren't available in this version yet; they start on Vulkan.",
+      "help": "Vulkan is recommended for NVIDIA/Linux; Direct3D 12 is recommended for AMD Radeon on Windows 11 (hardware primitive restart and FreeSync/VRR). Macs always use Metal. OpenGL isn't available in this version yet; it starts on Vulkan.",
       "choices": [
         { "label": "Vulkan (Recommended for NVIDIA / Linux)", "set": { "Video/backend": "Vulkan" } },
         { "label": "Direct3D 12 (Recommended for AMD Radeon / Windows 11)", "set": { "Video/backend": "D3D12" } },
@@ -252,6 +264,22 @@
       ],
       "defaults": {
         "Video/fullscreen": "true"
+      }
+    },
+    {
+      "id": "language",
+      "group": "Display",
+      "label": "Language (European version)",
+      "help": "The European version (GP7P01) starts in this language when there is no save yet. The save then keeps the language: change it under LANGUAGE on the title screen. The USA and Japanese versions ignore this.",
+      "choices": [
+        { "label": "English", "set": { "Game/language": "english" } },
+        { "label": "German", "set": { "Game/language": "german" } },
+        { "label": "French", "set": { "Game/language": "french" } },
+        { "label": "Spanish", "set": { "Game/language": "spanish" } },
+        { "label": "Italian", "set": { "Game/language": "italian" } }
+      ],
+      "defaults": {
+        "Game/language": "english"
       }
     },
     {

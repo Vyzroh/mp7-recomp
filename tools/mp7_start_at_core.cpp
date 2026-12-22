@@ -1,4 +1,5 @@
 #include "mp7_start_at_core.hpp"
+#include "mp7_region.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,15 +14,9 @@ using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using s32 = std::int32_t;
 
-// Guest data of GP7E01 revision 1.
-constexpr u32 kOverlayTable = 0x80257264; // name pointer, 0
+// Guest data sizes and overlay indices (addresses come from mp7::ActiveRegion().start_at).
 constexpr s32 kOverlayCount = 129;
-constexpr u32 kCurrentOverlay = 0x802F2F3C;
 constexpr u32 kModuleList = 0x800030C8; // 0 while no overlay is loaded
-constexpr u32 kPreviousOverlay = 0x802F2290; // the menu preselects this one
-constexpr u32 kPlayerConfig = 0x80290C48;    // 8 * {character, pad, level, team, computer}
-
-constexpr u32 kMinigameTable = 0x80259DF0;   // overlay (16 bits), type (8 bits), ...
 constexpr u32 kMinigameSize = 0x7C;
 constexpr u8 kTwoVsTwo = 2;
 
@@ -42,6 +37,7 @@ std::string Lower(std::string text) {
 
 struct Guest {
   u8 *ram;
+  Region::StartAt addrs;
   u8 *At(u32 address) const { return ram + (address & 0x01FFFFFF); }
   u16 Read16(u32 address) const {
     const u8 *p = At(address);
@@ -64,7 +60,7 @@ struct Guest {
     p[1] = static_cast<u8>(value);
   }
   std::string OverlayName(s32 number) const {
-    const u32 name = static_cast<u32>(Read32(kOverlayTable + number * 8));
+    const u32 name = static_cast<u32>(Read32(addrs.overlay_table + number * 8));
     if (name < 0x80000000 || name >= 0x81800000)
       return {};
     const char *text = reinterpret_cast<const char *>(At(name));
@@ -80,6 +76,7 @@ struct StartAtCore::Impl {
   int humans = 1;
   s32 number = -1;
   std::uint64_t fields = 0; // since the current step began
+  Region::StartAt addrs = ActiveRegion().start_at;
   enum class Step { Boot, Title, Menu, Done, Failed } step = Step::Boot;
 
   bool FindTarget(const Guest &guest);
@@ -109,7 +106,7 @@ void StartAtCore::Impl::SetPlayers(const Guest &guest) const {
   // Some 2-vs-2 games crash if everybody is in a team of their own. 1-vs-3 games
   // are the other way round: with real teams, their result screen crashes.
   std::array<int, 4> teams = {0, 1, 2, 3};
-  for (u32 entry = kMinigameTable; number >= 0; entry += kMinigameSize) {
+  for (u32 entry = guest.addrs.minigame_table; number >= 0; entry += kMinigameSize) {
     const int overlay = guest.Read16(entry);
     if (overlay == 0xFFFF)
       break;
@@ -122,7 +119,7 @@ void StartAtCore::Impl::SetPlayers(const Guest &guest) const {
   for (int i = 0; i < 8; ++i) {
     const std::array<int, 5> values = {i, i % 4, 0, teams[i % 4], i >= humans ? 1 : 0};
     for (std::size_t k = 0; k < values.size(); ++k)
-      guest.Write16(kPlayerConfig + i * 10 + static_cast<u32>(k) * 2, static_cast<u16>(values[k]));
+      guest.Write16(guest.addrs.player_config + i * 10 + static_cast<u32>(k) * 2, static_cast<u16>(values[k]));
   }
 }
 
@@ -140,8 +137,8 @@ bool StartAtCore::OnField(u8 *ram, const Press &press, const Say &say) {
   if (s.step == Step::Done || s.step == Step::Failed)
     return true;
   ++s.fields;
-  const Guest guest{ram};
-  const s32 current = guest.Read32(kCurrentOverlay);
+  const Guest guest{ram, s.addrs};
+  const s32 current = guest.Read32(s.addrs.current_overlay);
 
   if (s.step == Step::Boot) {
     if (current != kBootOverlay)
@@ -151,8 +148,8 @@ bool StartAtCore::OnField(u8 *ram, const Press &press, const Say &say) {
       s.Go(Step::Failed);
       return false;
     }
-    guest.Write32(kOverlayTable + kFileSelectOverlay * 8,
-                  static_cast<u32>(guest.Read32(kOverlayTable + kMenuOverlay * 8)));
+    guest.Write32(s.addrs.overlay_table + kFileSelectOverlay * 8,
+                  static_cast<u32>(guest.Read32(s.addrs.overlay_table + kMenuOverlay * 8)));
     s.Go(Step::Title);
   } else if (s.step == Step::Title) {
     if (current == kBootOverlay) {
@@ -170,7 +167,7 @@ bool StartAtCore::OnField(u8 *ram, const Press &press, const Say &say) {
       s.fields = 0;
     if (s.fields < 30) {
       s.SetPlayers(guest);
-      guest.Write32(kPreviousOverlay, static_cast<u32>(s.number));
+      guest.Write32(s.addrs.previous_overlay, static_cast<u32>(s.number));
       return true;
     }
     if (s.number < 0) {

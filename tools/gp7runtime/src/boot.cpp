@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "devices.hpp"
+#include "mp7_region.hpp"
 #include "save_paths.hpp"
 
 namespace gp7 {
@@ -39,7 +40,7 @@ bool Copy(Core &core, u32 address, const u8 *data, u32 size) {
 
 } // namespace
 
-bool Boot(Core &core, const std::filesystem::path &game, u64 time_base) {
+bool Boot(Core &core, const std::filesystem::path &game, u64 time_base, u32 tv_mode) {
   const auto sys = game / "sys";
   const std::vector<u8> header = ReadFile(sys / "boot.bin");
   const std::vector<u8> bi2 = ReadFile(sys / "bi2.bin");
@@ -73,10 +74,12 @@ bool Boot(Core &core, const std::filesystem::path &game, u64 time_base) {
 
   // BS2: boot magic, memory size, console type, video mode, ARAM size, clocks,
   // and the default handlers (rfi) for DSI, FP unavailable and system call.
+  const mp7::Region &region = mp7::ActiveRegion();
+  const u32 resolved_tv_mode = tv_mode == ~0u ? region.boot.default_tv_mode : tv_mode;
   Put32(core, 0x80000020, 0x0D15EA5E);
   Put32(core, 0x80000028, core.RamSize());
   Put32(core, 0x8000002C, 0x10000006);  // the newest devkit, as the emulator does
-  Put32(core, 0x800000CC, 0);           // NTSC
+  Put32(core, 0x800000CC, resolved_tv_mode);
   Put32(core, 0x800000D0, 0x01000000);
   Put32(core, 0x800000F8, 0x09A7EC80);  // bus 162 MHz
   Put32(core, 0x800000FC, 0x1CF7C580);  // CPU 486 MHz
@@ -101,11 +104,12 @@ bool Boot(Core &core, const std::filesystem::path &game, u64 time_base) {
 
   CPUState &cpu = core.Cpu();
   cpu.pc = entry;
-  cpu.gpr[1] = 0x81566550;  // stack, NTSC
-  cpu.gpr[2] = 0x81465CC0;
-  cpu.gpr[13] = 0x81465320;
+  cpu.gpr[1] = region.boot.gpr1;
+  cpu.gpr[2] = region.boot.gpr2;
+  cpu.gpr[13] = region.boot.gpr13;
   core.SetTimeBase(time_base);
-  std::fprintf(stderr, "[boot] main.dol entry 0x%08X, file table at 0x%08X\n", entry, fst_at);
+  std::fprintf(stderr, "[boot] %s main.dol entry 0x%08X, file table at 0x%08X, tv_mode=%u\n",
+               region.id, entry, fst_at, resolved_tv_mode);
   return true;
 }
 

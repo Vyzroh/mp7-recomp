@@ -26,6 +26,9 @@ bool ParallelFor(std::size_t count, std::size_t workers,
                  const std::function<bool(std::size_t)>& job);
 
 std::string Sha1OfFile(const std::filesystem::path& path);
+// Without its carriage returns: the Windows release's text files have CRLF, the others' LF,
+// and the stamps made from this must be equal for netplay between them.
+std::string Sha1OfTextFile(const std::filesystem::path& path);
 
 // Changes when main.dol or any overlay changes.
 std::string Sha1OfGameCode(const std::filesystem::path& game_dir);

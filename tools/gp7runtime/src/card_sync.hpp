@@ -1,9 +1,9 @@
-// Netplay save sync (netplay.hpp): at connect the host sends its slot A card (this
-// game's .gci files and MC_SYSTEM_AREA) and its settings memory (SRAM); the joiner
-// plays the session on a copy of them in a folder of its own, so both machines
+// Netplay save sync (netplay.hpp): at connect the host sends every joiner its slot A card (this
+// game's .gci files and MC_SYSTEM_AREA) and its settings memory (SRAM); a joiner
+// plays the session on a copy of them in a folder of its own, so all machines
 // boot with byte-identical cards and its own saves are never touched.
 //
-// Messages (payloads of netplay message types kCardFile and kCardDone):
+// Messages (payloads of the netplay messages CardFile and CardDone, netplay_protocol.hpp):
 //   file  name length u16 LE, name (plain file name, no folders), data length u32 LE, data
 //   done  present u8 (0: the host has no card), SRAM 64 bytes, file count u32 LE,
 //         hash u64 LE of the whole card (Hash below)
@@ -34,6 +34,12 @@ constexpr std::size_t kMaxFile = 1000 * 1024;
 
 // A plain file name that is safe to create in the session folder.
 bool SafeName(const std::string &name);
+
+// Of the names SafeName allows, those a card folder holds: MC_SYSTEM_AREA and *.gci, without
+// characters or device names Windows treats specially. For names from the network.
+bool IsCardFile(const std::string &name);
+// Whether both names are the same file on Windows (no case).
+bool SameName(const std::string &a, const std::string &b);
 
 // The files of `folder` the game sees in slot A (mp7_hle_card.cpp, current game only):
 // MC_SYSTEM_AREA and the .gci files whose first 6 bytes are `game_id`. Sorted by name.

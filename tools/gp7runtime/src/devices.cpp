@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include "devices.hpp"
+#include "mp7_region.hpp"
 
 #include <array>
 #include <cstdio>
@@ -77,34 +78,48 @@ private:
 };
 
 // ---- VI: field timing, beam position and the four display interrupts ------
-// NTSC 59.94 Hz, 262.5 lines per field. As in the emulator, the position is
-// counted in half-lines over the whole frame of two fields (525 lines, VCT 1 to
-// 525): the odd field starts at half-line 0, the even one at 525. A display
-// interrupt comes at the start of its line in VCT, or half a line later if its
-// HCT is past the half-line width [the horizontal position isn't modelled
-// further]. The console library puts DI1 at line 1 and DI0 at line 263 (HCT
-// 430), so each field gets one retrace; with a field counted on its own both
-// came one line apart and the retrace callbacks ran twice per field.
+// Supports NTSC/PAL60 (59.94 Hz, 525 lines = 1050 half-lines, 8,108,100 cycles/field)
+// and PAL 50 Hz (50.00 Hz, 625 lines = 1250 half-lines, 9,720,000 cycles/field),
+// switching dynamically from the guest's VI registers (VTR/VTO/VTE and DCR.FMT).
+// As in the emulator, the position is counted in half-lines over the whole frame
+// of two fields: the odd field starts at half-line 0, the even one at half-frame.
 class Vi final : public Plain<0x100> {
 public:
-  static constexpr u64 kFieldCycles = 8'108'100;  // 486 MHz / 59.94
-  static constexpr u32 kFrameHalfLines = 1050;
-  static constexpr u32 kFieldHalfLines = kFrameHalfLines / 2;
-  static constexpr u64 kHalfLineCycles = kFieldCycles / kFieldHalfLines;
-  static constexpr u64 kLineCycles = 2 * kHalfLineCycles;
+  static constexpr u64 kNtscFieldCycles = 8'108'100;  // 486 MHz / 59.94
+  static constexpr u32 kNtscFrameHalfLines = 1050;
+  static constexpr u32 kNtscFieldHalfLines = kNtscFrameHalfLines / 2;
+  static constexpr u64 kNtscHalfLineCycles = kNtscFieldCycles / kNtscFieldHalfLines;  // 15,444
 
-  Vi(Core &core, VideoPort &video) : Plain(0x0C002000), m_core(core), m_video(video) {
+  static constexpr u64 kPalFieldCycles = 9'720'000;  // 486 MHz / 50.00
+  static constexpr u32 kPalFrameHalfLines = 1250;
+  static constexpr u32 kPalFieldHalfLines = kPalFrameHalfLines / 2;
+  static constexpr u64 kPalHalfLineCycles = kPalFieldCycles / kPalFieldHalfLines;  // 15,552
+
+  Vi(Core &core, VideoPort &video)
+      : Plain(0x0C002000), m_core(core), m_video(video), m_pal_50hz(mp7::ActiveRegion().pal) {
+    // PAL: the display is on in PAL format (DCR.FMT 1, ENB), as the console's start-up menu
+    // leaves it. With ENB clear the game's VIInit sets NTSC up and stores that as the TV
+    // mode (0x800000CC), and VIConfigure then refuses the PAL mode (HuPanic).
+    Set16(0x02, m_pal_50hz ? 0x0101u : 0x0000u);
     // As the emulator starts the VI: DI0 and DI1 enabled at line 1.
     Set32(0x30, 0x10010001);
     Set32(0x34, 0x10010001);
-    m_core.Schedule(static_cast<s64>(kHalfLineCycles), OnHalfLine, this, 0);
+    m_core.Schedule(static_cast<s64>(HalfLineCycles()), OnHalfLine, this, 0);
   }
+
+  u64 FieldCycles() const { return m_pal_50hz ? kPalFieldCycles : kNtscFieldCycles; }
+  u32 FrameHalfLines() const { return m_pal_50hz ? kPalFrameHalfLines : kNtscFrameHalfLines; }
+  u32 FieldHalfLines() const { return m_pal_50hz ? kPalFieldHalfLines : kNtscFieldHalfLines; }
+  u64 HalfLineCycles() const { return m_pal_50hz ? kPalHalfLineCycles : kNtscHalfLineCycles; }
+  u64 LineCycles() const { return 2 * HalfLineCycles(); }
 
   u64 Read(u32 physical, u32 size) override {
     const u32 at = physical & 0xFF;
     if (at == 0x2C || at == 0x2E) {
+      const u32 hlw = Get32(0x04) & 0x1FFu;
+      const u32 hct_scale = hlw ? hlw : (m_pal_50hz ? 432u : 429u);
       const u32 vct = 1 + m_half_line / 2,
-                hct = 1 + static_cast<u32>((m_core.Cycles() - m_line_start) * 429 / kLineCycles);
+                hct = 1 + static_cast<u32>((m_core.Cycles() - m_line_start) * hct_scale / LineCycles());
       const u32 word = vct << 16 | hct;
       return size == 4 ? word : at == 0x2C ? vct : hct;
     }
@@ -118,12 +133,15 @@ public:
                    static_cast<unsigned long long>(value));
     const bool di0_was = m_status[0], di1_was = m_status[1];
     Plain::Write(physical, value, size);
+    const u32 at = physical & 0xFF;
+    if (at <= 0x13)
+      UpdateTimingMode();
     // The status bit only clears; writes don't set it.
     for (u32 i = 0; i < 4; ++i) {
-      const u32 at = 0x30 + 4 * i;
-      const u32 reg = Get32(at);
-      Set32(at, (reg & 0x7FFFFFFF) | (m_status[i] && (reg >> 31) ? 0x80000000u : 0));
-      m_status[i] = Get32(at) >> 31;
+      const u32 di_at = 0x30 + 4 * i;
+      const u32 reg = Get32(di_at);
+      Set32(di_at, (reg & 0x7FFFFFFF) | (m_status[i] && (reg >> 31) ? 0x80000000u : 0));
+      m_status[i] = Get32(di_at) >> 31;
     }
     // The retrace handler acknowledged (DI0 in the even field, DI1 in the odd
     // one): a sign of life, once per field.
@@ -133,6 +151,20 @@ public:
   }
 
 private:
+  void UpdateTimingMode() {
+    const u16 vtr = Get16(0x00), dcr = Get16(0x02);
+    const u32 equ = vtr & 0xFu, acv = (vtr >> 4) & 0x3FFu;
+    const u32 psb_odd = Get16(0x0C) & 0x3FFu, prb_odd = Get16(0x0E) & 0x3FFu;
+    const u32 psb_even = Get16(0x10) & 0x3FFu, prb_even = Get16(0x12) & 0x3FFu;
+    const u32 total_hl = 6 * equ + prb_odd + psb_odd + prb_even + psb_even + 4 * acv;
+    const u32 fmt = (dcr >> 8) & 3u;
+    // PAL 50 Hz uses 625 lines (1250 half-lines); NTSC and PAL60 (EURGB60) use 525 (1050).
+    const bool pal_50hz = (acv != 0 && total_hl >= 900) ? (total_hl >= 1150) : (fmt == 1);
+    if (pal_50hz != m_pal_50hz) {
+      m_pal_50hz = pal_50hz;
+      m_half_line %= FrameHalfLines();
+    }
+  }
   // As the emulator's VideoInterfaceManager::OutputField with its default
   // force-progressive setting: the frame buffer of this field (top for odd
   // fields, bottom for even), its width and stride from the picture
@@ -177,11 +209,11 @@ private:
 
   static void OnHalfLine(void *context, u64, s64 late) {
     auto *self = static_cast<Vi *>(context);
-    self->m_half_line = (self->m_half_line + 1) % kFrameHalfLines;
+    self->m_half_line = (self->m_half_line + 1) % self->FrameHalfLines();
     const u32 half_line = self->m_half_line;
     if (half_line % 2 == 0)
       self->m_line_start = self->m_core.Cycles() - static_cast<u64>(late);
-    if (half_line % kFieldHalfLines == 0) {
+    if (half_line % self->FieldHalfLines() == 0) {
       self->m_odd_field = half_line == 0;
       self->m_core.CountViField();
       self->OutputField();
@@ -198,7 +230,7 @@ private:
       }
     }
     self->Update();
-    self->m_core.Schedule(static_cast<s64>(kHalfLineCycles) - late, OnHalfLine, self, 0);
+    self->m_core.Schedule(static_cast<s64>(self->HalfLineCycles()) - late, OnHalfLine, self, 0);
   }
 
   void Update() {
@@ -210,6 +242,7 @@ private:
 
   Core &m_core;
   VideoPort &m_video;
+  bool m_pal_50hz = false;
   u32 m_half_line = 0;
   u64 m_line_start = 0;
   std::array<bool, 4> m_status{};
@@ -575,6 +608,10 @@ void DspSetControl(Devices &devices, u16 clear, u16 set) { devices.dsp->SetContr
 void DspSetAramConfig(Devices &devices, u16 value) { devices.dsp->SetRegister16(0x12, value); }
 void AiReset(Devices &devices, u32 control) { devices.ai->Reset(control); }
 void AiSetInterruptMask(Devices &devices, bool enabled) { devices.ai->SetInterruptMask(enabled); }
+u64 ViFieldCycles(const Devices &devices) { return devices.vi->FieldCycles(); }
+double ViFieldSeconds(const Devices &devices) {
+  return static_cast<double>(devices.vi->FieldCycles()) / Machine::kCyclesPerSecond;
+}
 
 std::shared_ptr<Devices> InstallDevices(Core &core, VideoPort &video) {
   auto d = std::make_shared<Devices>();

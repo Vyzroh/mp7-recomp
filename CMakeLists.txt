@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(MP7Recomp LANGUAGES C CXX)
+if(APPLE)
+  # tools/gp7video builds Dolphin's Metal backend.
+  enable_language(OBJC)
+  enable_language(OBJCXX)
+endif()
 
 # Version reported to Recomp Achievements; the release workflow passes the tag.
 set(MP7_RECOMP_VERSION "dev" CACHE STRING "")
@@ -56,6 +61,7 @@ endif()
 # Mario Party 7 native runner (4-port local multiplayer + GameCube Netplay).
 add_executable(mp7-runner
   tools/mp7_run.cpp
+  tools/mp7_region.cpp
   tools/mp7_replay.cpp
   tools/mp7_start_at.cpp
   tools/mp7_start_at_core.cpp
@@ -125,7 +131,7 @@ add_custom_command(TARGET mp7-runner POST_BUILD
 
 # Headless setup/extraction helper for RecompLauncher (supports ISO/RVZ/GCZ/WIA
 # and extracted folders, writes strictly under {data}, emits progress lines).
-add_executable(mp7-prepare tools/mp7_prepare.cpp tools/mp7_overlays.cpp)
+add_executable(mp7-prepare tools/mp7_prepare.cpp tools/mp7_overlays.cpp tools/mp7_region.cpp)
 set_target_properties(mp7-prepare PROPERTIES
   OUTPUT_NAME "MP7RecompPrepare"
   CXX_STANDARD 23

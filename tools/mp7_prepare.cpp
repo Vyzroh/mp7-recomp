@@ -1,4 +1,4 @@
-// Headless Mario Party 7 (GP7E01) disc extractor & setup helper for RecompLauncher.
+// Headless Mario Party 7 (GP7E01, GP7P01, GP7J01) disc extractor & setup helper for RecompLauncher.
 // Writes strictly under --data (<recompdata>), emits `progress <0-1> <text>` lines,
 // and prints `wrong-input game <reason>` on an invalid disc/folder.
 
@@ -7,6 +7,7 @@
 
 #include "mp7_generator_hash.h"  // written by tools/generator_hash.cmake
 #include "mp7_overlays.hpp"
+#include "mp7_region.hpp"
 
 #include "DiscIO/DiscExtractor.h"
 #include "DiscIO/Filesystem.h"
@@ -41,6 +42,10 @@
 #include <utility>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <sys/resource.h>
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -50,6 +55,7 @@
 #endif
 #include <windows.h>
 #elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #include <sys/sysctl.h>
 #endif
 
@@ -57,8 +63,24 @@ namespace fs = std::filesystem;
 
 namespace
 {
-constexpr std::string_view kRequiredDiscId = "GP7E01";
-constexpr std::uint32_t kDefaultIdlePc = 0x800A5248u;
+// The game's region (USA, Europe or Japan) is mp7::ActiveRegion(): UseRegionOf sets it as soon
+// as the disc or the extracted folder is known.
+std::string RegionFile(std::string_view suffix)
+{
+  return std::string("g") + mp7::ActiveRegion().id + std::string(suffix);
+}
+
+// "USA (GP7E01) Rev 1, Europe (GP7P01) Rev 0, Japan (GP7J01) Rev 0"
+std::string SupportedDiscs()
+{
+  std::string text;
+  for (const mp7::Region* region : mp7::AllRegions())
+  {
+    text += std::string(text.empty() ? "" : ", ") + region->name + " (" + region->id + ") Rev " +
+            std::to_string(region->revision);
+  }
+  return text;
+}
 
 // The part of the whole progress bar that the current stage fills, by how long the
 // stages take. Only the main thread changes it.
@@ -354,14 +376,14 @@ void EnsureDefaultControllerConfig(const fs::path& data_dir)
 #endif
 }
 
-// {data}/GameSettings/GP7E01.ini holds the per-disc StaticRecompIdlePC and the player's
+// {data}/GameSettings/GP7E01.ini (or the other region's ID) holds the per-disc StaticRecompIdlePC and the player's
 // own cheat codes ([Gecko], [ActionReplay] and their _Enabled lists, read by
 // MP7NativeHost). Only the StaticRecompIdlePC line is written; everything else in the
 // file is kept, so running setup again never loses a player's codes.
 void WriteGameSettings(const fs::path& data_dir, const fs::path& main_dol)
 {
-  const std::uint32_t idle_pc = DetectSdkIdlePc(main_dol).value_or(kDefaultIdlePc);
-  const fs::path ini_path = data_dir / "GameSettings" / "GP7E01.ini";
+  const std::uint32_t idle_pc = DetectSdkIdlePc(main_dol).value_or(mp7::ActiveRegion().core.idle_pc);
+  const fs::path ini_path = data_dir / "GameSettings" / (std::string(mp7::ActiveRegion().id) + ".ini");
   std::ostringstream idle_line;
   idle_line << "StaticRecompIdlePC = 0x" << std::uppercase << std::hex << std::setw(8)
             << std::setfill('0') << idle_pc;
@@ -404,7 +426,8 @@ void WriteGameSettings(const fs::path& data_dir, const fs::path& main_dol)
   {
     std::vector<std::string> head;
     if (out_lines.empty())
-      head.push_back("# GP7E01 - Mario Party 7 (USA)");
+      head.push_back(std::string("# ") + mp7::ActiveRegion().id + " - Mario Party 7 (" +
+                     mp7::ActiveRegion().name + ")");
     head.push_back("[Core]");
     head.push_back(idle_line.str());
     out_lines.insert(out_lines.begin(), head.begin(), head.end());
@@ -432,12 +455,18 @@ bool IsValidExtractedMp7(const fs::path& game_dir)
       !fs::is_regular_file(game_dir / "sys" / "boot.bin"))
     return false;
   const auto inspected = moderngekko::InspectGame(game_dir);
-  return inspected && inspected.metadata->disc_id == kRequiredDiscId;
+  return inspected && mp7::FindRegionById(inspected.metadata->disc_id);
 }
 
-// Only USA Rev 1 is supported for now (owner decision, 2026-12-15): Rev 0 has no
-// recompiled boards, minigames and menus. The revision is byte 7 of boot.bin.
-constexpr int kSupportedRevision = 1;
+std::string GameDiscId(const fs::path& game_dir)
+{
+  std::ifstream in(game_dir / "sys" / "boot.bin", std::ios::binary);
+  char id[6] = {};
+  return in.read(id, sizeof(id)) ? std::string(id, sizeof(id)) : std::string();
+}
+
+// One revision per region is supported (mp7_region.hpp): the addresses, hooks and patches are
+// that revision's. It is byte 7 of boot.bin.
 
 std::optional<int> GameRevision(const fs::path& game_dir)
 {
@@ -448,14 +477,45 @@ std::optional<int> GameRevision(const fs::path& game_dir)
   return static_cast<unsigned char>(header[7]);
 }
 
-// Prints the wrong-input line and returns false for any other revision.
-bool CheckRevision(std::optional<int> revision)
+// Makes the disc's region the active one. Prints the wrong-input line and returns false for any
+// other game or revision.
+bool UseRegionOf(const std::string& disc_id, std::optional<int> revision)
 {
-  if (revision == kSupportedRevision)
+  const mp7::Region* const region = mp7::FindRegionById(disc_id);
+  if (!region)
+  {
+    EmitWrongInput("Expected Mario Party 7, " + SupportedDiscs() +
+                   (disc_id.empty() ? std::string(", but the game ID (sys/boot.bin) can't be read.") :
+                                      ", but this disc is " + disc_id + "."));
+    return false;
+  }
+  if (revision == region->revision)
+  {
+    mp7::SetActiveRegion(*region);
     return true;
-  EmitWrongInput("Expected USA Mario Party 7 (GP7E01) Rev " + std::to_string(kSupportedRevision) +
+  }
+  EmitWrongInput(std::string("Expected ") + region->name + " Mario Party 7 (" + region->id + ") Rev " +
+                 std::to_string(region->revision) +
                  ", found " + (revision ? "Rev " + std::to_string(*revision) : std::string("an unknown revision")));
   return false;
+}
+
+bool UseRegionOf(const fs::path& game_dir)
+{
+  return UseRegionOf(GameDiscId(game_dir), GameRevision(game_dir));
+}
+
+// The region of a disc image or an extracted folder; empty if it can't be read or isn't
+// Mario Party 7.
+std::string SourceRegionId(const fs::path& source)
+{
+  std::error_code ec;
+  std::string id;
+  if (fs::is_directory(source, ec))
+    id = GameDiscId(source);
+  else if (const std::unique_ptr<DiscIO::Volume> volume = DiscIO::CreateVolume(source.string()))
+    id = volume->GetGameID(volume->GetGamePartition());
+  return mp7::FindRegionById(id) ? id : std::string();
 }
 
 bool CopyExtractedFolder(const fs::path& src, const fs::path& staging, std::string* error)
@@ -506,6 +566,17 @@ fs::path ExecutableDirectory(const char* argv0)
   if (!ec)
     return proc_exe.parent_path();
   ec.clear();
+#elif defined(__APPLE__)
+  std::uint32_t size = 0;
+  _NSGetExecutablePath(nullptr, &size);
+  std::string raw(size, '\0');
+  if (size > 0 && _NSGetExecutablePath(raw.data(), &size) == 0)
+  {
+    const fs::path self = fs::weakly_canonical(raw.c_str(), ec);
+    if (!ec)
+      return self.parent_path();
+    ec.clear();
+  }
 #endif
   const fs::path exe = fs::weakly_canonical(argv0, ec);
   return ec ? fs::current_path() : exe.parent_path();
@@ -514,11 +585,11 @@ fs::path ExecutableDirectory(const char* argv0)
 std::string ModuleLibraryName()
 {
 #if defined(_WIN32)
-  return "gGP7E01_recomp.dll";
+  return RegionFile("_recomp.dll");
 #elif defined(__APPLE__)
-  return "gGP7E01_recomp.dylib";
+  return RegionFile("_recomp.dylib");
 #else
-  return "gGP7E01_recomp.so";
+  return RegionFile("_recomp.so");
 #endif
 }
 
@@ -1163,8 +1234,12 @@ struct Toolkit
     template_dir = sdk_dir / "module-template";
     gx_dir = sdk_dir / "GXRuntime";
     abi_dir = sdk_dir / "StaticRecomp";
-    patch_table = sdk_dir / "overlay_patches.txt";
-    hook_list = sdk_dir / "hle_functions.txt";
+    // The USA files keep their old place; the other regions' are in regions/.
+    const mp7::Region& region = mp7::ActiveRegion();
+    const bool usa = std::string_view(region.id) == "GP7E01";
+    const std::string prefix = usa ? std::string() : std::string("regions/") + region.id + "_";
+    patch_table = sdk_dir / (prefix + "overlay_patches.txt");
+    hook_list = sdk_dir / (prefix + "hle_functions.txt");
   }
 
   bool Complete() const
@@ -1290,9 +1365,9 @@ std::string CompilerFlags(const std::vector<fs::path>& include_dirs)
   flags += " -fPIC";
 #endif
 #if defined(_WIN32)
-  flags += " -DMODULE_GAME_ID=\\\"GP7E01\\\" -DDOLRECOMP_CPU_HEADER=\\\"core/cpu.h\\\"";
+  flags += std::string(" -DMODULE_GAME_ID=\\\"") + mp7::ActiveRegion().id + "\\\" -DDOLRECOMP_CPU_HEADER=\\\"core/cpu.h\\\"";
 #else
-  flags += " '-DMODULE_GAME_ID=\"GP7E01\"' '-DDOLRECOMP_CPU_HEADER=\"core/cpu.h\"'";
+  flags += std::string(" '-DMODULE_GAME_ID=\"") + mp7::ActiveRegion().id + "\"' '-DDOLRECOMP_CPU_HEADER=\"core/cpu.h\"'";
 #endif
   for (const fs::path& dir : include_dirs)
     flags += " -I\"" + dir.generic_string() + "\"";
@@ -1450,7 +1525,7 @@ std::string ToolStamp(const Toolkit& kit)
   std::string stamp =
       "runtime-abi=" + std::to_string(STATICRECOMP_ABI_VERSION) + " " + mp7::OverlayAbiTag() +
       " generator=" MP7_GENERATOR_HASH " hooks=" +
-      (fs::is_regular_file(kit.hook_list, ec) ? mp7::Sha1OfFile(kit.hook_list) : "none");
+      (fs::is_regular_file(kit.hook_list, ec) ? mp7::Sha1OfTextFile(kit.hook_list) : "none");
   if (const std::string extra = ExtraCompilerFlags(); !extra.empty())
     stamp += " extra-cflags=[" + extra + "]";
   return stamp;
@@ -1465,7 +1540,7 @@ bool BuildMainModule(const fs::path& exe_dir, const fs::path& data_dir, const fs
   const std::string mod_name = ModuleLibraryName();
   const fs::path dest_dir = data_dir / "StaticRecompModules";
   const fs::path dest_mod = dest_dir / mod_name;
-  const fs::path stamp_file = dest_dir / "gGP7E01_recomp.version";
+  const fs::path stamp_file = dest_dir / RegionFile("_recomp.version");
   if (fs::is_regular_file(dest_mod, ec) && ReadStamp(stamp_file) == stamp)
     return true;
 
@@ -1611,9 +1686,9 @@ bool BuildOverlays(const fs::path& exe_dir, const fs::path& data_dir, const fs::
 {
   std::error_code ec;
   const fs::path dest_dir = data_dir / "StaticRecompModules";
-  const std::string name = "gGP7E01_overlays" + fs::path(ModuleLibraryName()).extension().string();
+  const std::string name = RegionFile("_overlays") + fs::path(ModuleLibraryName()).extension().string();
   const fs::path dest = dest_dir / name;
-  const fs::path stamp_file = dest_dir / "gGP7E01_overlays.version";
+  const fs::path stamp_file = dest_dir / RegionFile("_overlays.version");
   const fs::path log_file = data_dir / "Logs" / "overlay_build.log";
   const fs::path work_dir = BuildingDir(data_dir) / "overlays";
   const Toolkit kit(exe_dir);
@@ -1623,11 +1698,12 @@ bool BuildOverlays(const fs::path& exe_dir, const fs::path& data_dir, const fs::
     std::string stamp;
     if (fs::is_regular_file(kit.patch_table, ec))
       stamp = std::string("mp7-overlays-v2 zig-0.14.0-O2-native-nomemdep ") + tool_stamp +
-              " patches=" + mp7::Sha1OfFile(kit.patch_table) +
+              " patches=" + mp7::Sha1OfTextFile(kit.patch_table) +
               " game=" + mp7::Sha1OfGameCode(game_dir);
     else if (why_not.empty())
     {
-      why_not = "recomp-sdk/overlay_patches.txt is missing";
+      why_not = "recomp-sdk/" + fs::relative(kit.patch_table, exe_dir / "recomp-sdk", ec).generic_string() +
+                " is missing";
       g_no_compiler = true;
     }
     if (!stamp.empty() && fs::is_regular_file(dest, ec) && ReadStamp(stamp_file) == stamp)
@@ -1798,7 +1874,31 @@ void PrecompileShaders(const fs::path& exe_dir, const fs::path& data_dir)
     CloseHandle(hlog);
   ok = exit_code == 0;
 #else
-  ok = RunLoggedCommand(cmd, exe_dir, log_file, false);
+  {
+    std::ofstream log(log_file, std::ios::binary | std::ios::trunc);
+    if (FILE* pipe = popen((cmd + " 2>&1").c_str(), "r"))
+    {
+      std::string line;
+      for (int c = std::fgetc(pipe); c != EOF; c = std::fgetc(pipe))
+      {
+        if (c != '\n')
+        {
+          line += static_cast<char>(c);
+          continue;
+        }
+        log << line << '\n' << std::flush;
+        if (line.rfind("progress ", 0) == 0)
+        {
+          const std::size_t space = line.find(' ', 9);
+          if (space != std::string::npos)
+            EmitProgress(std::strtod(line.c_str() + 9, nullptr), line.substr(space + 1));
+        }
+        line.clear();
+      }
+      log << line;
+      ok = pclose(pipe) == 0;
+    }
+  }
 #endif
   const double seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -1820,9 +1920,9 @@ std::string ModuleStampText(const fs::path& exe_dir, const fs::path& data_dir)
   const fs::path modules = data_dir / "StaticRecompModules";
   return std::string("mp7-native-setup 1 runtime-abi=") + std::to_string(STATICRECOMP_ABI_VERSION) +
          " generator=" MP7_GENERATOR_HASH " patches=" +
-         (fs::is_regular_file(kit.patch_table, ec) ? mp7::Sha1OfFile(kit.patch_table) : "none") +
-         "\nmodule: " + ReadStamp(modules / "gGP7E01_recomp.version") +
-         "\noverlays: " + ReadStamp(modules / "gGP7E01_overlays.version") + "\n";
+         (fs::is_regular_file(kit.patch_table, ec) ? mp7::Sha1OfTextFile(kit.patch_table) : "none") +
+         "\nmodule: " + ReadStamp(modules / RegionFile("_recomp.version")) +
+         "\noverlays: " + ReadStamp(modules / RegionFile("_overlays.version")) + "\n";
 }
 
 // Written next to the libraries and renamed into place, so it is never half-written.
@@ -1953,6 +2053,8 @@ int WriteOverlayCode(const fs::path& exe_dir, const fs::path& game_dir, const fs
 {
   std::error_code ec;
   const fs::path output = fs::absolute(code_dir, ec);
+  if (!UseRegionOf(game_dir))
+    return 1;
   try
   {
     if (fs::exists(output) && !fs::is_empty(output))
@@ -2091,14 +2193,14 @@ int RunSetup(int argc, char** argv)
   // tree is already valid, refresh settings and finish immediately.
   if (!force && IsValidExtractedMp7(game_dir) && source_path.empty())
   {
-    if (!CheckRevision(GameRevision(game_dir)))
+    if (!UseRegionOf(game_dir))
       return 1;
     return finish("Already set up");
   }
 
   if (source_path.empty())
   {
-    EmitWrongInput("No Mario Party 7 (USA / GP7E01) disc image or extracted folder was provided.");
+    EmitWrongInput("No Mario Party 7 disc image or extracted folder was provided.");
     return 1;
   }
 
@@ -2108,9 +2210,13 @@ int RunSetup(int argc, char** argv)
     return 1;
   }
 
-  // If the player re-ran setup with the same copy and Game/ is already valid.
-  if (!force && IsValidExtractedMp7(game_dir) &&
-      GameRevision(game_dir) == kSupportedRevision)
+  // If the player re-ran setup with the same copy and Game/ is already valid. A disc from
+  // another region replaces it.
+  const std::string source_region = SourceRegionId(source_path);
+  const mp7::Region* const present = mp7::FindRegionById(GameDiscId(game_dir));
+  if (!force && IsValidExtractedMp7(game_dir) && present &&
+      GameRevision(game_dir) == present->revision &&
+      (source_region.empty() || source_region == present->id) && UseRegionOf(game_dir))
     return finish("Already set up");
 
   EmitProgress(0.01, "Opening " + source_path.filename().string());
@@ -2119,10 +2225,10 @@ int RunSetup(int argc, char** argv)
   {
     if (!IsValidExtractedMp7(source_path))
     {
-      EmitWrongInput("Selected folder is not an extracted Mario Party 7 (USA / GP7E01) copy.");
+      EmitWrongInput("Selected folder is not an extracted Mario Party 7 copy.");
       return 1;
     }
-    if (!CheckRevision(GameRevision(source_path)))
+    if (!UseRegionOf(source_path))
       return 1;
     fs::create_directories(staging_dir, ec);
     std::string copy_err;
@@ -2143,14 +2249,8 @@ int RunSetup(int argc, char** argv)
     }
     const DiscIO::Partition partition = volume->GetGamePartition();
     const std::string disc_id = volume->GetGameID(partition);
-    if (disc_id != kRequiredDiscId)
-    {
-      EmitWrongInput("Expected Mario Party 7 USA (GP7E01), but this disc is " +
-                     (disc_id.empty() ? std::string("unknown") : disc_id) + ".");
-      return 1;
-    }
     const std::optional<std::uint16_t> disc_revision = volume->GetRevision(partition);
-    if (!CheckRevision(disc_revision ? std::optional<int>(*disc_revision) : std::nullopt))
+    if (!UseRegionOf(disc_id, disc_revision ? std::optional<int>(*disc_revision) : std::nullopt))
       return 1;
     const DiscIO::FileSystem* filesystem = volume->GetFileSystem(partition);
     if (!filesystem || !filesystem->IsValid())
@@ -2196,10 +2296,10 @@ int RunSetup(int argc, char** argv)
   if (!IsValidExtractedMp7(staging_dir))
   {
     fs::remove_all(staging_dir, ec);
-    EmitWrongInput("Extracted files failed Mario Party 7 (GP7E01) validation.");
+    EmitWrongInput("Extracted files failed Mario Party 7 validation.");
     return 1;
   }
-  if (!CheckRevision(GameRevision(staging_dir)))
+  if (!UseRegionOf(staging_dir))
   {
     fs::remove_all(staging_dir, ec);
     return 1;
@@ -2219,8 +2319,25 @@ int RunSetup(int argc, char** argv)
   return finish("Setup complete");
 }
 
+// Linking the overlay library opens all of its 3266 object files at once, but a normal
+// account may have 1024 files open on Linux and 256 on macOS. The compiler inherits this.
+static void RaiseOpenFileLimit()
+{
+#if !defined(_WIN32)
+  constexpr rlim_t kWanted = 10240;  // macOS accepts no more (OPEN_MAX)
+  rlimit limit{};
+  if (getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur >= kWanted)
+    return;
+  limit.rlim_cur = limit.rlim_max == RLIM_INFINITY ? kWanted : std::min(kWanted, limit.rlim_max);
+  if (setrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur < 4096)
+    std::cerr << "warning: only " << limit.rlim_cur
+              << " files may be open at once; if linking fails, raise it with ulimit -n\n";
+#endif
+}
+
 int main(int argc, char** argv)
 {
+  RaiseOpenFileLimit();
   const int code = RunSetup(argc, argv);
   if (code != 0)
     SetupLog("setup ended with exit code " + std::to_string(code));

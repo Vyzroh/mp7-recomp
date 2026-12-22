@@ -57,6 +57,13 @@ bool WriteList(const fs::path &path, std::uint32_t magic, std::uint32_t version,
 std::pair<std::size_t, std::size_t> MergeList(const fs::path &seed, const fs::path &user, std::uint32_t magic,
                                               std::uint32_t version, std::size_t record) {
   std::vector<std::string> seed_records, user_records;
+  // The records are the structs in memory: MSVC's (the seed in config/) and GCC/Clang's differ.
+  std::error_code size_ec;
+  const auto size = fs::file_size(seed, size_ec);
+  if (!size_ec && size >= 8 && (size - 8) % record != 0) {
+    std::fprintf(stderr, "[shaders] %s was recorded by another build and is ignored\n", seed.string().c_str());
+    return {0, 0};
+  }
   if (!ReadList(seed, magic, version, record, &seed_records))
     return {0, 0};
   const bool user_ok = ReadList(user, magic, version, record, &user_records);

@@ -67,6 +67,20 @@ class NativeHostStartupTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("unknown option --no-such-flag", result.stderr)
 
+    def test_help_prints_the_usage_and_exits_0(self):
+        for flag in ("--help", "-h"):
+            with self.subTest(flag=flag):
+                result = self.run_host(flag)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("usage: MP7NativeHost", result.stdout)
+                self.assertNotIn("unknown option", result.stderr)
+        for flag in ("--helpme", "-x"):  # still an error, with the usage on stderr
+            with self.subTest(flag=flag):
+                result = self.run_host(flag)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"unknown option {flag}", result.stderr)
+                self.assertIn("usage: MP7NativeHost", result.stderr)
+
     def test_netplay_host_port_is_optional(self):
         for extra in ([], ["--netplay-delay", "2"], ["2700"]):
             with self.subTest(extra=extra):
@@ -104,13 +118,34 @@ class NativeHostStartupTest(unittest.TestCase):
         fake_disc(self.user / "Game", disc_id=b"GALE01")
         result = self.run_host("--user-dir", self.user)
         self.assertEqual(result.returncode, 2)
-        self.assertIn("unsupported disc ID: expected GP7E01, got GALE01", result.stderr)
+        self.assertIn("unsupported disc: found GALE01 Rev 1; supported Mario Party 7 discs: "
+                      "USA (GP7E01) Rev 1, Europe (GP7P01) Rev 0, Japan (GP7J01) Rev 0", result.stderr)
+
+    def test_other_regions_use_their_own_module(self):
+        """A USA module isn't used for the European or Japanese disc, and Rev 1 of those isn't known."""
+        modules = self.user / "StaticRecompModules"
+        modules.mkdir()
+        for suffix in ("dll", "so", "dylib"):
+            (modules / f"gGP7E01_recomp.{suffix}").write_bytes(b"not a module")
+        for disc_id, region in ((b"GP7P01", "Europe"), (b"GP7J01", "Japan")):
+            with self.subTest(region):
+                fake_disc(self.user / "Game", disc_id=disc_id, revision=0)
+                result = self.run_host("--user-dir", self.user)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(f"g{disc_id.decode()}_recomp", result.stderr)
+                fake_disc(self.user / "Game", disc_id=disc_id, revision=1)
+                self.assertEqual(self.run_host("--user-dir", self.user).returncode, 2)
+
+    def test_language_is_checked(self):
+        fake_disc(self.user / "Game", disc_id=b"GP7P01", revision=0)
+        self.assertEqual(self.run_host("--user-dir", self.user, "--language", "klingon").returncode, 1)
+        self.assertEqual(self.run_host("--user-dir", self.user, "--language", "german").returncode, 3)
 
     def test_rev_0_is_exit_2(self):
         fake_disc(self.user / "Game", revision=0)
         result = self.run_host("--user-dir", self.user)
         self.assertEqual(result.returncode, 2)
-        self.assertIn("Expected USA Mario Party 7 (GP7E01) Rev 1, found Rev 0", result.stderr)
+        self.assertIn("unsupported disc: found GP7E01 Rev 0; supported", result.stderr)
 
     def test_folder_without_boot_bin_is_exit_2(self):
         (self.user / "Game").mkdir()
@@ -312,7 +347,7 @@ class NativeHostStartupTest(unittest.TestCase):
     def test_netplay_nickname_is_not_in_the_fingerprint_source(self):
         # the handshake text is built from the description lambda; the nickname must not be in it
         main = (REPO_ROOT / "tools" / "gp7runtime" / "src" / "main.cpp").read_text(encoding="utf-8")
-        start = main.index("const auto describe = [&](int delay) {")
+        start = main.index("const auto describe = [&] {")
         lam = main[start:main.index("return text;", start)]
         self.assertNotIn("nickname", lam)
         self.assertNotIn("address", lam)
@@ -389,7 +424,10 @@ class AchievementsWiringTest(unittest.TestCase):
     def test_polled_per_field_and_off_in_netplay(self):
         self.assertIn("m_achievements.Frame()", self.text(self.SRC / "native_host.cpp"))
         main = self.text(self.SRC / "main.cpp")
-        self.assertRegex(main, r"if \(!netplay_on\)\s+host\.StartAchievements\(\)")
+        # Their conditions are addresses of the USA version.
+        self.assertRegex(main, r'const bool usa = std::string_view\(region\.id\) == "GP7E01";')
+        self.assertRegex(main, r"if \(usa && !netplay_on\)\s+host\.StartAchievements\(\)")
+        self.assertEqual(main.count("host.StartAchievements()"), 1)
         self.assertIn("host.ShutdownAchievements()", main)
 
 

@@ -9,6 +9,11 @@
 #include <powrprof.h>
 
 #include <vector>
+#elif defined(__linux__)
+#include <fstream>
+#include <sched.h>
+#include <sys/sysinfo.h>
+#include <thread>
 #endif
 
 namespace gp7::diag {
@@ -226,9 +231,34 @@ void DisableThreadPowerThrottling(const char *thread_name) {
     std::printf("[diag] power throttling: %s thread opt-out failed (error %lu)\n", thread_name, GetLastError());
 }
 
-#else  // not Windows: no power-throttling to opt out of, and no diagnostics yet
+#else  // not Windows: no power-throttling to opt out of
 
-void PrintStartupDiagnostics() { std::printf("[diag] system diagnostics are only available on Windows\n"); }
+void PrintStartupDiagnostics() {
+#if defined(__linux__)
+  std::string cpu = "unknown";
+  std::ifstream info("/proc/cpuinfo");
+  for (std::string line; std::getline(info, line);) {
+    if (line.rfind("model name", 0) != 0)
+      continue;
+    if (const auto colon = line.find(':'); colon != std::string::npos && colon + 2 <= line.size())
+      cpu = line.substr(colon + 2);
+    break;
+  }
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  const int usable = sched_getaffinity(0, sizeof(set), &set) == 0 ? CPU_COUNT(&set) : 0;
+  std::printf("[diag] cpu: %s | %u logical CPUs, %d usable by this process\n", cpu.c_str(),
+              std::thread::hardware_concurrency(), usable);
+  struct sysinfo memory {};
+  if (sysinfo(&memory) == 0) {
+    const double unit = static_cast<double>(memory.mem_unit) / (1024.0 * 1024.0 * 1024.0);
+    std::printf("[diag] ram: %.1f GiB total, %.1f GiB free\n", memory.totalram * unit, memory.freeram * unit);
+  }
+#else
+  std::printf("[diag] system diagnostics aren't available on this system yet\n");
+#endif
+  std::fflush(stdout);
+}
 void DisableProcessPowerThrottling() {}
 void DisableThreadPowerThrottling(const char *) {}
 

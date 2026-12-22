@@ -15,55 +15,26 @@
 #include "audio_host.hpp"
 #include "audio_hle_internal.hpp"
 #include "ax_mixer.hpp"
+#include "mp7_region.hpp"
 #include "shadow_memory.hpp"
 
 namespace gp7audio {
 namespace {
 
-// The library's variables, relative to r13 (GP7E01 revision 1, from the disassembly
-// of the functions that write them, in the generated C).
-constexpr s32 kDspInitialized = -27736;  // DSPInit's "already done" flag
-// DSPInit 800B4590: task list first, last, current and temporary pointers.
-constexpr s32 kDspTaskVariables[] = {-27720, -27708, -27716, -27712};
-// AIInit 800B2140.
-constexpr s32 kAiInitialized = -27856;
-constexpr s32 kAiStreamCallback = -27872;  // used by the AI stream handler 800B22AC
-constexpr s32 kAiDmaCallback = -27868;     // used by the AI DMA handler 800B2328
-constexpr s32 kAiCallbackStack = -27864;   // AIInit's argument
-// The five 64-bit tick counts of the sample-rate sync (fn_800B242C), each a
-// high word of 0 and a low word: offset of the low word and nanoseconds.
-constexpr struct {
-  s32 low;
-  u32 nanoseconds;
-} kAiTickCounts[] = {
-    {-27844, 31524}, {-27836, 42024}, {-27828, 42000}, {-27820, 63000}, {-27812, 3000}};
-// ARInit 800B2864 and its size probe fn_800B29B4.
-constexpr s32 kArInitialized = -27780;
-constexpr s32 kArDmaCallback = -27808;
-constexpr s32 kArStackPointer = -27784;   // ARInit's first argument
-constexpr s32 kArStackEntries = -27788;   // ARInit's second argument
-constexpr s32 kArNextFree = -27792;       // ARAlloc's next address; ARInit returns it
-constexpr s32 kArSize = -27804;           // __AR_Size, returned by ARGetSize
-constexpr s32 kArInternalSize = -27800;
-constexpr s32 kArExpansionSize = -27796;
+// Cached region addresses & r13 offsets (refreshed in Setup).
+mp7::Region::Audio s_audio = mp7::ActiveRegion().audio;
+// The five 64-bit tick counts of the sample-rate sync, nanoseconds per entry.
+constexpr u32 kAiTickNanoseconds[5] = {31524, 42024, 42000, 63000, 3000};
 constexpr u32 kArUserBase = 0x4000;       // ARGetBaseAddress
 constexpr u32 kArInternal = 0x01000000;   // 16 MB, no expansion (see ARInit below)
 constexpr u32 kSimulatedAramSize = 0x800000D0;  // the probe stores the size here too
-// The OS.
-constexpr s32 kInterruptTable = -28440;  // __OSSetInterruptHandler's table pointer
-constexpr s32 kArenaHi = -28472;         // OSGetArenaHi
 constexpr u32 kInterruptMask = 0x800000C4, kUserInterruptMask = 0x800000C8;
 constexpr u32 kBusClock = 0x800000F8;
-// __OSInitAudioSystem: the DSP's start-up program, copied to 0x81000000.
-constexpr u32 kDspInitProgram = 0x80265AA0;
 constexpr u32 kDspInitScratch = 0x81000000;
 
 // Interrupt numbers of __OSSetInterruptHandler and their __OSUnmaskInterrupts bits.
 constexpr u32 kIrqAiDma = 5, kIrqAram = 6, kIrqDsp = 7, kIrqAiStream = 8;
 constexpr u32 IrqBit(u32 irq) { return 0x80000000u >> irq; }
-// The handlers the library installs (checked: AIInit, ARInit, DSPInit).
-constexpr u32 kAiDmaHandler = 0x800B2328, kAiStreamHandler = 0x800B22AC,
-              kAramHandler = 0x800B293C, kDspHandler = 0x800B4754;
 
 // DSP control bits.
 constexpr u16 kDspHalt = 0x0004, kDspInitBit = 0x0800, kDspDmaBusy = 0x0200;
@@ -311,7 +282,7 @@ bool AIGetDMAStartAddr(mp7::host::Host &, CPUState *cpu) {
 // __OSSetInterruptHandler 800A19A4: one word per interrupt in the table that
 // r13-28440 points to.
 void SetInterruptHandler(CPUState *cpu, u32 irq, u32 handler) {
-  Write32(cpu, ReadSmall(cpu, kInterruptTable) + 4 * irq, handler);
+  Write32(cpu, ReadSmall(cpu, s_audio.interrupt_table) + 4 * irq, handler);
 }
 
 // __OSUnmaskInterrupts 800A1DA8, for the DSP-interface group (5-7) and the AI (8):
@@ -345,9 +316,9 @@ void LogAramState(CPUState *cpu, const char *when) {
   std::fprintf(stderr,
                "[audio] %s: ARAM size %08X, internal %08X, expansion %08X, 0x800000D0 %08X, "
                "next free %08X\n",
-               when, ReadSmall(cpu, kArSize), ReadSmall(cpu, kArInternalSize),
-               ReadSmall(cpu, kArExpansionSize), Read32(cpu, kSimulatedAramSize),
-               ReadSmall(cpu, kArNextFree));
+               when, ReadSmall(cpu, s_audio.ar_size), ReadSmall(cpu, s_audio.ar_internal_size),
+               ReadSmall(cpu, s_audio.ar_expansion_size), Read32(cpu, kSimulatedAramSize),
+               ReadSmall(cpu, s_audio.ar_next_free));
 }
 
 // ---- The library's init and stop functions (native when the host says so) ----
@@ -358,7 +329,7 @@ void LogAramState(CPUState *cpu, const char *when) {
 bool AIInit(mp7::host::Host &, CPUState *cpu) {
   State &st = Ready();
   // A second call returns at once in the guest too (0x800B2160) and leaves the AI running.
-  if (ReadSmall(cpu, kAiInitialized) == 1)
+  if (ReadSmall(cpu, s_audio.ai_initialized) == 1)
     return st.native_init;
   if (st.mode == Mode::Native) {
     st.ai.enabled = false;
@@ -370,22 +341,23 @@ bool AIInit(mp7::host::Host &, CPUState *cpu) {
   // OSNanosecondsToTicks as the guest computes it, from the bus clock.
   const u32 timer = Read32(cpu, kBusClock) >> 2;
   const u32 per_8us = static_cast<u32>((u64{timer} * 0x431BDE83u) >> 32) >> 15;
-  for (const auto &count : kAiTickCounts) {
-    const u32 product = per_8us * count.nanoseconds;
-    WriteSmall(cpu, count.low - 4, 0);
-    WriteSmall(cpu, count.low, static_cast<u32>((u64{product} * 0x10624DD3u) >> 32) >> 9);
+  for (std::size_t i = 0; i < 5; ++i) {
+    const u32 product = per_8us * kAiTickNanoseconds[i];
+    WriteSmall(cpu, s_audio.ai_tick_counts[i] - 4, 0);
+    WriteSmall(cpu, s_audio.ai_tick_counts[i],
+               static_cast<u32>((u64{product} * 0x10624DD3u) >> 32) >> 9);
   }
   // Reset, volume 0, interrupt timing 0, then __AI_set_stream_sample_rate(1)
   // (control 0x02) and AISetDSPSampleRate(0) (0x40: 32 kHz).
   st.host->ResetAi(0x42);
-  WriteSmall(cpu, kAiStreamCallback, 0);
-  WriteSmall(cpu, kAiDmaCallback, 0);
-  WriteSmall(cpu, kAiCallbackStack, cpu->gpr[3]);
-  SetInterruptHandler(cpu, kIrqAiDma, kAiDmaHandler);
+  WriteSmall(cpu, s_audio.ai_stream_callback, 0);
+  WriteSmall(cpu, s_audio.ai_dma_callback, 0);
+  WriteSmall(cpu, s_audio.ai_callback_stack, cpu->gpr[3]);
+  SetInterruptHandler(cpu, kIrqAiDma, s_audio.ai_dma_handler);
   UnmaskInterrupts(*st.host, cpu, IrqBit(kIrqAiDma));
-  SetInterruptHandler(cpu, kIrqAiStream, kAiStreamHandler);
+  SetInterruptHandler(cpu, kIrqAiStream, s_audio.ai_stream_handler);
   UnmaskInterrupts(*st.host, cpu, IrqBit(kIrqAiStream));
-  WriteSmall(cpu, kAiInitialized, 1);
+  WriteSmall(cpu, s_audio.ai_initialized, 1);
   if (Logging())
     std::fprintf(stderr, "[audio] native AIInit\n");
   return true;
@@ -404,26 +376,26 @@ bool ARInit(mp7::host::Host &, CPUState *cpu) {
   State &st = Ready();
   if (!st.native_init)
     return false;
-  if (ReadSmall(cpu, kArInitialized) == 1) {
+  if (ReadSmall(cpu, s_audio.ar_initialized) == 1) {
     cpu->gpr[3] = kArUserBase;
     return true;
   }
   const u32 stack = cpu->gpr[3], entries = cpu->gpr[4];
   // OSRegisterVersion left out, as in AIInit.
-  WriteSmall(cpu, kArDmaCallback, 0);
-  SetInterruptHandler(cpu, kIrqAram, kAramHandler);
+  WriteSmall(cpu, s_audio.ar_dma_callback, 0);
+  SetInterruptHandler(cpu, kIrqAram, s_audio.aram_handler);
   UnmaskInterrupts(*st.host, cpu, IrqBit(kIrqAram));
-  WriteSmall(cpu, kArStackEntries, entries);
-  WriteSmall(cpu, kArNextFree, kArUserBase);
-  WriteSmall(cpu, kArStackPointer, stack);
+  WriteSmall(cpu, s_audio.ar_stack_entries, entries);
+  WriteSmall(cpu, s_audio.ar_next_free, kArUserBase);
+  WriteSmall(cpu, s_audio.ar_stack_pointer, stack);
   // The guest's store to 0xCC00501A writes back its own value; left out.
   // What the probe leaves.
-  WriteSmall(cpu, kArInternalSize, kArInternal);
-  WriteSmall(cpu, kArExpansionSize, 0);
-  WriteSmall(cpu, kArSize, kArInternal);
+  WriteSmall(cpu, s_audio.ar_internal_size, kArInternal);
+  WriteSmall(cpu, s_audio.ar_expansion_size, 0);
+  WriteSmall(cpu, s_audio.ar_size, kArInternal);
   Write32(cpu, kSimulatedAramSize, kArInternal);
   st.host->SetAramConfig((0x0043 & ~0x3F) | 0x23);  // 0x43 from __OSInitAudioSystem
-  WriteSmall(cpu, kArInitialized, 1);
+  WriteSmall(cpu, s_audio.ar_initialized, 1);
   cpu->gpr[3] = kArUserBase;
   LogAramState(cpu, "native ARInit");
   return true;
@@ -439,12 +411,12 @@ bool OSInitAudioSystem(mp7::host::Host &, CPUState *cpu) {
   State &st = Ready();
   if (!st.native_init)
     return false;
-  const u32 arena_hi = ReadSmall(cpu, kArenaHi);
+  const u32 arena_hi = ReadSmall(cpu, s_audio.arena_hi);
   u8 *saved = GuestBytes(cpu, arena_hi - 128, 128);
   const u8 *scratch = GuestBytes(cpu, kDspInitScratch, 128);
   if (saved && scratch)
     std::memmove(saved, scratch, 128);
-  if (const u8 *program = GuestBytes(cpu, kDspInitProgram, 32); program && st.aram.data)
+  if (const u8 *program = GuestBytes(cpu, s_audio.dsp_init_program, 32); program && st.aram.data)
     std::memcpy(st.aram.data, program, 32);
   st.host->SetAramConfig(0x0043);
   st.host->SetDspControl(static_cast<u16>(~kDspDmaBusy), kDspHalt | kDspInitBit);
@@ -514,7 +486,7 @@ bool ARGetDMAStatus(mp7::host::Host &, CPUState *cpu) {
 // DSPInit 800B4590. CARDInit calls it too; the library returns early the second time.
 bool DSPInit(mp7::host::Host &, CPUState *cpu) {
   State &st = Ready();
-  const bool first = ReadSmall(cpu, kDspInitialized) != 1;
+  const bool first = ReadSmall(cpu, s_audio.dsp_initialized) != 1;
   if (first) {
     if (st.mixer)
       st.mixer->Reset();
@@ -528,15 +500,15 @@ bool DSPInit(mp7::host::Host &, CPUState *cpu) {
   if (!first)
     return true;
   // The debug print and OSRegisterVersion are left out.
-  SetInterruptHandler(cpu, kIrqDsp, kDspHandler);
+  SetInterruptHandler(cpu, kIrqDsp, s_audio.dsp_handler);
   UnmaskInterrupts(*st.host, cpu, IrqBit(kIrqDsp));
   // (control & ~0xA8) | 0x800, then & ~0xAC: the stores write 0 to the status
   // bits, so only the halt bit clears. The mixer above is already in its boot
   // ROM state, with the ready mail queued.
   st.host->SetDspControl(kDspHalt, kDspInitBit);
-  for (const s32 offset : kDspTaskVariables)
+  for (const s32 offset : s_audio.dsp_task_variables)
     WriteSmall(cpu, offset, 0);
-  WriteSmall(cpu, kDspInitialized, 1);
+  WriteSmall(cpu, s_audio.dsp_initialized, 1);
   return true;
 }
 
@@ -666,23 +638,24 @@ void Setup(std::unique_ptr<AudioHost> host, Mode mode, std::vector<mp7::host::Fu
   if (const char *path = std::getenv("GP7AUDIO_DUMP"); path && *path)
     state.dump.Open(path);
 
+  s_audio = mp7::ActiveRegion().audio;
   auto add = [functions](u32 address, mp7::host::Handler handler, const char *name) {
     functions->push_back({address, handler, name});
   };
   // Observed in both modes (the handlers return false where nothing is replaced).
-  add(0x800B1D54, AIInitDMA, "AIInitDMA");
-  add(0x800B2140, AIInit, "AIInit");
-  add(0x800B4590, DSPInit, "DSPInit");
-  add(0x800B4544, DSPCheckMailToDSP, "DSPCheckMailToDSP");
-  add(0x800B457C, DSPSendMailToDSP, "DSPSendMailToDSP");
+  add(s_audio.ai_init_dma, AIInitDMA, "AIInitDMA");
+  add(s_audio.ai_init, AIInit, "AIInit");
+  add(s_audio.dsp_init, DSPInit, "DSPInit");
+  add(s_audio.dsp_check_mail_to_dsp, DSPCheckMailToDSP, "DSPCheckMailToDSP");
+  add(s_audio.dsp_send_mail_to_dsp, DSPSendMailToDSP, "DSPSendMailToDSP");
   if (mode == Mode::Native) {
-    add(0x800B1DDC, AIStartDMA, "AIStartDMA");
-    add(0x800B1DF4, AIStopDMA, "AIStopDMA");
-    add(0x800B1E0C, AIGetDMAStartAddr, "AIGetDMAStartAddr");
-    add(0x800B2690, ARStartDMA, "ARStartDMA");
-    add(0x800B2654, ARGetDMAStatus, "ARGetDMAStatus");
-    add(0x800B4554, DSPCheckMailFromDSP, "DSPCheckMailFromDSP");
-    add(0x800B4564, DSPReadMailFromDSP, "DSPReadMailFromDSP");
+    add(s_audio.ai_start_dma, AIStartDMA, "AIStartDMA");
+    add(s_audio.ai_stop_dma, AIStopDMA, "AIStopDMA");
+    add(s_audio.ai_get_dma_start_addr, AIGetDMAStartAddr, "AIGetDMAStartAddr");
+    add(s_audio.ar_start_dma, ARStartDMA, "ARStartDMA");
+    add(s_audio.ar_get_dma_status, ARGetDMAStatus, "ARGetDMAStatus");
+    add(s_audio.dsp_check_mail_from_dsp, DSPCheckMailFromDSP, "DSPCheckMailFromDSP");
+    add(s_audio.dsp_read_mail_from_dsp, DSPReadMailFromDSP, "DSPReadMailFromDSP");
   }
   // GP7AUDIO_GUEST_INIT=1 keeps them guest code on a host that could replace
   // them, to compare the state they leave.
@@ -690,9 +663,9 @@ void Setup(std::unique_ptr<AudioHost> host, Mode mode, std::vector<mp7::host::Fu
   state.native_init = mode == Mode::Native && state.host->NativeInit() &&
                       !(guest_init && *guest_init && *guest_init != '0');
   if (state.native_init) {
-    add(0x8009F5E8, OSInitAudioSystem, "__OSInitAudioSystem");
-    add(0x8009F7A4, OSStopAudioSystem, "__OSStopAudioSystem");
-    add(0x800B2864, ARInit, "ARInit");
+    add(s_audio.os_init_audio_system, OSInitAudioSystem, "__OSInitAudioSystem");
+    add(s_audio.os_stop_audio_system, OSStopAudioSystem, "__OSStopAudioSystem");
+    add(s_audio.ar_init, ARInit, "ARInit");
   }
 }
 

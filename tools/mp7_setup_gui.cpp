@@ -1,6 +1,6 @@
 // MP7RecompPortable: a small point-and-click window for the Windows release zip.
 //
-// It asks for the player's own Mario Party 7 (USA) disc image and an install
+// It asks for the player's own Mario Party 7 disc image and an install
 // folder, then runs MP7RecompPrepare.exe exactly as the README describes
 // (--data "<install>\user" --game=<disc>), shows its `progress` lines in a
 // progress bar, writes Play.bat, and can start the game. It installs nothing:
@@ -323,7 +323,7 @@ std::wstring PickPath(bool folder, const std::wstring& start)
         {L"All files (*.*)", L"*.*"},
     };
     dialog->SetFileTypes(ARRAYSIZE(filters), filters);
-    dialog->SetTitle(L"Choose your Mario Party 7 (USA) disc image");
+    dialog->SetTitle(L"Choose your Mario Party 7 disc image");
   }
   dialog->SetOptions(options);
 
@@ -651,7 +651,7 @@ void StartSetup()
   if (disc.empty() && !IsSetUp(install))
   {
     MessageBoxW(g_ui.window,
-                L"Choose your Mario Party 7 (USA) disc image first (.iso or .rvz).", kTitle,
+                L"Choose your Mario Party 7 disc image first (.iso or .rvz).", kTitle,
                 MB_ICONINFORMATION);
     return;
   }
@@ -793,13 +793,13 @@ void CreateControls()
   SendMessageW(g_ui.title, WM_SETFONT, reinterpret_cast<WPARAM>(g_ui.title_font), TRUE);
   g_ui.intro = MakeControl(
       L"STATIC",
-      L"Choose your own Mario Party 7 (USA) disc image and where to keep the game, then press "
+      L"Choose your own Mario Party 7 disc image (USA, Europe or Japan) and where to keep the game, then press "
       L"Set up. Nothing is installed on your PC: the game, saves and settings all stay in the "
       L"install folder.",
       SS_LEFT, 0);
 
   g_ui.disc_label = MakeControl(
-      L"STATIC", L"1. Your Mario Party 7 (USA) disc image (.iso, .rvz, .gcm, .gcz, .wia)",
+      L"STATIC", L"1. Your Mario Party 7 disc image (.iso, .rvz, .gcm, .gcz, .wia)",
       SS_LEFT, 0);
   g_ui.disc_edit = MakeControl(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, IDC_DISC_EDIT,
                                WS_EX_CLIENTEDGE);

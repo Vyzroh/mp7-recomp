@@ -33,6 +33,9 @@ inline constexpr const char *kDefaultConfigIni =
     "mute=false\n"
     "microphone=true\n"
     "\n"
+    "[Game]\n"
+    "language=english\n"
+    "\n"
     "[UI]\n"
     "settings_at_start=true\n";
 

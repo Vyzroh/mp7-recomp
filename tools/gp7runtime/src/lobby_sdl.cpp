@@ -80,7 +80,7 @@ public:
     SDL_RenderClear(r);
     SDL_SetRenderScale(r, kScale, kScale);
     Line(r, 2, 2, "Mario Party 7 - Online Netplay", 255, 255, 255);
-    Line(r, 2, 4, "Host a party, or join a friend's. Two players, TCP.", 150, 160, 180);
+    Line(r, 2, 4, "Host a party, or join a friend's. 2 to 4 PCs, TCP.", 150, 160, 180);
     float y = 7;
     Field(r, y, kMode, "Mode", m_host ? "< Host a party >" : "< Join a party >", cursor_on);
     y += 3;

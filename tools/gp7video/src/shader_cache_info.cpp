@@ -3,6 +3,8 @@
 // video_core.hpp), so the host can tell when the driver-specific files no longer match.
 #include "gp7video/video_core.hpp"
 
+#include <algorithm>
+
 #include <fmt/format.h>
 
 #include "VideoCommon/GXPipelineTypes.h"
@@ -97,6 +99,12 @@ ShaderCacheInfo GetShaderCacheInfo()
 #ifdef _WIN32
     info.device = DxgiAdapterDescription(g_Config.iAdapter);
 #endif
+    break;
+  case APIType::Metal:
+    info.api = "Metal";
+    if (const auto index = static_cast<size_t>(std::max(g_Config.iAdapter, 0));
+        index < g_backend_info.Adapters.size())
+      info.device = g_backend_info.Adapters[index];
     break;
   default:
     info.api = "";  // Null: no cache files

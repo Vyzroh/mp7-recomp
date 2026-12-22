@@ -2,6 +2,7 @@
 // program and running it, which isn't recompiled code. This loads the game's
 // main program itself instead.
 #include "mp7_hle.hpp"
+#include "mp7_region.hpp"
 
 
 #include <fstream>
@@ -10,8 +11,7 @@
 namespace mp7::hle {
 namespace {
 
-constexpr u32 kAfterDriveReady = 0x800A119C;  // in __OSBootDolSimple
-constexpr u32 kAfterLoader = 0x800A13D0;
+Region::Restart s_restart = ActiveRegion().restart;
 constexpr u32 kExecParamsAddress = 31;  // registers there
 constexpr u32 kEntryPoint = 28;
 constexpr u32 kExecParamsCopy = 27;
@@ -45,7 +45,7 @@ bool LoadMainProgram(Host &host, CPUState *cpu) {
   }
   cpu->gpr[kEntryPoint] = word(0xE0);
   cpu->gpr[kExecParamsCopy] = cpu->gpr[kExecParamsAddress];
-  cpu->pc = kAfterLoader;
+  cpu->pc = s_restart.after_loader;
   host.ExecutableReloaded();
   std::cout << "restart: main.dol loaded again\n";
   return true;
@@ -54,7 +54,8 @@ bool LoadMainProgram(Host &host, CPUState *cpu) {
 } // namespace
 
 void AddRestart(Functions *functions) {
-  functions->push_back({kAfterDriveReady, LoadMainProgram, "restart"});
+  s_restart = ActiveRegion().restart;
+  functions->push_back({s_restart.after_drive_ready, LoadMainProgram, "restart"});
 }
 
 } // namespace mp7::hle

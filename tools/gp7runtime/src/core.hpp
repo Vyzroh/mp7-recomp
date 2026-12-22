@@ -19,6 +19,7 @@
 #include "Core/PowerPC/StaticRecomp/StaticRecompOverlays.h"
 #include "gp7runtime/machine.hpp"
 #include "gp7runtime/video_port.hpp"
+#include "mp7_region.hpp"
 
 namespace gp7 {
 
@@ -30,7 +31,8 @@ struct RunOptions {
   bool pace = false;
   // Guest seconds without a VI interrupt being handled before the watchdog reports.
   double watchdog_seconds = 2;
-  u32 idle_pc = 0x800A5248;
+  // 0 = use mp7::ActiveRegion().core.idle_pc.
+  u32 idle_pc = 0;
   // Skip whole iterations of the game's disc poll loops while they wait for a
   // read (core.cpp, "poll skip"). Guest state stays exactly as without it.
   bool poll_skip = true;
@@ -143,9 +145,23 @@ private:
   void ReportStuck(const char *why);
 
   // Poll skip (core.cpp): called when a dispatch would start in a disc status function.
+  void InitRegionCache();
   void PollSkip(u64 limit);
   bool PollLoopWaiting();
   bool ReadGuest32(u32 ea, u32 &value);
+  struct PollCodeBuf {
+    u32 address = 0;
+    std::vector<u32> words;
+  };
+  struct PollLoopBuf {
+    u8 kind = 0;  // 0 = StatusWatch, 1 = BlockWait
+    u32 pc = 0, lr = 0, block = 0;
+    std::vector<PollCodeBuf> code;
+    bool mismatch_logged = false;
+  };
+  mp7::Region::Core m_region_core{};
+  u32 m_dvd_low_read_pc = 0;
+  std::array<PollLoopBuf, 5> m_poll_loops{};
   // The CPU registers an iteration of the loop could change (not the clock).
   struct PollRegs {
     u8 core[offsetof(CPUState, timebase)];  // gpr .. hid2

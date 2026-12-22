@@ -5,6 +5,7 @@
 // above, with their queue and priorities, stay recompiled code.
 #include "mp7_dvd_math.hpp"
 #include "mp7_hle.hpp"
+#include "mp7_region.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -17,14 +18,8 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// The library's variables, from r13.
-constexpr s32 kStopAtNextInterrupt = -28328;
-constexpr s32 kCallback = -28320;
-constexpr s32 kBreaking = -28296;
-constexpr s32 kLastCommandWasRead = -28264;
-
-// __DVDInterruptHandler from the point where it knows what happened.
-constexpr u32 kRunCallback = 0x800A88D4;
+// The library's variables (from r13) and __DVDInterruptHandler continuation.
+Region::Disc s_disc = ActiveRegion().disc;
 constexpr u32 kHandlerFrame = 752;
 constexpr u32 kTransferComplete = 1, kBreak = 8;
 
@@ -157,8 +152,8 @@ void Cancel(Host &host) {
 bool Start(Host &host, CPUState *cpu, u32 callback, double seconds) {
   if (s_drive.event < 0)
     s_drive.event = host.RegisterEvent("MP7Disc", OnCommandDone);
-  Write32(cpu, Small(cpu, kStopAtNextInterrupt), 0);
-  Write32(cpu, Small(cpu, kCallback), callback);
+  Write32(cpu, Small(cpu, s_disc.stop_at_next_interrupt), 0);
+  Write32(cpu, Small(cpu, s_disc.callback), callback);
   s_drive.busy = true;
   host.ScheduleEvent(s_drive.event, static_cast<s64>(seconds * host.TicksPerSecond()));
   cpu->gpr[3] = 1;
@@ -245,10 +240,10 @@ bool InterruptHandler(Host &host, CPUState *cpu) {
   host.SetInterrupt(host::Interrupt::DI, false);
 
   u32 cause = kTransferComplete;
-  if (Read32(cpu, Small(cpu, kStopAtNextInterrupt)) && Read32(cpu, Small(cpu, kBreaking)))
+  if (Read32(cpu, Small(cpu, s_disc.stop_at_next_interrupt)) && Read32(cpu, Small(cpu, s_disc.breaking)))
     cause |= kBreak;
-  Write32(cpu, Small(cpu, kStopAtNextInterrupt), 0);
-  Write32(cpu, Small(cpu, kLastCommandWasRead), 0);
+  Write32(cpu, Small(cpu, s_disc.stop_at_next_interrupt), 0);
+  Write32(cpu, Small(cpu, s_disc.last_command_was_read), 0);
 
   u32 *const gpr = cpu->gpr;
   Write32(cpu, gpr[1] + 4, cpu->lr);
@@ -258,23 +253,24 @@ bool InterruptHandler(Host &host, CPUState *cpu) {
     Write32(cpu, gpr[1] + 732 + 4 * (i - 27), gpr[i]);
   gpr[28] = gpr[4];
   gpr[29] = cause;
-  cpu->pc = kRunCallback;
+  cpu->pc = s_disc.run_callback;
   return true;
 }
 
 } // namespace
 
 void AddDisc(Functions *functions) {
+  s_disc = ActiveRegion().disc;
   functions->insert(functions->end(),
-                    {{0x800A8658, InterruptHandler, "__DVDInterruptHandler"},
-                     {0x800A8BBC, LowRead, "DVDLowRead"},
-                     {0x800A8E54, LowNoResult<4>, "DVDLowSeek"},
-                     {0x800A8F14, LowReadDiskId, "DVDLowReadDiskID"},
-                     {0x800A8FB8, LowNoResult<3>, "DVDLowStopMotor"},
-                     {0x800A916C, LowNoResult<6>, "DVDLowAudioStream"},
-                     {0x800A9290, LowNoResult<5>, "DVDLowAudioBufferConfig"},
-                     {0x800A932C, LowReset, "DVDLowReset"},
-                     {0x800AC258, CheckDisk, "DVDCheckDisk"}});
+                    {{s_disc.dvd_interrupt_handler, InterruptHandler, "__DVDInterruptHandler"},
+                     {s_disc.dvd_low_read, LowRead, "DVDLowRead"},
+                     {s_disc.dvd_low_seek, LowNoResult<4>, "DVDLowSeek"},
+                     {s_disc.dvd_low_read_disk_id, LowReadDiskId, "DVDLowReadDiskID"},
+                     {s_disc.dvd_low_stop_motor, LowNoResult<3>, "DVDLowStopMotor"},
+                     {s_disc.dvd_low_audio_stream, LowNoResult<6>, "DVDLowAudioStream"},
+                     {s_disc.dvd_low_audio_buffer_config, LowNoResult<5>, "DVDLowAudioBufferConfig"},
+                     {s_disc.dvd_low_reset, LowReset, "DVDLowReset"},
+                     {s_disc.dvd_check_disk, CheckDisk, "DVDCheckDisk"}});
 }
 
 } // namespace mp7::hle

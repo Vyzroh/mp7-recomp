@@ -1,0 +1,2858 @@
+{
+  "schema_version": 1,
+  "region": {
+    "game_id": "GP7P01",
+    "revision": 0,
+    "dol_sha256": "5e3316a7468398e8ac16c1cd163db6bf3c1367c651720b913c5d001f8f5ccee4",
+    "dol_sha1": "1acac55e5a2bb127cb32f9e4d5117dc9d335f9a1",
+    "entry_point": "0x80003154",
+    "r2_base": "0x8031EB80",
+    "r13_base": "0x8031CF40"
+  },
+  "source_usa": {
+    "game_id": "GP7E01",
+    "revision": 1,
+    "dol_sha256": "57946fbbc2f24907dca8d77690c05150a0eb014e87f0335e51e4d978a2361a74",
+    "r2_base": "0x802FBDC0",
+    "r13_base": "0x802FA1E0"
+  },
+  "summary": {
+    "total": 312,
+    "matched": 311,
+    "ambiguous": 0,
+    "missing": 1,
+    "confidence_high": 304,
+    "confidence_medium": 7,
+    "confidence_low": 0,
+    "confidence_none": 1,
+    "global_dol_functions_usa": 5939,
+    "global_dol_functions_target": 5943,
+    "global_dol_functions_matched": 5584
+  },
+  "entries": {
+    "hle_functions": [
+      {
+        "name": "__OSBootDolSimple, after the disc drive is ready",
+        "usa": "0x800A119C",
+        "ported": "0x800A60E8",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800A1024 -> 0x800A5F70 +0x178"
+      },
+      {
+        "name": "__DVDInterruptHandler",
+        "usa": "0x800A8658",
+        "ported": "0x800AD5A4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "Read",
+        "usa": "0x800A8A2C",
+        "ported": "0x800AD978",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowRead",
+        "usa": "0x800A8BBC",
+        "ported": "0x800ADB08",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowSeek",
+        "usa": "0x800A8E54",
+        "ported": "0x800ADDA0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowWaitCoverClose",
+        "usa": "0x800A8EE8",
+        "ported": "0x800ADE34",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowReadDiskID",
+        "usa": "0x800A8F14",
+        "ported": "0x800ADE60",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowStopMotor",
+        "usa": "0x800A8FB8",
+        "ported": "0x800ADF04",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowRequestError",
+        "usa": "0x800A9044",
+        "ported": "0x800ADF90",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowInquiry",
+        "usa": "0x800A90D0",
+        "ported": "0x800AE01C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowAudioStream",
+        "usa": "0x800A916C",
+        "ported": "0x800AE0B8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowRequestAudioStatus",
+        "usa": "0x800A9204",
+        "ported": "0x800AE150",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowAudioBufferConfig",
+        "usa": "0x800A9290",
+        "ported": "0x800AE1DC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowReset",
+        "usa": "0x800A932C",
+        "ported": "0x800AE278",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowBreak",
+        "usa": "0x800A93E8",
+        "ported": "0x800AE334",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDLowClearCallback",
+        "usa": "0x800A93FC",
+        "ported": "0x800AE348",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDGetDriveStatus",
+        "usa": "0x800ABDF8",
+        "ported": "0x800B0D98",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DVDCheckDisk",
+        "usa": "0x800AC258",
+        "ported": "0x800B11F8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDInit",
+        "usa": "0x800BF474",
+        "ported": "0x800C4290",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__CARDGetFontEncode",
+        "usa": "0x800BF520",
+        "ported": "0x800C433C",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDFreeBlocks",
+        "usa": "0x800BF67C",
+        "ported": "0x800C4498",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDGetSectorSize",
+        "usa": "0x800BF7CC",
+        "ported": "0x800C45E8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__CARDUnlock",
+        "usa": "0x800BFCAC",
+        "ported": "0x800C4AE4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__CARDRead",
+        "usa": "0x800C0C74",
+        "ported": "0x800C5AAC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__CARDWrite",
+        "usa": "0x800C0DB4",
+        "ported": "0x800C5BF8",
+        "status": "matched",
+        "method": "fuzzy_signature+call_graph+neighbor",
+        "confidence": "medium",
+        "note": "seq=0.824, op=0.902, cg=8, margin=1.097"
+      },
+      {
+        "name": "CARDCheckExAsync",
+        "usa": "0x800C1E04",
+        "ported": "0x800C6C4C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDCheck",
+        "usa": "0x800C2394",
+        "ported": "0x800C71DC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDProbeEx",
+        "usa": "0x800C24B4",
+        "ported": "0x800C72FC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDMountAsync",
+        "usa": "0x800C2B78",
+        "ported": "0x800C7A04",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDMount",
+        "usa": "0x800C2D18",
+        "ported": "0x800C7BA4",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDUnmount",
+        "usa": "0x800C2DFC",
+        "ported": "0x800C7C88",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDFormat",
+        "usa": "0x800C3644",
+        "ported": "0x800C84D0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDOpen",
+        "usa": "0x800C3B0C",
+        "ported": "0x800C8998",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDClose",
+        "usa": "0x800C3C28",
+        "ported": "0x800C8AB4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDCreateAsync",
+        "usa": "0x800C3DB4",
+        "ported": "0x800C8C40",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDCreate",
+        "usa": "0x800C3FD4",
+        "ported": "0x800C8E60",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDReadAsync",
+        "usa": "0x800C4304",
+        "ported": "0x800C9190",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDRead",
+        "usa": "0x800C4448",
+        "ported": "0x800C92D4",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDWriteAsync",
+        "usa": "0x800C46B0",
+        "ported": "0x800C953C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDWrite",
+        "usa": "0x800C47C4",
+        "ported": "0x800C9650",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDDeleteAsync",
+        "usa": "0x800C48B0",
+        "ported": "0x800C973C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDDelete",
+        "usa": "0x800C49C0",
+        "ported": "0x800C984C",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDGetStatus",
+        "usa": "0x800C4C00",
+        "ported": "0x800C9A8C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDSetStatusAsync",
+        "usa": "0x800C4D14",
+        "ported": "0x800C9BA0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDSetStatus",
+        "usa": "0x800C4E88",
+        "ported": "0x800C9D14",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "CARDGetSerialNo",
+        "usa": "0x800C4ED0",
+        "ported": "0x800C9D5C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADClampCircle",
+        "usa": "0x800B02BC",
+        "ported": "0x800B4EB4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADOriginCallback",
+        "usa": "0x800B056C",
+        "ported": "0x800B5164",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADOriginUpdateCallback",
+        "usa": "0x800B0630",
+        "ported": "0x800B5228",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADProbeCallback",
+        "usa": "0x800B06FC",
+        "ported": "0x800B52F4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADTypeAndStatusCallback",
+        "usa": "0x800B07D4",
+        "ported": "0x800B53CC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADReceiveCheckCallback",
+        "usa": "0x800B0B00",
+        "ported": "0x800B56F8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADReset",
+        "usa": "0x800B0C40",
+        "ported": "0x800B5838",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADRecalibrate",
+        "usa": "0x800B0D50",
+        "ported": "0x800B5948",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADInit",
+        "usa": "0x800B0E64",
+        "ported": "0x800B5A5C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADRead",
+        "usa": "0x800B0FB4",
+        "ported": "0x800B5BAC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADControlMotor",
+        "usa": "0x800B12B4",
+        "ported": "0x800B5EAC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADSetSpec",
+        "usa": "0x800B136C",
+        "ported": "0x800B5F64",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "PADSetSamplingCallback",
+        "usa": "0x800B1C40",
+        "ported": "0x800B6838",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIBusy",
+        "usa": "0x800C6F44",
+        "ported": "0x800CBDB4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIIsChanBusy",
+        "usa": "0x800C6F64",
+        "ported": "0x800CBDD4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIInterruptHandler",
+        "usa": "0x800C729C",
+        "ported": "0x800CC10C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIRegisterPollingHandler",
+        "usa": "0x800C7678",
+        "ported": "0x800CC4E8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIUnregisterPollingHandler",
+        "usa": "0x800C7744",
+        "ported": "0x800CC5B4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIInit",
+        "usa": "0x800C7838",
+        "ported": "0x800CC6A8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIGetStatus",
+        "usa": "0x800C7AF8",
+        "ported": "0x800CC968",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SISetCommand",
+        "usa": "0x800C7B74",
+        "ported": "0x800CC9E4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SITransferCommands",
+        "usa": "0x800C7B88",
+        "ported": "0x800CC9F8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SISetXY",
+        "usa": "0x800C7B98",
+        "ported": "0x800CCA08",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIEnablePolling",
+        "usa": "0x800C7C04",
+        "ported": "0x800CCA74",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIDisablePolling",
+        "usa": "0x800C7CA0",
+        "ported": "0x800CCB10",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIGetResponseRaw",
+        "usa": "0x800C7D0C",
+        "ported": "0x800CCB7C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIGetResponse",
+        "usa": "0x800C7DE0",
+        "ported": "0x800CCC50",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SITransfer",
+        "usa": "0x800C7F30",
+        "ported": "0x800CCDA0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIGetType",
+        "usa": "0x800C8334",
+        "ported": "0x800CD1A4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIGetTypeAsync",
+        "usa": "0x800C84F8",
+        "ported": "0x800CD368",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIDecodeType",
+        "usa": "0x800C8634",
+        "ported": "0x800CD4A4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIProbe",
+        "usa": "0x800C8780",
+        "ported": "0x800CD5F0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIGetTypeString",
+        "usa": "0x800C87A4",
+        "ported": "0x800CD614",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SISetSamplingRate",
+        "usa": "0x800C88FC",
+        "ported": "0x800CD76C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "SIRefreshSamplingRate",
+        "usa": "0x800C89E0",
+        "ported": "0x800CD850",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "MICInit",
+        "usa": "0x80106AC8",
+        "ported": "0x8010B938",
+        "status": "matched",
+        "method": "fuzzy_signature+call_graph+neighbor",
+        "confidence": "high",
+        "note": "seq=0.912, op=0.965, cg=8, margin=1.101"
+      },
+      {
+        "name": "MICProbeEx",
+        "usa": "0x80106BA4",
+        "ported": "0x8010BA24",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "high",
+        "note": "seq=0.985, op=1.000, cg=14, seq_margin=0.645"
+      },
+      {
+        "name": "MICMountAsync",
+        "usa": "0x80106CB0",
+        "ported": "0x8010BB30",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "high",
+        "note": "seq=0.991, op=1.000, cg=14, seq_margin=0.692"
+      },
+      {
+        "name": "MICMount",
+        "usa": "0x80106E64",
+        "ported": "0x8010BCE4",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "MICUnmount",
+        "usa": "0x80106EAC",
+        "ported": "0x8010BD2C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "MICGetRingbuffsize",
+        "usa": "0x80106F24",
+        "ported": "0x8010BDA4",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "high",
+        "note": "seq=0.974, op=1.000, cg=8, seq_margin=0.026"
+      },
+      {
+        "name": "MICGetSampleRate",
+        "usa": "0x80106FBC",
+        "ported": "0x8010BE3C",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "high",
+        "note": "seq=0.974, op=1.000, cg=6, seq_margin=0.026"
+      },
+      {
+        "name": "MICSetGainAsync",
+        "usa": "0x80107054",
+        "ported": "0x8010BED4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "MICSetGain",
+        "usa": "0x80107150",
+        "ported": "0x8010BFD0",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "MICGetButton",
+        "usa": "0x80107198",
+        "ported": "0x8010C018",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "high",
+        "note": "seq=0.974, op=1.000, cg=4, seq_margin=0.039"
+      },
+      {
+        "name": "MICGetDeviceID",
+        "usa": "0x80107230",
+        "ported": "0x8010C0B0",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "high",
+        "note": "seq=0.974, op=1.000, cg=6, seq_margin=0.252"
+      },
+      {
+        "name": "MICStartAsync",
+        "usa": "0x801072CC",
+        "ported": "0x8010C14C",
+        "status": "matched",
+        "method": "fuzzy_opcode+call_graph+neighbor",
+        "confidence": "medium",
+        "note": "seq=0.543, op=0.899, cg=8, margin=0.408"
+      },
+      {
+        "name": "MICStart",
+        "usa": "0x801073B8",
+        "ported": "0x8010C264",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "MICStopAsync",
+        "usa": "0x80107400",
+        "ported": "0x8010C2AC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "MICStop",
+        "usa": "0x801074C4",
+        "ported": "0x8010C370",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "MICGetCurrentTop",
+        "usa": "0x8010750C",
+        "ported": "0x8010C3B8",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "medium",
+        "note": "seq=0.970, op=1.000, cg=6, seq_margin=0.210"
+      },
+      {
+        "name": "MICUpdateIndex",
+        "usa": "0x80107590",
+        "ported": "0x8010C43C",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "high",
+        "note": "seq=0.979, op=1.000, cg=10, seq_margin=0.271"
+      },
+      {
+        "name": "MICGetSamplesLeft",
+        "usa": "0x8010764C",
+        "ported": "0x8010C4F8",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "high",
+        "note": "seq=0.978, op=1.000, cg=6, seq_margin=0.496"
+      },
+      {
+        "name": "MICGetSamples",
+        "usa": "0x80107704",
+        "ported": "0x8010C5B0",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "high",
+        "note": "seq=0.985, op=1.000, cg=8, seq_margin=0.570"
+      },
+      {
+        "name": "MICIsActive",
+        "usa": "0x8010780C",
+        "ported": "0x8010C6B8",
+        "status": "matched",
+        "method": "fuzzy_signature+call_graph+neighbor",
+        "confidence": "high",
+        "note": "seq=0.933, op=1.000, cg=2, margin=0.207"
+      },
+      {
+        "name": "MICIsAttached",
+        "usa": "0x80107848",
+        "ported": "0x8010C6F4",
+        "status": "matched",
+        "method": "fuzzy_signature+call_graph+neighbor",
+        "confidence": "high",
+        "note": "seq=0.933, op=1.000, cg=16, margin=1.613"
+      },
+      {
+        "name": "EXIImm",
+        "usa": "0x800C5088",
+        "ported": "0x800C9F14",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIImmEx",
+        "usa": "0x800C52E4",
+        "ported": "0x800CA170",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIDma",
+        "usa": "0x800C5384",
+        "ported": "0x800CA210",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXISync",
+        "usa": "0x800C5470",
+        "ported": "0x800CA2FC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIClearInterrupts",
+        "usa": "0x800C56BC",
+        "ported": "0x800CA548",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXISetExiCallback",
+        "usa": "0x800C5704",
+        "ported": "0x800CA590",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIProbe",
+        "usa": "0x800C58F4",
+        "ported": "0x800CA780",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIProbeEx",
+        "usa": "0x800C5974",
+        "ported": "0x800CA800",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIAttach",
+        "usa": "0x800C5A28",
+        "ported": "0x800CA8B4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIDetach",
+        "usa": "0x800C5B34",
+        "ported": "0x800CA9C0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXISelect",
+        "usa": "0x800C5BF0",
+        "ported": "0x800CAA7C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIDeselect",
+        "usa": "0x800C5D1C",
+        "ported": "0x800CABA8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIIntrruptHandler",
+        "usa": "0x800C5E2C",
+        "ported": "0x800CACB8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIInit",
+        "usa": "0x800C61DC",
+        "ported": "0x800CB068",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXILock",
+        "usa": "0x800C63B0",
+        "ported": "0x800CB23C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIUnlock",
+        "usa": "0x800C64A4",
+        "ported": "0x800CB330",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIGetState",
+        "usa": "0x800C6580",
+        "ported": "0x800CB40C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "EXIGetID",
+        "usa": "0x800C65C0",
+        "ported": "0x800CB44C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSInitAlarm",
+        "usa": "0x8009E3CC",
+        "ported": "0x800A3318",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSCreateAlarm",
+        "usa": "0x8009E424",
+        "ported": "0x800A3370",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSSetAlarm",
+        "usa": "0x8009E684",
+        "ported": "0x800A35D0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSSetPeriodicAlarm",
+        "usa": "0x8009E6EC",
+        "ported": "0x800A3638",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSCancelAlarm",
+        "usa": "0x8009E768",
+        "ported": "0x800A36B4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__OSInitSram, before the read",
+        "usa": "0x800A3D00",
+        "ported": "0x800A8C4C",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800A3CCC -> 0x800A8C18 +0x34"
+      },
+      {
+        "name": "__OSLockSram",
+        "usa": "0x800A3E08",
+        "ported": "0x800A8D54",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "UnlockSram, before the write",
+        "usa": "0x800A40DC",
+        "ported": "0x800A9028",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800A3EC0 -> 0x800A8E0C +0x21C"
+      },
+      {
+        "name": "__OSLockSramEx",
+        "usa": "0x800A3E64",
+        "ported": "0x800A8DB0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__OSUnlockSram",
+        "usa": "0x800A41FC",
+        "ported": "0x800A9148",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__OSUnlockSramEx",
+        "usa": "0x800A4220",
+        "ported": "0x800A916C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__OSSyncSram",
+        "usa": "0x800A4244",
+        "ported": "0x800A9190",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSGetSoundMode",
+        "usa": "0x800A4254",
+        "ported": "0x800A91A0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSSetSoundMode",
+        "usa": "0x800A42D4",
+        "ported": "0x800A9220",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSGetProgressiveMode",
+        "usa": "0x800A4378",
+        "ported": "0x800A92C4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSSetProgressiveMode",
+        "usa": "0x800A43E8",
+        "ported": "0x800A9334",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSGetLanguage",
+        "usa": "0x800A448C",
+        "ported": "0x800A93D8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSGetWirelessID",
+        "usa": "0x800A44F8",
+        "ported": "0x800A9444",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSSetWirelessID",
+        "usa": "0x800A457C",
+        "ported": "0x800A94C8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSGetGbsMode",
+        "usa": "0x800A4628",
+        "ported": "0x800A9574",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSSetGbsMode",
+        "usa": "0x800A4698",
+        "ported": "0x800A95E4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSGetTime",
+        "usa": "0x800A67F0",
+        "ported": "0x800AB73C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "OSGetTick",
+        "usa": "0x800A6808",
+        "ported": "0x800AB754",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__OSGetSystemTime",
+        "usa": "0x800A6810",
+        "ported": "0x800AB75C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__OSMaskInterrupts",
+        "usa": "0x800A1D20",
+        "ported": "0x800A6C6C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__OSUnmaskInterrupts",
+        "usa": "0x800A1DA8",
+        "ported": "0x800A6CF4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__OSDispatchInterrupt",
+        "usa": "0x800A1E30",
+        "ported": "0x800A6D7C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "VISetPreRetraceCallback",
+        "usa": "0x800ACE10",
+        "ported": "0x800B1DB0",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "VISetPostRetraceCallback",
+        "usa": "0x800ACE54",
+        "ported": "0x800B1DF4",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "VIInit",
+        "usa": "0x800AD138",
+        "ported": "0x800B20E4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "VIWaitForRetrace",
+        "usa": "0x800AD5E8",
+        "ported": "0x800B2594",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "VIConfigure",
+        "usa": "0x800ADAB0",
+        "ported": "0x800B2A5C",
+        "status": "matched",
+        "method": "fuzzy_opcode+call_graph+neighbor",
+        "confidence": "medium",
+        "note": "seq=0.514, op=0.973, cg=12, margin=0.794"
+      },
+      {
+        "name": "VIConfigurePan",
+        "usa": "0x800AE2D8",
+        "ported": null,
+        "status": "missing",
+        "method": "fuzzy_failed",
+        "confidence": "none",
+        "note": "best=0x8010C730 seq=0.093 op=0.303 cg=4 margin=0.014",
+        "candidates": [
+          "0x8010C730",
+          "0x8010D548",
+          "0x800C3CEC",
+          "0x8010D65C",
+          "0x8010CAF8"
+        ]
+      },
+      {
+        "name": "VIFlush",
+        "usa": "0x800AE66C",
+        "ported": "0x800B3264",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "VISetNextFrameBuffer",
+        "usa": "0x800AE79C",
+        "ported": "0x800B3394",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "VISetBlack",
+        "usa": "0x800AE808",
+        "ported": "0x800B3400",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "VIGetRetraceCount",
+        "usa": "0x800AE884",
+        "ported": "0x800B347C",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "VIGetNextField",
+        "usa": "0x800AE930",
+        "ported": "0x800B3528",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "VIGetCurrentLine",
+        "usa": "0x800AE9CC",
+        "ported": "0x800B35C4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "VIGetTvFormat",
+        "usa": "0x800AEA64",
+        "ported": "0x800B365C",
+        "status": "matched",
+        "method": "fuzzy_near_exact+neighbor",
+        "confidence": "high",
+        "note": "seq=0.962, op=1.000, cg=8, seq_margin=0.692"
+      },
+      {
+        "name": "VIGetDTVStatus",
+        "usa": "0x800AEACC",
+        "ported": "0x800B36C4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__OSInitAudioSystem",
+        "usa": "0x8009F5E8",
+        "ported": "0x800A4534",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "__OSStopAudioSystem",
+        "usa": "0x8009F7A4",
+        "ported": "0x800A46F0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AIRegisterDMACallback",
+        "usa": "0x800B1D10",
+        "ported": "0x800B6908",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "AIInitDMA",
+        "usa": "0x800B1D54",
+        "ported": "0x800B694C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AIStartDMA",
+        "usa": "0x800B1DDC",
+        "ported": "0x800B69D4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AIStopDMA",
+        "usa": "0x800B1DF4",
+        "ported": "0x800B69EC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AIGetDMAStartAddr",
+        "usa": "0x800B1E0C",
+        "ported": "0x800B6A04",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AISetStreamPlayState",
+        "usa": "0x800B1E28",
+        "ported": "0x800B6A20",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AIGetStreamPlayState",
+        "usa": "0x800B1F00",
+        "ported": "0x800B6AF8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AISetDSPSampleRate",
+        "usa": "0x800B1F10",
+        "ported": "0x800B6B08",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AIGetDSPSampleRate",
+        "usa": "0x800B1FF0",
+        "ported": "0x800B6BE8",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AIGetStreamSampleRate",
+        "usa": "0x800B20D8",
+        "ported": "0x800B6CD0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AISetStreamVolLeft",
+        "usa": "0x800B20E8",
+        "ported": "0x800B6CE0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AIGetStreamVolLeft",
+        "usa": "0x800B2104",
+        "ported": "0x800B6CFC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AISetStreamVolRight",
+        "usa": "0x800B2114",
+        "ported": "0x800B6D0C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AIGetStreamVolRight",
+        "usa": "0x800B2130",
+        "ported": "0x800B6D28",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "AIInit",
+        "usa": "0x800B2140",
+        "ported": "0x800B6D38",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "ARRegisterDMACallback",
+        "usa": "0x800B2610",
+        "ported": "0x800B7208",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "ARGetDMAStatus",
+        "usa": "0x800B2654",
+        "ported": "0x800B724C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "ARStartDMA",
+        "usa": "0x800B2690",
+        "ported": "0x800B7288",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "ARAlloc",
+        "usa": "0x800B2780",
+        "ported": "0x800B7378",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "ARFree",
+        "usa": "0x800B27E8",
+        "ported": "0x800B73E0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "ARCheckInit",
+        "usa": "0x800B285C",
+        "ported": "0x800B7454",
+        "status": "matched",
+        "method": "masked_signature+neighbor_order",
+        "confidence": "high"
+      },
+      {
+        "name": "ARInit",
+        "usa": "0x800B2864",
+        "ported": "0x800B745C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "ARSetSize",
+        "usa": "0x800B2928",
+        "ported": "0x800B7520",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800B2864 -> 0x800B745C +0xC4"
+      },
+      {
+        "name": "ARGetBaseAddress",
+        "usa": "0x800B292C",
+        "ported": "0x800B7524",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "ARGetSize",
+        "usa": "0x800B2934",
+        "ported": "0x800B752C",
+        "status": "matched",
+        "method": "masked_signature+call_graph",
+        "confidence": "high"
+      },
+      {
+        "name": "ARQInit",
+        "usa": "0x800B4378",
+        "ported": "0x800B8F70",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "ARQPostRequest",
+        "usa": "0x800B43E8",
+        "ported": "0x800B8FE0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DSPCheckMailToDSP",
+        "usa": "0x800B4544",
+        "ported": "0x800B913C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DSPCheckMailFromDSP",
+        "usa": "0x800B4554",
+        "ported": "0x800B914C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DSPReadMailFromDSP",
+        "usa": "0x800B4564",
+        "ported": "0x800B915C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DSPSendMailToDSP",
+        "usa": "0x800B457C",
+        "ported": "0x800B9174",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DSPInit",
+        "usa": "0x800B4590",
+        "ported": "0x800B9188",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DSPAddTask",
+        "usa": "0x800B4654",
+        "ported": "0x800B924C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "DSPCancelTask",
+        "usa": "0x800B46C4",
+        "ported": "0x800B92BC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      }
+    ],
+    "hle_aux_code": [
+      {
+        "name": "disc.kRunCallback",
+        "usa": "0x800A88D4",
+        "ported": "0x800AD820",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800A8658 -> 0x800AD5A4 +0x27C",
+        "source": "tools/mp7_hle_disc.cpp"
+      },
+      {
+        "name": "restart.kAfterLoader",
+        "usa": "0x800A13D0",
+        "ported": "0x800A631C",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800A1024 -> 0x800A5F70 +0x3AC",
+        "source": "tools/mp7_hle_restart.cpp"
+      },
+      {
+        "name": "time.kAfterRead",
+        "usa": "0x800A3DDC",
+        "ported": "0x800A8D28",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800A3CCC -> 0x800A8C18 +0x110",
+        "source": "tools/mp7_hle_time.cpp"
+      },
+      {
+        "name": "time.kAfterWrite",
+        "usa": "0x800A41CC",
+        "ported": "0x800A9118",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800A3EC0 -> 0x800A8E0C +0x30C",
+        "source": "tools/mp7_hle_time.cpp"
+      },
+      {
+        "name": "audio.kAiDmaHandler",
+        "usa": "0x800B2328",
+        "ported": "0x800B6F20",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAiStreamHandler",
+        "usa": "0x800B22AC",
+        "ported": "0x800B6EA4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAramHandler",
+        "usa": "0x800B293C",
+        "ported": "0x800B7534",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kDspHandler",
+        "usa": "0x800B4754",
+        "ported": "0x800B934C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      }
+    ],
+    "hle_aux_data": [
+      {
+        "name": "card.kSlot",
+        "usa": "0x802BA4B0",
+        "ported": "0x802DD1B0",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=3/3",
+        "source": "tools/mp7_hle_card.cpp"
+      },
+      {
+        "name": "mic.kBlocks",
+        "usa": "0x802E7468",
+        "ported": "0x8030A168",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=3/3",
+        "source": "tools/mp7_hle_mic.cpp"
+      },
+      {
+        "name": "pad.kOrigins",
+        "usa": "0x802B95E0",
+        "ported": "0x802DC2E0",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/mp7_hle_pad.cpp"
+      },
+      {
+        "name": "time.kSettings",
+        "usa": "0x802B8820",
+        "ported": "0x802DB520",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/mp7_hle_time.cpp"
+      },
+      {
+        "name": "audio.kDspInitProgram",
+        "usa": "0x80265AA0",
+        "ported": "0x80288540",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      }
+    ],
+    "hle_r13_offsets": [
+      {
+        "name": "disc.kStopAtNextInterrupt",
+        "usa": -28328,
+        "ported": -28232,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/mp7_hle_disc.cpp"
+      },
+      {
+        "name": "disc.kCallback",
+        "usa": -28320,
+        "ported": -28224,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=4/4",
+        "source": "tools/mp7_hle_disc.cpp"
+      },
+      {
+        "name": "disc.kBreaking",
+        "usa": -28296,
+        "ported": -28200,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=3/3",
+        "source": "tools/mp7_hle_disc.cpp"
+      },
+      {
+        "name": "disc.kLastCommandWasRead",
+        "usa": -28264,
+        "ported": -28168,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/mp7_hle_disc.cpp"
+      },
+      {
+        "name": "mic.kInitialized",
+        "usa": -26680,
+        "ported": -26584,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/mp7_hle_mic.cpp"
+      },
+      {
+        "name": "pad.kEnabledPorts",
+        "usa": -27916,
+        "ported": -27804,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=5/5",
+        "source": "tools/mp7_hle_pad.cpp"
+      },
+      {
+        "name": "pad.kPendingPorts",
+        "usa": -27896,
+        "ported": -27784,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=4/4",
+        "source": "tools/mp7_hle_pad.cpp"
+      },
+      {
+        "name": "pad.kSamplingRate",
+        "usa": -27552,
+        "ported": -27440,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/mp7_hle_pad.cpp"
+      },
+      {
+        "name": "audio.kDspInitialized",
+        "usa": -27736,
+        "ported": -27624,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kDspTaskFirst",
+        "usa": -27720,
+        "ported": -27608,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kDspTaskLast",
+        "usa": -27708,
+        "ported": -27596,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kDspTaskCurrent",
+        "usa": -27716,
+        "ported": -27604,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kDspTaskTmp",
+        "usa": -27712,
+        "ported": -27600,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAiInitialized",
+        "usa": -27856,
+        "ported": -27744,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAiStreamCallback",
+        "usa": -27872,
+        "ported": -27760,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAiDmaCallback",
+        "usa": -27868,
+        "ported": -27756,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=4/4",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAiCallbackStack",
+        "usa": -27864,
+        "ported": -27752,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAiTickCount0",
+        "usa": -27844,
+        "ported": -27732,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAiTickCount1",
+        "usa": -27836,
+        "ported": -27724,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAiTickCount2",
+        "usa": -27828,
+        "ported": -27716,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAiTickCount3",
+        "usa": -27820,
+        "ported": -27708,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kAiTickCount4",
+        "usa": -27812,
+        "ported": -27700,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kArInitialized",
+        "usa": -27780,
+        "ported": -27668,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=3/3",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kArDmaCallback",
+        "usa": -27808,
+        "ported": -27696,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=4/4",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kArStackPointer",
+        "usa": -27784,
+        "ported": -27672,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=4/4",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kArStackEntries",
+        "usa": -27788,
+        "ported": -27676,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kArNextFree",
+        "usa": -27792,
+        "ported": -27680,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=4/4",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kArSize",
+        "usa": -27804,
+        "ported": -27692,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kArInternalSize",
+        "usa": -27800,
+        "ported": -27688,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kArExpansionSize",
+        "usa": -27796,
+        "ported": -27684,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=6/6",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kInterruptTable",
+        "usa": -28440,
+        "ported": -28344,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      },
+      {
+        "name": "audio.kArenaHi",
+        "usa": -28472,
+        "ported": -28376,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/gp7audio/audio_hle.cpp"
+      }
+    ],
+    "runtime_code": [
+      {
+        "name": "core.idle_pc",
+        "usa": "0x800A5248",
+        "ported": "0x800AA194",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800A50FC -> 0x800AA048 +0x14C",
+        "source": "tools/gp7runtime/src/core.hpp"
+      },
+      {
+        "name": "core.OSDisableInterrupts",
+        "usa": "0x800A1958",
+        "ported": "0x800A68A4",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.OSRestoreInterrupts",
+        "usa": "0x800A1980",
+        "ported": "0x800A68CC",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.DVDGetDriveStatus",
+        "usa": "0x800ABDF8",
+        "ported": "0x800B0D98",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.DVDGetCommandBlockStatus",
+        "usa": "0x800ABDAC",
+        "ported": "0x800B0D4C",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kWatchLoop",
+        "usa": "0x800071C0",
+        "ported": "0x800071C0",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x80006FD8 -> 0x80006FD8 +0x1E8",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kWatchLoopReturn",
+        "usa": "0x800071C4",
+        "ported": "0x800071C4",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x80006FD8 -> 0x80006FD8 +0x1EC",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kStatusWatch",
+        "usa": "0x800075B0",
+        "ported": "0x800075B0",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kStatusWatchLr",
+        "usa": "0x800075D0",
+        "ported": "0x800075D0",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800075B0 -> 0x800075B0 +0x20",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kStatusWatchEnd",
+        "usa": "0x80007654",
+        "ported": "0x80007654",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800075B0 -> 0x800075B0 +0xA4",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kWait9C50",
+        "usa": "0x80009C50",
+        "ported": "0x80009C50",
+        "status": "matched",
+        "method": "mid_function_lcs_aligned",
+        "confidence": "high",
+        "note": "in 0x80009B08 -> 0x80009B08 +0x148",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kWait9C50Lr",
+        "usa": "0x80009C68",
+        "ported": "0x80009C68",
+        "status": "matched",
+        "method": "mid_function_lcs_aligned",
+        "confidence": "high",
+        "note": "in 0x80009B08 -> 0x80009B08 +0x160",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kWait9DAC",
+        "usa": "0x80009DAC",
+        "ported": "0x80009DAC",
+        "status": "matched",
+        "method": "mid_function_lcs_aligned",
+        "confidence": "high",
+        "note": "in 0x80009B08 -> 0x80009B08 +0x2A4",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kWait9DACLr",
+        "usa": "0x80009DC4",
+        "ported": "0x80009DC4",
+        "status": "matched",
+        "method": "mid_function_lcs_aligned",
+        "confidence": "high",
+        "note": "in 0x80009B08 -> 0x80009B08 +0x2BC",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kWaitA0B4",
+        "usa": "0x8000A0B4",
+        "ported": "0x8000A0B4",
+        "status": "matched",
+        "method": "mid_function_lcs_aligned",
+        "confidence": "medium",
+        "note": "in 0x80009FB0 -> 0x80009FB0 +0x104",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kWaitA0B4Lr",
+        "usa": "0x8000A0CC",
+        "ported": "0x8000A0CC",
+        "status": "matched",
+        "method": "mid_function_lcs_aligned",
+        "confidence": "medium",
+        "note": "in 0x80009FB0 -> 0x80009FB0 +0x11C",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kWaitA324",
+        "usa": "0x8000A324",
+        "ported": "0x8000A324",
+        "status": "matched",
+        "method": "mid_function_lcs_aligned",
+        "confidence": "high",
+        "note": "in 0x8000A140 -> 0x8000A140 +0x1E4",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.kWaitA324Lr",
+        "usa": "0x8000A33C",
+        "ported": "0x8000A33C",
+        "status": "matched",
+        "method": "mid_function_lcs_aligned",
+        "confidence": "high",
+        "note": "in 0x8000A140 -> 0x8000A140 +0x1FC",
+        "source": "tools/gp7runtime/src/core.cpp"
+      }
+    ],
+    "runtime_data": [
+      {
+        "name": "core.kDummyCommandBlock",
+        "usa": "0x802B9380",
+        "ported": "0x802DC080",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7runtime/src/core.cpp"
+      }
+    ],
+    "runtime_r13_offsets": [
+      {
+        "name": "core.poll.kBlockWaitFlag",
+        "usa": -29952,
+        "ported": -29856,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=4/4",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.poll.kWatchCallbackFlag",
+        "usa": -29956,
+        "ported": -29860,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=3/3",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.poll.kWatchLastStatus",
+        "usa": -29960,
+        "ported": -29864,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2/2",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.poll.kDvdFatal",
+        "usa": -28200,
+        "ported": -28104,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.poll.kDvdPausing",
+        "usa": -28208,
+        "ported": -28112,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7runtime/src/core.cpp"
+      },
+      {
+        "name": "core.poll.kDvdExecuting",
+        "usa": -28224,
+        "ported": -28128,
+        "status": "matched",
+        "method": "r13_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/gp7runtime/src/core.cpp"
+      }
+    ],
+    "start_at_data": [
+      {
+        "name": "start_at.kOverlayTable",
+        "usa": "0x80257264",
+        "ported": "0x8025C6AC",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/mp7_start_at_core.cpp",
+        "check_entry0": "dll/actmanDLL.rel"
+      },
+      {
+        "name": "start_at.kCurrentOverlay",
+        "usa": "0x802F2F3C",
+        "ported": "0x80315CFC",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=27/27",
+        "source": "tools/mp7_start_at_core.cpp"
+      },
+      {
+        "name": "start_at.kPreviousOverlay",
+        "usa": "0x802F2290",
+        "ported": "0x80314FF0",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=1/1",
+        "source": "tools/mp7_start_at_core.cpp"
+      },
+      {
+        "name": "start_at.kPlayerConfig",
+        "usa": "0x80290C48",
+        "ported": "0x802B3748",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=109/109",
+        "source": "tools/mp7_start_at_core.cpp"
+      },
+      {
+        "name": "start_at.kMinigameTable",
+        "usa": "0x80259DF0",
+        "ported": "0x8025F28C",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=28/28",
+        "source": "tools/mp7_start_at_core.cpp"
+      }
+    ],
+    "real_mode_code": [
+      {
+        "name": "os_vector",
+        "usa": "0x8009E244",
+        "ported": "0x800A3190",
+        "status": "matched",
+        "method": "snippet_masked_exact",
+        "confidence": "high",
+        "source": "tools/mp7_overlays.cpp",
+        "size": "0x98",
+        "patch_offset": "0x6A",
+        "sha1": "db0876a3400c65f79971d7ec9a28fdfcc5715577"
+      },
+      {
+        "name": "os_syscall",
+        "usa": "0x800A4BE8",
+        "ported": "0x800A9B34",
+        "status": "matched",
+        "method": "snippet_masked_exact",
+        "confidence": "high",
+        "source": "tools/mp7_overlays.cpp",
+        "size": "0x1C",
+        "sha1": "d4f8f6b99dcdb630f2d88a0528948377c375558e"
+      },
+      {
+        "name": "os_config24mb",
+        "usa": "0x800A2E74",
+        "ported": "0x800A7DC0",
+        "status": "matched",
+        "method": "snippet_masked_exact",
+        "confidence": "high",
+        "source": "tools/mp7_overlays.cpp",
+        "size": "0x80",
+        "sha1": "968792c4f1f16ff11bd8946576d9afb1f417059c"
+      },
+      {
+        "name": "os_config48mb",
+        "usa": "0x800A2EF4",
+        "ported": "0x800A7E40",
+        "status": "matched",
+        "method": "snippet_masked_exact",
+        "confidence": "high",
+        "source": "tools/mp7_overlays.cpp",
+        "size": "0x80",
+        "sha1": "aae2af58f5bcd518888b1024adce0e1b6f7de3ba"
+      }
+    ],
+    "patches_dol": [
+      {
+        "name": "main.dol:write@0x801555C4",
+        "usa": "0x801555C4",
+        "ported": "0x8015A764",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x80155550 -> 0x8015A6F0 +0x74",
+        "kind": "write",
+        "section": 0
+      },
+      {
+        "name": "main.dol:write@0x801794DC",
+        "usa": "0x801794DC",
+        "ported": "0x8017E67C",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x80179250 -> 0x8017E3F0 +0x28C",
+        "kind": "write",
+        "section": 0
+      },
+      {
+        "name": "main.dol:write@0x800189C4",
+        "usa": "0x800189C4",
+        "ported": "0x80018998",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800183A0 -> 0x80018374 +0x624",
+        "kind": "write",
+        "section": 0
+      },
+      {
+        "name": "main.dol:insert@0x800A7948",
+        "usa": "0x800A7948",
+        "ported": "0x800AC894",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800A7924 -> 0x800AC870 +0x24",
+        "kind": "insert",
+        "section": 0
+      },
+      {
+        "name": "main.dol:insert@0x800A76C0",
+        "usa": "0x800A76C0",
+        "ported": "0x800AC60C",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800A769C -> 0x800AC5E8 +0x24",
+        "kind": "insert",
+        "section": 0
+      },
+      {
+        "name": "main.dol:write@0x802F3E30",
+        "usa": "0x802F3E30",
+        "ported": "0x80316BF0",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=3/3",
+        "kind": "write",
+        "section": 0
+      },
+      {
+        "name": "main.dol:write@0x802F3ED0",
+        "usa": "0x802F3ED0",
+        "ported": "0x80316C90",
+        "status": "matched",
+        "method": "data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=5/5",
+        "kind": "write",
+        "section": 0
+      },
+      {
+        "name": "main.dol:write@0x8004EF48",
+        "usa": "0x8004EF48",
+        "ported": "0x8004F348",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x8004EE9C -> 0x8004F29C +0xAC",
+        "kind": "write",
+        "section": 0
+      },
+      {
+        "name": "main.dol:write@0x80177F94",
+        "usa": "0x80177F94",
+        "ported": "0x8017D134",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x80177F30 -> 0x8017D0D0 +0x64",
+        "kind": "write",
+        "section": 0
+      },
+      {
+        "name": "main.dol:insert@0x800BD108",
+        "usa": "0x800BD108",
+        "ported": "0x800C1D00",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800BD0D8 -> 0x800C1CD0 +0x30",
+        "kind": "insert",
+        "section": 0
+      },
+      {
+        "name": "main.dol:insert@0x8004DFFC",
+        "usa": "0x8004DFFC",
+        "ported": "0x8004E3FC",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x8004DD44 -> 0x8004E144 +0x2B8",
+        "kind": "insert",
+        "section": 0
+      },
+      {
+        "name": "main.dol:write@0x8001187C",
+        "usa": "0x8001187C",
+        "ported": "0x80011850",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800117BC -> 0x80011790 +0xC0",
+        "kind": "write",
+        "section": 0
+      },
+      {
+        "name": "main.dol:insert@0x801949C0",
+        "usa": "0x801949C0",
+        "ported": "0x80199B78",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x80194754 -> 0x8019990C +0x26C",
+        "kind": "insert",
+        "section": 0
+      },
+      {
+        "name": "main.dol:insert@0x801937C8",
+        "usa": "0x801937C8",
+        "ported": "0x80198980",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x8019367C -> 0x80198834 +0x14C",
+        "kind": "insert",
+        "section": 0
+      },
+      {
+        "name": "main.dol:insert@0x80194320",
+        "usa": "0x80194320",
+        "ported": "0x801994D8",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x8019408C -> 0x80199244 +0x294",
+        "kind": "insert",
+        "section": 0
+      },
+      {
+        "name": "main.dol:insert@0x80046A88",
+        "usa": "0x80046A88",
+        "ported": "0x80046ACC",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x800467B8 -> 0x800467FC +0x2D0",
+        "kind": "insert",
+        "section": 0
+      },
+      {
+        "name": "main.dol:insert@0x8016E5F4",
+        "usa": "0x8016E5F4",
+        "ported": "0x80173794",
+        "status": "matched",
+        "method": "mid_function_exact_offset",
+        "confidence": "high",
+        "note": "in 0x8016E520 -> 0x801736C0 +0xD4",
+        "kind": "insert",
+        "section": 0
+      },
+      {
+        "name": "main.dol:insert@0x802179E4",
+        "usa": "0x802179E4",
+        "ported": "0x8021CB98",
+        "status": "matched",
+        "method": "mid_function_lcs_aligned",
+        "confidence": "high",
+        "note": "in 0x80216F6C -> 0x8021C120 +0xA78",
+        "kind": "insert",
+        "section": 0
+      }
+    ],
+    "patches_embedded": [
+      {
+        "name": "widescreen.helper_800109A0",
+        "usa": "0x800109A0",
+        "ported": "0x80010974",
+        "status": "matched",
+        "method": "masked_signature_exact",
+        "confidence": "high"
+      },
+      {
+        "name": "widescreen.sdata2_C04280C0",
+        "usa": -32576,
+        "ported": -32576,
+        "status": "matched",
+        "method": "r2_ref_consensus",
+        "confidence": "high",
+        "note": "votes=5/5"
+      },
+      {
+        "name": "widescreen.sdata2_C0828110",
+        "usa": -32496,
+        "ported": -32496,
+        "status": "matched",
+        "method": "r2_ref_consensus",
+        "confidence": "high",
+        "note": "votes=5/5"
+      }
+    ],
+    "patches_rel": [
+      {
+        "name": "instdll.rel:sec1:insert@0x00002974",
+        "usa": "0x00002974",
+        "ported": "0x00002ED8",
+        "status": "matched",
+        "method": "rel_fuzzy_window",
+        "confidence": "medium",
+        "note": "score=0.905, seq=0.810, margin=0.357",
+        "file": "instdll.rel",
+        "kind": "insert",
+        "section": 1,
+        "target_rel_sha1": "aec3ec7789ff97aac9ab663544c7c5d3d16d8109"
+      },
+      {
+        "name": "mgfreedll.rel:sec1:insert@0x00008A10",
+        "usa": "0x00008A10",
+        "ported": "0x00008B3C",
+        "status": "matched",
+        "method": "rel_masked_window_r12",
+        "confidence": "high",
+        "file": "mgfreedll.rel",
+        "kind": "insert",
+        "section": 1,
+        "target_rel_sha1": "f3a73265f493dc29eb76fc0ec0a1abe228077405"
+      },
+      {
+        "name": "mgfreedll.rel:sec4:write@0x00000258",
+        "usa": "0x00000258",
+        "ported": "0x00000258",
+        "status": "matched",
+        "method": "rel_data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2",
+        "file": "mgfreedll.rel",
+        "kind": "write",
+        "section": 4,
+        "target_rel_sha1": "f3a73265f493dc29eb76fc0ec0a1abe228077405"
+      },
+      {
+        "name": "mdsel7dll.rel:sec1:insert@0x00002434",
+        "usa": "0x00002434",
+        "ported": "0x000026D4",
+        "status": "matched",
+        "method": "rel_masked_window_r12",
+        "confidence": "high",
+        "file": "mdsel7dll.rel",
+        "kind": "insert",
+        "section": 1,
+        "target_rel_sha1": "bfa418db2dd26e201accf59bca5914a048d70259"
+      },
+      {
+        "name": "mdsel7dll.rel:sec1:insert@0x00002494",
+        "usa": "0x00002494",
+        "ported": "0x00002734",
+        "status": "matched",
+        "method": "rel_masked_window_r12",
+        "confidence": "high",
+        "file": "mdsel7dll.rel",
+        "kind": "insert",
+        "section": 1,
+        "target_rel_sha1": "bfa418db2dd26e201accf59bca5914a048d70259"
+      },
+      {
+        "name": "fileseldll.rel:sec1:insert@0x0000150C",
+        "usa": "0x0000150C",
+        "ported": "0x000019C8",
+        "status": "matched",
+        "method": "rel_masked_window_r5",
+        "confidence": "high",
+        "file": "fileseldll.rel",
+        "kind": "insert",
+        "section": 1,
+        "target_rel_sha1": "7d64fd6b6f32edf5d8872974c47179b8ba06dc74"
+      },
+      {
+        "name": "fileseldll.rel:sec4:write@0x0000003C",
+        "usa": "0x0000003C",
+        "ported": "0x0000003C",
+        "status": "matched",
+        "method": "rel_data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=2",
+        "file": "fileseldll.rel",
+        "kind": "write",
+        "section": 4,
+        "target_rel_sha1": "7d64fd6b6f32edf5d8872974c47179b8ba06dc74"
+      },
+      {
+        "name": "fileseldll.rel:sec1:insert@0x00004E9C",
+        "usa": "0x00004E9C",
+        "ported": "0x00005BC0",
+        "status": "matched",
+        "method": "rel_masked_window_r12",
+        "confidence": "high",
+        "file": "fileseldll.rel",
+        "kind": "insert",
+        "section": 1,
+        "target_rel_sha1": "7d64fd6b6f32edf5d8872974c47179b8ba06dc74"
+      },
+      {
+        "name": "fileseldll.rel:sec4:write@0x000000D0",
+        "usa": "0x000000D0",
+        "ported": "0x000000D0",
+        "status": "matched",
+        "method": "rel_data_ref_consensus",
+        "confidence": "high",
+        "note": "votes=6",
+        "file": "fileseldll.rel",
+        "kind": "write",
+        "section": 4,
+        "target_rel_sha1": "7d64fd6b6f32edf5d8872974c47179b8ba06dc74"
+      },
+      {
+        "name": "fileseldll.rel:sec1:insert@0x00004D88",
+        "usa": "0x00004D88",
+        "ported": "0x00005AAC",
+        "status": "matched",
+        "method": "rel_masked_window_r12",
+        "confidence": "high",
+        "file": "fileseldll.rel",
+        "kind": "insert",
+        "section": 1,
+        "target_rel_sha1": "7d64fd6b6f32edf5d8872974c47179b8ba06dc74"
+      },
+      {
+        "name": "m769Dll.rel:sec1:insert@0x0000D8A0",
+        "usa": "0x0000D8A0",
+        "ported": "0x0000D8A0",
+        "status": "matched",
+        "method": "rel_masked_window_r12",
+        "confidence": "high",
+        "file": "m769Dll.rel",
+        "kind": "insert",
+        "section": 1,
+        "target_rel_sha1": "57635dbdbbd8fecfeaf844b831c60be5f8a2e002"
+      },
+      {
+        "name": "m769Dll.rel:sec1:insert@0x0000DABC",
+        "usa": "0x0000DABC",
+        "ported": "0x0000DABC",
+        "status": "matched",
+        "method": "rel_masked_window_r12",
+        "confidence": "high",
+        "file": "m769Dll.rel",
+        "kind": "insert",
+        "section": 1,
+        "target_rel_sha1": "57635dbdbbd8fecfeaf844b831c60be5f8a2e002"
+      },
+      {
+        "name": "m701DLL.rel:sec1:write@0x0000CAC4",
+        "usa": "0x0000CAC4",
+        "ported": "0x0000CAC4",
+        "status": "matched",
+        "method": "rel_masked_window_r12",
+        "confidence": "high",
+        "file": "m701DLL.rel",
+        "kind": "write",
+        "section": 1,
+        "target_rel_sha1": "c475befb9ec84f1e8cef7796ab56a9c6149c3fe7"
+      },
+      {
+        "name": "m701DLL.rel:sec1:write@0x0000CAC8",
+        "usa": "0x0000CAC8",
+        "ported": "0x0000CAC8",
+        "status": "matched",
+        "method": "rel_masked_window_r12",
+        "confidence": "high",
+        "file": "m701DLL.rel",
+        "kind": "write",
+        "section": 1,
+        "target_rel_sha1": "c475befb9ec84f1e8cef7796ab56a9c6149c3fe7"
+      },
+      {
+        "name": "m701DLL.rel:sec1:write@0x0000CACC",
+        "usa": "0x0000CACC",
+        "ported": "0x0000CACC",
+        "status": "matched",
+        "method": "rel_masked_window_r12",
+        "confidence": "high",
+        "file": "m701DLL.rel",
+        "kind": "write",
+        "section": 1,
+        "target_rel_sha1": "c475befb9ec84f1e8cef7796ab56a9c6149c3fe7"
+      }
+    ]
+  }
+}

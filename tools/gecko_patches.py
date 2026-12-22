@@ -545,27 +545,45 @@ def print_summary(result: dict) -> None:
                 print(f"           {effect['reason']}")
 
 
+def region_paths(region: str) -> tuple[Path, Path, Path, Path]:
+    """Default (ini, dol, rels, table) paths for a region ID."""
+    ini = REPO_ROOT / "config" / "GameSettings" / f"{region}.ini"
+    if region == "GP7E01":
+        game = REPO_ROOT / "work" / "game"
+        table = REPO_ROOT / "config" / "overlay_patches.txt"
+    else:
+        game = REPO_ROOT / "work" / "regions" / region
+        table = REPO_ROOT / "config" / "regions" / f"{region}_overlay_patches.txt"
+    return ini, game / "sys" / "main.dol", game / "files" / "dll", table
+
+
 def main() -> int:
-    game = REPO_ROOT / "work" / "game"
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("ini", nargs="?", type=Path,
-                        default=REPO_ROOT / "config" / "GameSettings" / "GP7E01.ini")
-    parser.add_argument("--dol", type=Path, default=game / "sys" / "main.dol")
-    parser.add_argument("--rels", type=Path, default=game / "files" / "dll")
+    parser.add_argument("ini", nargs="?", type=Path, default=None)
+    parser.add_argument("--region", default="GP7E01",
+                        help="region ID (GP7E01, GP7P01, GP7J01; sets default ini/dol/rels/table)")
+    parser.add_argument("--dol", type=Path, default=None)
+    parser.add_argument("--rels", type=Path, default=None)
     parser.add_argument("-o", "--output", type=Path,
                         default=REPO_ROOT / "build" / "gecko_patches.json")
-    parser.add_argument("--table", type=Path, help="write the list for MP7RecompPrepare instead")
+    parser.add_argument("--table", type=Path, nargs="?", const=Path(),
+                        help="write the list for MP7RecompPrepare instead (default path for --region if omitted)")
     args = parser.parse_args()
+    default_ini, default_dol, default_rels, default_table = region_paths(args.region)
+    ini_path = args.ini or default_ini
+    dol_path = args.dol or default_dol
+    rels_path = args.rels or default_rels
+    table_path = default_table if args.table == Path() else args.table
     try:
-        codes = parse_ini(args.ini.read_text(encoding="utf-8"))
-        paths = sorted(args.rels.glob("*.rel"), key=lambda p: p.name.lower())
+        codes = parse_ini(ini_path.read_text(encoding="utf-8"))
+        paths = sorted(rels_path.glob("*.rel"), key=lambda p: p.name.lower())
         if not paths:
-            raise PatchError(f"no .rel files in {args.rels}")
-        result = compile_codes(codes, Dol(args.dol.read_bytes()), [Overlay(p) for p in paths])
-        if args.table:
-            args.table.write_text(patch_table(codes, result), encoding="ascii", newline="\n")
-            print(f"wrote {args.table}")
+            raise PatchError(f"no .rel files in {rels_path}")
+        result = compile_codes(codes, Dol(dol_path.read_bytes()), [Overlay(p) for p in paths])
+        if table_path:
+            table_path.write_text(patch_table(codes, result), encoding="ascii", newline="\n")
+            print(f"wrote {table_path}")
             return 0
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="ascii", newline="\n")

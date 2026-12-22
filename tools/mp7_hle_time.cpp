@@ -4,50 +4,44 @@
 // Clock and alarms need nothing here. The library's code for them is recompiled
 // and only uses the processor's time base and decrementer.
 #include "mp7_hle.hpp"
+#include "mp7_region.hpp"
 
 namespace mp7::hle {
 namespace {
 
-constexpr u32 kSettings = 0x802B8820;  // the library's copy, then its variables
+Region::Time s_time = ActiveRegion().time;
 constexpr u32 kSize = 64;
-constexpr u32 kFirstChanged = kSettings + 64;
-constexpr u32 kInSync = kSettings + 76;
-
-// In __OSInitSram, before it asks for the EXI bus.
-constexpr u32 kBeforeRead = 0x800A3D00;
-constexpr u32 kAfterRead = 0x800A3DDC;
-// In the function that __OSUnlockSram and __OSUnlockSramEx share. The checksums
-// are up to date there.
-constexpr u32 kBeforeWrite = 0x800A40DC;
-constexpr u32 kAfterWrite = 0x800A41CC;
+constexpr u32 kFirstChangedOffset = 64;
+constexpr u32 kInSyncOffset = 76;
 
 bool ReadSettings(Host &host, CPUState *cpu) {
-  u8 *guest = Pointer(cpu, kSettings, kSize);
+  u8 *guest = Pointer(cpu, s_time.settings, kSize);
   if (!guest)
     return false;
   std::memcpy(guest, host.SramSettings(), kSize);
-  cpu->gpr[31] = 1; // success; stored at kInSync
-  cpu->pc = kAfterRead;
+  cpu->gpr[31] = 1; // success; stored at s_time.settings + kInSyncOffset
+  cpu->pc = s_time.after_read;
   return true;
 }
 
 bool WriteSettings(Host &host, CPUState *cpu) {
-  const u8 *guest = Pointer(cpu, kSettings, kSize);
-  const u32 first = Read32(cpu, kFirstChanged);
+  const u8 *guest = Pointer(cpu, s_time.settings, kSize);
+  const u32 first = Read32(cpu, s_time.settings + kFirstChangedOffset);
   if (!guest || first > kSize)
     return false;
   std::memcpy(host.SramSettings() + first, guest + first, kSize - first);
   host.OnSramWritten();
-  Write32(cpu, kInSync, 1);
-  cpu->pc = kAfterWrite;
+  Write32(cpu, s_time.settings + kInSyncOffset, 1);
+  cpu->pc = s_time.after_write;
   return true;
 }
 
 } // namespace
 
 void AddTime(Functions *functions) {
-  functions->push_back({kBeforeRead, ReadSettings, "settings read"});
-  functions->push_back({kBeforeWrite, WriteSettings, "settings write"});
+  s_time = ActiveRegion().time;
+  functions->push_back({s_time.before_read, ReadSettings, "settings read"});
+  functions->push_back({s_time.before_write, WriteSettings, "settings write"});
 }
 
 } // namespace mp7::hle

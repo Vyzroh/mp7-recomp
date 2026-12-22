@@ -12,6 +12,7 @@
 
 #include "gp7video/video_core.hpp"
 #include "gp7video/video_host.hpp"
+#include "mp7_region.hpp"
 #include "precise_sleep.hpp"
 #include "save_paths.hpp"
 #include "shader_cache.hpp"
@@ -55,7 +56,8 @@ public:
       const char *s = std::getenv("GP7_PRESENT_DELAY_FIELDS");
       const long fields = s && *s ? std::strtol(s, nullptr, 10) : 0;
       return static_cast<u64>(fields > 0 && fields <= 4 ? fields : 0) *
-             (Machine::kCyclesPerSecond * 1001ull / 60000ull);
+             (mp7::ActiveRegion().pal ? Machine::kCyclesPerSecond / 50
+                                      : Machine::kCyclesPerSecond * 1001ull / 60000ull);
     }();
     return m_core.HostTimeForCycles(static_cast<u64>(ticks) + delay);
   }
@@ -67,8 +69,9 @@ public:
       PreciseSleepUntil(time);
   }
   float ViAspectRatio() override { return 4.0f / 3.0f; }
-  std::uint32_t ViRefreshNumerator() override { return 60000; }
-  std::uint32_t ViRefreshDenominator() override { return 1001; }
+  // The European game runs at 50 fields a second, the others at 59.94.
+  std::uint32_t ViRefreshNumerator() override { return mp7::ActiveRegion().pal ? 50 : 60000; }
+  std::uint32_t ViRefreshDenominator() override { return mp7::ActiveRegion().pal ? 1 : 1001; }
 
 private:
   Core &m_core;

@@ -82,6 +82,7 @@ Core::Core() : m_ram(kRamSize) {
   m_cpu.hid2 = 0xE0000000;
   m_cpu.msr = PPC_MSR_RI | PPC_MSR_DR | PPC_MSR_IR | PPC_MSR_FP;
   m_events.reserve(64);
+  InitRegionCache();
 }
 
 Core::~Core() = default;
@@ -150,7 +151,7 @@ int Core::TimedHle(CPUState *cpu, u32 address) {
   core.PublishTimebase();
   if (!core.m_profile.on)
     return core.m_hle_hook(cpu, address);
-  if (address == 0x800A8BBCu) {  // DVDLowRead(address, length, offset, callback)
+  if (address == core.m_dvd_low_read_pc) {  // DVDLowRead(address, length, offset, callback)
     ++core.m_profile.disc_reads;
     core.m_profile.disc_bytes += cpu->gpr[4];
   }
@@ -1013,87 +1014,100 @@ void Core::Watchdog() {
 // clock only, so it is the same on every machine.
 namespace {
 
-struct PollCode {
-  u32 address;
-  const u32 *words;
-  u32 count;
-};
-template <std::size_t N> constexpr PollCode Code(u32 address, const u32 (&words)[N]) {
-  return {address, words, static_cast<u32>(N)};
-}
-// The code the loops run while they wait, as in GP7E01 revision 1's main.dol.
-constexpr u32 kDisableInterrupts[] = {0x7C6000A6, 0x5464045E, 0x7C800124, 0x54638FFE,
-                                      0x4E800020};  // 800A1958 OSDisableInterrupts
-constexpr u32 kRestoreInterrupts[] = {0x2C030000, 0x7C8000A6, 0x4182000C, 0x60858000, 0x48000008,
-                                      0x5485045E, 0x7CA00124, 0x54838FFE,
-                                      0x4E800020};  // 800A1980 OSRestoreInterrupts
-// The status watch.
-constexpr u32 kWatchLoop[] = {0x480003F1, 0x800D8AFC, 0x2C000000, 0x4182FFF4};  // 800071C0
-constexpr u32 kStatusWatch[] = {0x9421FFF0, 0x7C0802A6, 0x90010014, 0x93E1000C, 0x93C10008,
-                                0x3C608024, 0x3BE34B30, 0x480A482D, 0x7C7E1B78, 0x800D8AF8,
-                                0x7C1E0000, 0x41820078};  // 800075B0, to the unchanged branch
-constexpr u32 kStatusWatchEnd[] = {0x83E1000C, 0x83C10008, 0x80010014,
-                                   0x7C0803A6, 0x38210010, 0x4E800020};  // 80007654
-constexpr u32 kGetDriveStatus[] = {
-    0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010, 0x4BFF5B4D, 0x800D91D8,
-    0x3BC30000, 0x2C000000, 0x4182000C, 0x3BE0FFFF, 0x4800005C, 0x800D91D0, 0x2C000000,
-    0x4182000C, 0x3BE00008, 0x48000048, 0x83ED91C0, 0x281F0000, 0x4082000C, 0x3BE00000,
-    0x48000034, 0x3C60802C, 0x38039380, 0x7C1F0040, 0x4082000C, 0x3BE00000, 0x4800001C,
-    0x4BFF5AF1, 0x83FF000C, 0x2C1F0003, 0x40820008, 0x3BE00001, 0x4BFF5B05, 0x7FC3F378,
-    0x4BFF5AFD, 0x7FE3FB78, 0x8001001C, 0x83E10014, 0x83C10010, 0x38210018, 0x7C0803A6,
-    0x4E800020};  // 800ABDF8 DVDGetDriveStatus
-constexpr PollCode kWatchCode[] = {
-    Code(0x800071C0, kWatchLoop),         Code(0x800075B0, kStatusWatch),
-    Code(0x80007654, kStatusWatchEnd),    Code(0x800ABDF8, kGetDriveStatus),
-    Code(0x800A1958, kDisableInterrupts), Code(0x800A1980, kRestoreInterrupts),
-};
-// The block waits.
-constexpr u32 kBlockStatus[] = {
-    0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x7C7F1B78, 0x4BFF5B99, 0x801F000C,
-    0x2C000003, 0x4082000C, 0x3BE00001, 0x48000008, 0x7C1F0378, 0x4BFF5BA5, 0x7FE3FB78,
-    0x8001001C, 0x83E10014, 0x38210018, 0x7C0803A6, 0x4E800020};  // 800ABDAC DVDGetCommandBlockStatus
-constexpr u32 kWait9C50[] = {0x800D8B00, 0x2C000000, 0x41820008, 0x48004C09,
-                             0x3861006C, 0x480A2149, 0x2C030000, 0x4082FFE4};
-constexpr u32 kWait9DAC[] = {0x800D8B00, 0x2C000000, 0x41820008, 0x48004AAD,
-                             0x3861006C, 0x480A1FED, 0x2C030000, 0x4082FFE4};
-constexpr u32 kWaitA0B4[] = {0x800D8B00, 0x2C000000, 0x41820008, 0x480047A5,
-                             0x38610040, 0x480A1CE5, 0x2C030000, 0x4082FFE4};
-constexpr u32 kWaitA324[] = {0x800D8B00, 0x2C000000, 0x41820008, 0x48004535,
-                             0x38610068, 0x480A1A75, 0x2C030000, 0x4082FFE4};
-#define GP7_BLOCK_WAIT_CODE(address, words)                                                     \
-  {Code(address, words), Code(0x800ABDAC, kBlockStatus), Code(0x800A1958, kDisableInterrupts), \
-   Code(0x800A1980, kRestoreInterrupts)}
-constexpr PollCode kWait9C50Code[] = GP7_BLOCK_WAIT_CODE(0x80009C50, kWait9C50);
-constexpr PollCode kWait9DACCode[] = GP7_BLOCK_WAIT_CODE(0x80009DAC, kWait9DAC);
-constexpr PollCode kWaitA0B4Code[] = GP7_BLOCK_WAIT_CODE(0x8000A0B4, kWaitA0B4);
-constexpr PollCode kWaitA324Code[] = GP7_BLOCK_WAIT_CODE(0x8000A324, kWaitA324);
-#undef GP7_BLOCK_WAIT_CODE
+enum PollKind : u8 { kPollStatusWatch = 0, kPollBlockWait = 1 };
 
-enum class PollKind : u8 { StatusWatch, BlockWait };
-struct PollLoop {
-  PollKind kind;
-  u32 pc, lr;  // the iteration's dispatch into the status function, and the return into the loop
-  const PollCode *code;
-  u32 code_runs;
-  u32 block;  // BlockWait: the command block's offset from r1
-};
-template <std::size_t N>
-constexpr PollLoop Loop(PollKind kind, u32 pc, u32 lr, const PollCode (&code)[N], u32 block) {
-  return {kind, pc, lr, code, static_cast<u32>(N), block};
+u32 EncodeBl(u32 source, u32 target) {
+  return 0x48000001u | ((target - source) & 0x03FFFFFCu);
 }
-constexpr u32 kGetDriveStatusPc = 0x800ABDF8, kBlockStatusPc = 0x800ABDAC;
-constexpr PollLoop kPollLoops[] = {
-    Loop(PollKind::StatusWatch, kGetDriveStatusPc, 0x800075D0, kWatchCode, 0),
-    Loop(PollKind::BlockWait, kBlockStatusPc, 0x80009C68, kWait9C50Code, 108),
-    Loop(PollKind::BlockWait, kBlockStatusPc, 0x80009DC4, kWait9DACCode, 108),
-    Loop(PollKind::BlockWait, kBlockStatusPc, 0x8000A0CC, kWaitA0B4Code, 64),
-    Loop(PollKind::BlockWait, kBlockStatusPc, 0x8000A33C, kWaitA324Code, 104),
-};
-constexpr u32 kWatchLoopReturn = 0x800071C4;  // 0x800075B0's return into the status watch
-constexpr u32 kDummyCommandBlock = 0x802B9380;  // DVDGetDriveStatus: "nothing executing"
+
+u32 EncodeLwzR13(u32 rd, s32 offset) {
+  return 0x800D0000u | (rd << 21) | (static_cast<u32>(offset) & 0xFFFFu);
+}
+
+void EncodeLisAddi(u32 rd_lis, u32 rd_addi, u32 address, u32 &out_lis, u32 &out_addi) {
+  const u32 lo = address & 0xFFFFu;
+  const u32 hi = ((address >> 16) + (lo >= 0x8000u ? 1u : 0u)) & 0xFFFFu;
+  out_lis = 0x3C000000u | (rd_lis << 21) | hi;
+  out_addi = 0x38000000u | (rd_addi << 21) | (rd_lis << 16) | lo;
+}
+
 constexpr u64 kPollMaxDispatches = 64;  // an iteration takes about 5 to 11
 
 } // namespace
+
+void Core::InitRegionCache() {
+  const mp7::Region &reg = mp7::ActiveRegion();
+  m_region_core = reg.core;
+  m_dvd_low_read_pc = reg.disc.dvd_low_read;
+  const mp7::Region::Core &c = m_region_core;
+
+  const PollCodeBuf disable_irqs{
+      c.os_disable_interrupts, {0x7C6000A6, 0x5464045E, 0x7C800124, 0x54638FFE, 0x4E800020}};
+  const PollCodeBuf restore_irqs{c.os_restore_interrupts,
+                                 {0x2C030000, 0x7C8000A6, 0x4182000C, 0x60858000, 0x48000008,
+                                  0x5485045E, 0x7CA00124, 0x54838FFE, 0x4E800020}};
+
+  const PollCodeBuf watch_loop{
+      c.watch_loop,
+      {EncodeBl(c.watch_loop, c.status_watch), EncodeLwzR13(0, c.poll_watch_callback_flag),
+       0x2C000000, 0x4182FFF4}};
+
+  u32 sw_lis = 0, sw_addi = 0;
+  EncodeLisAddi(3, 31, c.status_watch_table, sw_lis, sw_addi);
+  const PollCodeBuf status_watch{
+      c.status_watch,
+      {0x9421FFF0, 0x7C0802A6, 0x90010014, 0x93E1000C, 0x93C10008, sw_lis, sw_addi,
+       EncodeBl(c.status_watch + 28, c.dvd_get_drive_status), 0x7C7E1B78,
+       EncodeLwzR13(0, c.poll_watch_last_status), 0x7C1E0000, 0x41820078}};
+
+  const PollCodeBuf status_watch_end{
+      c.status_watch_end, {0x83E1000C, 0x83C10008, 0x80010014, 0x7C0803A6, 0x38210010, 0x4E800020}};
+
+  u32 dummy_lis = 0, dummy_addi = 0;
+  EncodeLisAddi(3, 0, c.dummy_command_block, dummy_lis, dummy_addi);
+  const u32 ds = c.dvd_get_drive_status;
+  const PollCodeBuf get_drive_status{
+      ds,
+      {0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010,
+       EncodeBl(ds + 20, c.os_disable_interrupts), EncodeLwzR13(0, c.poll_dvd_fatal), 0x3BC30000,
+       0x2C000000, 0x4182000C, 0x3BE0FFFF, 0x4800005C, EncodeLwzR13(0, c.poll_dvd_pausing),
+       0x2C000000, 0x4182000C, 0x3BE00008, 0x48000048, EncodeLwzR13(31, c.poll_dvd_executing),
+       0x281F0000, 0x4082000C, 0x3BE00000, 0x48000034, dummy_lis, dummy_addi, 0x7C1F0040,
+       0x4082000C, 0x3BE00000, 0x4800001C, EncodeBl(ds + 112, c.os_disable_interrupts), 0x83FF000C,
+       0x2C1F0003, 0x40820008, 0x3BE00001, EncodeBl(ds + 132, c.os_restore_interrupts), 0x7FC3F378,
+       EncodeBl(ds + 140, c.os_restore_interrupts), 0x7FE3FB78, 0x8001001C, 0x83E10014, 0x83C10010,
+       0x38210018, 0x7C0803A6, 0x4E800020}};
+
+  const u32 bs = c.dvd_get_command_block_status;
+  const PollCodeBuf block_status{
+      bs,
+      {0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x7C7F1B78,
+       EncodeBl(bs + 20, c.os_disable_interrupts), 0x801F000C, 0x2C000003, 0x4082000C, 0x3BE00001,
+       0x48000008, 0x7C1F0378, EncodeBl(bs + 48, c.os_restore_interrupts), 0x7FE3FB78, 0x8001001C,
+       0x83E10014, 0x38210018, 0x7C0803A6, 0x4E800020}};
+
+  auto make_block_wait = [&](u32 wait_addr, u32 lr, u32 block) -> PollLoopBuf {
+    const PollCodeBuf wait_code{
+        wait_addr,
+        {EncodeLwzR13(0, c.poll_block_wait_flag), 0x2C000000, 0x41820008,
+         EncodeBl(wait_addr + 12, c.block_wait_helper), 0x38610000u | block,
+         EncodeBl(wait_addr + 20, bs), 0x2C030000, 0x4082FFE4}};
+    return {kPollBlockWait, bs, lr, block, {wait_code, block_status, disable_irqs, restore_irqs}, false};
+  };
+
+  m_poll_loops = {{
+      {kPollStatusWatch,
+       ds,
+       c.status_watch_lr,
+       0,
+       {watch_loop, status_watch, status_watch_end, get_drive_status, disable_irqs, restore_irqs},
+       false},
+      make_block_wait(c.wait_9c50, c.wait_9c50_lr, 108),
+      make_block_wait(c.wait_9dac, c.wait_9dac_lr, 108),
+      make_block_wait(c.wait_a0b4, c.wait_a0b4_lr, 64),
+      make_block_wait(c.wait_a324, c.wait_a324_lr, 104),
+  }};
+}
 
 bool Core::ReadGuest32(u32 ea, u32 &value) {
   const u8 *p = RamAt(Physical(ea), 4);
@@ -1107,8 +1121,8 @@ bool Core::ReadGuest32(u32 ea, u32 &value) {
 // iteration, the code is that loop's and the rest of the iteration would find
 // the same answer as now (the status functions done on RAM).
 bool Core::PollLoopWaiting() {
-  const PollLoop *loop = nullptr;
-  for (const PollLoop &l : kPollLoops) {
+  PollLoopBuf *loop = nullptr;
+  for (PollLoopBuf &l : m_poll_loops) {
     if (l.pc == m_cpu.pc && l.lr == m_cpu.lr) {
       loop = &l;
       break;
@@ -1116,36 +1130,48 @@ bool Core::PollLoopWaiting() {
   }
   if (!loop)
     return false;
-  for (u32 r = 0; r < loop->code_runs; ++r) {
-    const PollCode &code = loop->code[r];
-    for (u32 i = 0; i < code.count; ++i) {
-      u32 word;
-      if (!ReadGuest32(code.address + 4 * i, word) || word != code.words[i])
+  for (const PollCodeBuf &code : loop->code) {
+    for (u32 i = 0; i < code.words.size(); ++i) {
+      u32 word = 0;
+      if (!ReadGuest32(code.address + 4 * i, word) || word != code.words[i]) {
+        if (!loop->mismatch_logged) {
+          loop->mismatch_logged = true;
+          std::fprintf(stderr,
+                       "[native] poll-skip pattern mismatch at 0x%08X (pc 0x%08X lr 0x%08X): "
+                       "expected 0x%08X, got 0x%08X (region %s)\n",
+                       code.address + 4 * i, m_cpu.pc, m_cpu.lr, code.words[i], word,
+                       mp7::ActiveRegion().id);
+        }
         return false;
+      }
     }
   }
   const u32 r1 = m_cpu.gpr[1], r13 = m_cpu.gpr[13];
-  if (loop->kind == PollKind::BlockWait) {
+  const mp7::Region::Core &c = m_region_core;
+  if (loop->kind == kPollBlockWait) {
     // In the loop's frame: r3 = r1 + block; it goes on while the block's state
     // (DVDGetCommandBlockStatus: COPYING reads as BUSY) isn't DVD_STATE_END.
     u32 flag, state;
-    return m_cpu.gpr[3] == r1 + loop->block && ReadGuest32(r13 - 29952u, flag) && flag == 0 &&
+    return m_cpu.gpr[3] == r1 + loop->block &&
+           ReadGuest32(r13 + static_cast<u32>(c.poll_block_wait_flag), flag) && flag == 0 &&
            ReadGuest32(m_cpu.gpr[3] + 12, state) && state != 0;
   }
-  u32 caller;  // 0x800075B0's frame: stwu r1, -16(r1); stw r0, 20(r1)
-  if (!ReadGuest32(r1 + 20, caller) || caller != kWatchLoopReturn)
+  u32 caller;  // status_watch's frame: stwu r1, -16(r1); stw r0, 20(r1)
+  if (!ReadGuest32(r1 + 20, caller) || caller != c.watch_loop_return)
     return false;
   u32 flag, last, fatal, pausing, executing;
-  if (!ReadGuest32(r13 - 29956u, flag) || flag != 0 || !ReadGuest32(r13 - 29960u, last) ||
-      !ReadGuest32(r13 - 28200u, fatal) || !ReadGuest32(r13 - 28208u, pausing) ||
-      !ReadGuest32(r13 - 28224u, executing))
+  if (!ReadGuest32(r13 + static_cast<u32>(c.poll_watch_callback_flag), flag) || flag != 0 ||
+      !ReadGuest32(r13 + static_cast<u32>(c.poll_watch_last_status), last) ||
+      !ReadGuest32(r13 + static_cast<u32>(c.poll_dvd_fatal), fatal) ||
+      !ReadGuest32(r13 + static_cast<u32>(c.poll_dvd_pausing), pausing) ||
+      !ReadGuest32(r13 + static_cast<u32>(c.poll_dvd_executing), executing))
     return false;
   u32 status;
   if (fatal != 0)
     status = 0xFFFFFFFFu;  // DVD_STATE_FATAL_ERROR
   else if (pausing != 0)
     status = 8;  // DVD_STATE_PAUSING
-  else if (executing == 0 || executing == kDummyCommandBlock)
+  else if (executing == 0 || executing == c.dummy_command_block)
     status = 0;  // DVD_STATE_END
   else {
     u32 state;
@@ -1229,6 +1255,7 @@ void Core::PollSkip(u64 limit) {
 }
 
 int Core::Run(const RunOptions &options) {
+  InitRegionCache();
   m_options = options;
   m_pacing.store(options.pace && !options.deterministic, std::memory_order_relaxed);
   const u64 limit = options.seconds > 0
@@ -1242,7 +1269,9 @@ int Core::Run(const RunOptions &options) {
     m_module->on_state_loaded(&m_cpu);
   int result = 0;
   const bool poll_skip = m_options.poll_skip;
-  const u32 idle_pc = m_options.idle_pc;
+  const u32 idle_pc = m_options.idle_pc ? m_options.idle_pc : m_region_core.idle_pc;
+  const u32 get_drive_status_pc = m_region_core.dvd_get_drive_status;
+  const u32 block_status_pc = m_region_core.dvd_get_command_block_status;
   t_guest_thread = true;
   if (const char *off = std::getenv("GP7_NO_LOCAL_JUMPS"); off && *off && *off != '0')
     m_local_jumps = false;
@@ -1288,7 +1317,7 @@ int Core::Run(const RunOptions &options) {
     m_cpu.exception = 0;
     m_cpu.program_exception = 0;
     EndDispatch();
-    if (poll_skip && (m_cpu.pc == kGetDriveStatusPc || m_cpu.pc == kBlockStatusPc))
+    if (poll_skip && (m_cpu.pc == get_drive_status_pc || m_cpu.pc == block_status_pc))
       PollSkip(limit);
     if (m_cpu.pc == idle_pc && !m_events.empty() && m_events.front().when > m_cycles &&
         !m_has_posted.load(std::memory_order_acquire)) {

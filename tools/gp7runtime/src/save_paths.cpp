@@ -35,12 +35,12 @@ bool HasGciExtension(const fs::path &path) {
   return ext == ".gci";
 }
 
-bool NameMentionsGp7e(const fs::path &path) {
+bool NameMentionsCode(const fs::path &path, const std::string &game_code) {
   std::string name = PathToUtf8(path.filename());
   for (char &c : name)
     if (c >= 'a' && c <= 'z')
       c = static_cast<char>(c - 'a' + 'A');
-  return name.find("GP7E") != std::string::npos;
+  return name.find(game_code) != std::string::npos;
 }
 
 struct BackupStamp {
@@ -141,7 +141,7 @@ enum class GciCheck {
   NotMp7,
 };
 
-GciCheck InspectGci(const fs::path &path, std::string *reason) {
+GciCheck InspectGci(const fs::path &path, std::string *reason, const SaveRegion &region) {
   if (!HasGciExtension(path))
     return GciCheck::NotMp7;
   std::error_code ec;
@@ -149,7 +149,7 @@ GciCheck InspectGci(const fs::path &path, std::string *reason) {
     return GciCheck::NotMp7;
   const std::uint64_t size = fs::file_size(path, ec);
   if (ec) {
-    if (NameMentionsGp7e(path)) {
+    if (NameMentionsCode(path, region.game_code)) {
       if (reason)
         *reason = "could not read file size";
       return GciCheck::InvalidMp7;
@@ -158,7 +158,7 @@ GciCheck InspectGci(const fs::path &path, std::string *reason) {
   }
   std::ifstream in(path, std::ios::binary);
   if (!in) {
-    if (NameMentionsGp7e(path)) {
+    if (NameMentionsCode(path, region.game_code)) {
       if (reason)
         *reason = "could not open file";
       return GciCheck::InvalidMp7;
@@ -170,9 +170,9 @@ GciCheck InspectGci(const fs::path &path, std::string *reason) {
   in.read(reinterpret_cast<char *>(header.data()), want);
   const std::streamsize got = in.gcount();
 
-  const bool header_gp7e = got >= 4 && std::memcmp(header.data(), "GP7E", 4) == 0;
-  if (!header_gp7e) {
-    if (got < 4 && NameMentionsGp7e(path)) {
+  const bool header_code = got >= 4 && std::memcmp(header.data(), region.game_code.data(), 4) == 0;
+  if (!header_code) {
+    if (got < 4 && NameMentionsCode(path, region.game_code)) {
       if (reason)
         *reason = "file smaller than 64-byte GCI header (" + std::to_string(size) + " bytes)";
       return GciCheck::InvalidMp7;
@@ -203,12 +203,49 @@ GciCheck InspectGci(const fs::path &path, std::string *reason) {
   return GciCheck::ValidMp7;
 }
 
-bool HasAnyValidMp7Gci(const fs::path &card_dir) {
+#ifndef _WIN32
+fs::path HomeDir() {
+  const char *home = std::getenv("HOME");
+  return home && *home ? fs::path(home) : fs::path();
+}
+
+// $XDG_DATA_HOME (an absolute path only, as the XDG specification says), else ~/.local/share.
+fs::path XdgDataDir() {
+  if (const char *xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg == '/')
+    return fs::path(xdg);
+  const fs::path home = HomeDir();
+  return home.empty() ? fs::path() : home / ".local" / "share";
+}
+
+// XDG_DOCUMENTS_DIR="$HOME/..." from user-dirs.dirs, which names localised folders.
+fs::path XdgDocumentsDir(const fs::path &home) {
+  if (const char *env = std::getenv("XDG_DOCUMENTS_DIR"); env && *env == '/')
+    return fs::path(env);
+  const char *config = std::getenv("XDG_CONFIG_HOME");
+  std::ifstream in((config && *config == '/' ? fs::path(config) : home / ".config") / "user-dirs.dirs");
+  const std::string key = "XDG_DOCUMENTS_DIR=\"";
+  for (std::string line; std::getline(in, line);) {
+    if (line.compare(0, key.size(), key) != 0)
+      continue;
+    const std::size_t end = line.rfind('"');
+    if (end == std::string::npos || end < key.size())
+      continue;
+    std::string value = line.substr(key.size(), end - key.size());
+    if (value.compare(0, 5, "$HOME") == 0)
+      return home / fs::path(value.substr(5)).relative_path();
+    if (!value.empty() && value[0] == '/')
+      return fs::path(value);
+  }
+  return {};
+}
+#endif
+
+bool HasAnyValidMp7Gci(const fs::path &card_dir, const SaveRegion &region) {
   std::error_code ec;
   if (!fs::is_directory(card_dir, ec))
     return false;
   for (auto it = fs::directory_iterator(card_dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-    if (InspectGci(it->path(), nullptr) == GciCheck::ValidMp7)
+    if (InspectGci(it->path(), nullptr, region) == GciCheck::ValidMp7)
       return true;
   }
   return false;
@@ -247,9 +284,17 @@ fs::path SystemDocumentsDir() {
     CoTaskMemFree(wide);
   return {};
 #else
-  if (const char *home = std::getenv("HOME"); home && *home)
-    return fs::path(home) / "Documents";
-  return {};
+  const fs::path home = HomeDir();
+  if (home.empty())
+    return {};
+  fs::path docs = XdgDocumentsDir(home);
+  if (docs.empty())
+    docs = home / "Documents";
+  // "$HOME/" in user-dirs.dirs means that the folder is turned off.
+  std::error_code ec;
+  if (!fs::is_directory(docs, ec) || fs::equivalent(docs, home, ec))
+    return {};
+  return docs;
 #endif
 }
 
@@ -267,7 +312,7 @@ fs::path SystemLocalAppDataDir() {
     return fs::path(env);
   return {};
 #else
-  return {};
+  return XdgDataDir();
 #endif
 }
 
@@ -278,6 +323,15 @@ SaveRootResult ResolveSaveRoot(const SaveRootQuery &query, const SavePathEnv &en
     const fs::path docs = env.documents_dir.has_value() ? *env.documents_dir : SystemDocumentsDir();
     if (!docs.empty())
       return {docs / "My Games" / "Mario Party 7 Recompiled", "Documents (interactive)"};
+#ifdef _WIN32
+    const fs::path data = env.data_dir.value_or(fs::path());
+#else
+    const fs::path data = env.data_dir.has_value() ? *env.data_dir
+                          : env.documents_dir.has_value() ? fs::path()
+                                                          : XdgDataDir();
+#endif
+    if (!data.empty())
+      return {data / "Mario Party 7 Recompiled", "data folder (no Documents folder)"};
     if (!query.user_dir.empty())
       return {query.user_dir, "user-dir (Documents unavailable)"};
     return {{}, "none (Documents unavailable)"};
@@ -287,14 +341,15 @@ SaveRootResult ResolveSaveRoot(const SaveRootQuery &query, const SavePathEnv &en
   return {{}, "none (no --user-dir)"};
 }
 
-bool IsValidMp7Gci(const fs::path &path, std::string *reason) {
-  return InspectGci(path, reason) == GciCheck::ValidMp7;
+bool IsValidMp7Gci(const fs::path &path, std::string *reason, const SaveRegion &region) {
+  return InspectGci(path, reason, region) == GciCheck::ValidMp7;
 }
 
 MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
                                      const fs::path &user_dir,
                                      const fs::path &exe_dir,
-                                     const SavePathEnv &env) {
+                                     const SavePathEnv &env,
+                                     const SaveRegion &region) {
   MigrationResult result;
   if (save_root.empty())
     return result;
@@ -305,8 +360,8 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
   };
 
   const fs::path dest_gc = save_root / "GC";
-  const fs::path dest_card = dest_gc / "USA" / "Card A";
-  if (HasAnyValidMp7Gci(dest_card))
+  const fs::path dest_card = dest_gc / region.folder / "Card A";
+  if (HasAnyValidMp7Gci(dest_card, region))
     return result;
 
   const fs::path local_app_data =
@@ -346,7 +401,7 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
 
   for (const fs::path &cand : candidates) {
     const fs::path cand_gc = cand / "GC";
-    const fs::path cand_card = cand_gc / "USA" / "Card A";
+    const fs::path cand_card = cand_gc / region.folder / "Card A";
     FoundSource found;
     found.root = cand;
 
@@ -358,7 +413,7 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
 
       for (const fs::path &p : entries) {
         std::string reason;
-        const GciCheck status = InspectGci(p, &reason);
+        const GciCheck status = InspectGci(p, &reason, region);
         if (status == GciCheck::InvalidMp7) {
           log("[native] saves: skipping invalid save " + PathToUtf8(p) + " (" + reason + ")");
         } else if (status == GciCheck::ValidMp7) {
@@ -374,7 +429,7 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
       if (!best.has_value() || found.newest_time > best->newest_time)
         best = std::move(found);
     } else {
-      const fs::path raw_card = cand_gc / "MemoryCardA.USA.raw";
+      const fs::path raw_card = cand_gc / ("MemoryCardA." + region.folder + ".raw");
       if (fs::is_regular_file(raw_card, ec)) {
         result.raw_card_hints.push_back(raw_card);
         log("[native] saves: found raw memory card " + PathToUtf8(raw_card) +
@@ -404,11 +459,11 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
       continue;
     }
     log("[native] saves: migrated " + PathToUtf8(src) + " -> " + PathToUtf8(dst));
-    result.copied_files.push_back("USA/Card A/" + PathToUtf8(src.filename()));
+    result.copied_files.push_back(region.folder + "/Card A/" + PathToUtf8(src.filename()));
   }
 
-  const fs::path src_sram = best->root / "GC" / "SRAM.raw";
-  const fs::path dst_sram = dest_gc / "SRAM.raw";
+  const fs::path src_sram = best->root / "GC" / region.SramName();
+  const fs::path dst_sram = dest_gc / region.SramName();
   if (fs::is_regular_file(src_sram, ec) && !fs::exists(dst_sram, ec)) {
     fs::copy_file(src_sram, dst_sram, fs::copy_options::none, ec);
     if (ec) {
@@ -416,14 +471,15 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
       ec.clear();
     } else {
       log("[native] saves: migrated " + PathToUtf8(src_sram) + " -> " + PathToUtf8(dst_sram));
-      result.copied_files.push_back("SRAM.raw");
+      result.copied_files.push_back(region.SramName());
     }
   }
 
   if (!result.copied_files.empty()) {
     result.migrated = true;
     result.source_root = best->root;
-    std::ofstream marker(dest_gc / "migrated-from.txt", std::ios::trunc);
+    std::ofstream marker(dest_gc / (region.Usa() ? "migrated-from.txt" : "migrated-from." + region.folder + ".txt"),
+                         std::ios::trunc);
     if (marker) {
       marker << "source: " << PathToUtf8(best->root) << "\n";
       marker << "date: " << FormatTimestamp("%Y-%m-%d %H:%M:%S") << "\n";
@@ -437,7 +493,8 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
 
 bool WriteSramAtomic(const fs::path &save_root,
                      const std::array<std::uint8_t, 4> &prefix,
-                     const std::array<std::uint8_t, 64> &sram) {
+                     const std::array<std::uint8_t, 64> &sram,
+                     const SaveRegion &region) {
   if (save_root.empty())
     return false;
   std::error_code ec;
@@ -446,8 +503,8 @@ bool WriteSramAtomic(const fs::path &save_root,
   if (ec)
     return false;
 
-  const fs::path dst = gc_dir / "SRAM.raw";
-  const fs::path tmp = gc_dir / "SRAM.raw.tmp";
+  const fs::path dst = gc_dir / region.SramName();
+  const fs::path tmp = gc_dir / (region.SramName() + ".tmp");
 
   std::array<std::uint8_t, 68> raw{};
   std::memcpy(raw.data(), prefix.data(), prefix.size());
@@ -474,13 +531,14 @@ bool WriteSramAtomic(const fs::path &save_root,
   return true;
 }
 
-bool BackupSaves(const fs::path &save_root, int max_backups, const std::string &stamp_override) {
+bool BackupSaves(const fs::path &save_root, int max_backups, const std::string &stamp_override,
+                 const SaveRegion &region) {
   if (save_root.empty())
     return false;
   std::error_code ec;
   const fs::path gc_dir = save_root / "GC";
-  const fs::path card_dir = gc_dir / "USA" / "Card A";
-  const fs::path sram_path = gc_dir / "SRAM.raw";
+  const fs::path card_dir = gc_dir / region.folder / "Card A";
+  const fs::path sram_path = gc_dir / region.SramName();
 
   std::vector<fs::path> gcis;
   if (fs::is_directory(card_dir, ec)) {
@@ -494,7 +552,7 @@ bool BackupSaves(const fs::path &save_root, int max_backups, const std::string &
   if (gcis.empty() && !has_sram)
     return false;
 
-  const fs::path backups_root = gc_dir / "Backups";
+  const fs::path backups_root = gc_dir / region.BackupsFolder();
   fs::create_directories(backups_root, ec);
   if (ec)
     return false;
@@ -517,7 +575,7 @@ bool BackupSaves(const fs::path &save_root, int max_backups, const std::string &
       ec.clear();
   }
   if (has_sram) {
-    fs::copy_file(sram_path, backup_dir / "SRAM.raw", fs::copy_options::overwrite_existing, ec);
+    fs::copy_file(sram_path, backup_dir / region.SramName(), fs::copy_options::overwrite_existing, ec);
     if (!ec)
       ++copied;
     else

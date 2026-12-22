@@ -3,6 +3,7 @@
 #include "controls_config.hpp"
 #include "local_addresses.hpp"
 #include "settings_config.hpp"
+#include "settings_widgets.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -44,11 +45,13 @@ struct ChoiceItem {
   const char *label;
 };
 
+#if defined(_WIN32)
 constexpr ChoiceItem kBackendChoices[] = {
     {"Vulkan", "Vulkan"},
     {"D3D12", "Direct3D 12"},
     {"D3D", "Direct3D 11"},
 };
+#endif
 
 constexpr ChoiceItem kResolutionChoices[] = {
     {"640x528", "1x Native (640x528)"},
@@ -117,6 +120,14 @@ constexpr ChoiceItem kAudioOutputChoices[] = {
     {"true", "Muted"},
 };
 
+constexpr ChoiceItem kLanguageChoices[] = {
+    {"english", "English"},
+    {"german", "Deutsch"},
+    {"french", "Français"},
+    {"spanish", "Español"},
+    {"italian", "Italiano"},
+};
+
 constexpr ChoiceItem kNetBufferChoices[] = {
     {"auto", "Auto (Recommended)"},
     {"2", "2 frames (LAN)"},
@@ -128,36 +139,6 @@ constexpr ChoiceItem kNetBufferChoices[] = {
 constexpr ChoiceItem kMicChoices[] = {
     {"true", "Enabled (System Mic)"},
     {"false", "Disabled"},
-};
-
-// Palette matching the flat dark mockup with a single saturated blue accent (#1a5cff).
-constexpr ImVec4 kColBgMain{0.071f, 0.075f, 0.086f, 1.0f};       // #121316
-constexpr ImVec4 kColBgSidebar{0.086f, 0.090f, 0.106f, 1.0f};    // #16171B
-constexpr ImVec4 kColBgCard{0.102f, 0.110f, 0.129f, 1.0f};       // #1A1C21
-constexpr ImVec4 kColBgHover{0.141f, 0.153f, 0.184f, 1.0f};      // #24272F
-constexpr ImVec4 kColBgActive{0.173f, 0.188f, 0.227f, 1.0f};     // #2C303A
-constexpr ImVec4 kColBgPopup{0.098f, 0.106f, 0.125f, 0.99f};     // #191B20
-constexpr ImVec4 kColDivider{0.165f, 0.176f, 0.208f, 1.0f};      // #2A2D35
-constexpr ImVec4 kColBorder{0.220f, 0.235f, 0.275f, 1.0f};       // #383C46
-constexpr ImVec4 kColBorderHover{0.310f, 0.333f, 0.388f, 1.0f};  // #4F5563
-constexpr ImVec4 kColText{0.953f, 0.957f, 0.965f, 1.0f};         // #F3F4F6
-constexpr ImVec4 kColTextMuted{0.557f, 0.576f, 0.620f, 1.0f};    // #8E939E
-constexpr ImVec4 kColTextDim{0.463f, 0.482f, 0.525f, 1.0f};      // #767B86
-constexpr ImVec4 kColAccent{0.102f, 0.361f, 1.000f, 1.0f};       // #1A5CFF
-constexpr ImVec4 kColAccentHover{0.200f, 0.439f, 1.000f, 1.0f};  // #3370FF
-constexpr ImVec4 kColAccentActive{0.075f, 0.282f, 0.800f, 1.0f}; // #1348CC
-constexpr ImVec4 kColAccentSoft{0.102f, 0.361f, 1.000f, 0.14f};
-constexpr ImVec4 kColGreen{0.204f, 0.780f, 0.349f, 1.0f};        // #34C759
-constexpr ImVec4 kColError{0.941f, 0.337f, 0.310f, 1.0f};        // #F0564F
-
-struct UiFonts {
-  ImFont *regular = nullptr;
-  ImFont *semibold = nullptr;
-  ImFont *bold = nullptr;
-  ImFont *brand = nullptr;
-  ImFont *heading = nullptr;
-  ImFont *small_reg = nullptr;
-  ImFont *small_semi = nullptr;
 };
 
 enum class Tab {
@@ -1276,9 +1257,9 @@ int DrawMultiplayerTab(SettingsValues &settings, NetplayUi &ui, const std::strin
                        const UiFonts &fonts, float s, float row_pad_y) {
   int request = 0;
   DrawSectionHeader("Multiplayer", TabEyebrow(Tab::Multiplayer),
-                    "Play online with a friend: one hosts, the other joins. The game starts as soon as both are connected.",
+                    "Play online with 2 to 4 PCs: one hosts, the others join. You meet in a lobby, and the host starts the party.",
                     fonts, s);
-  DrawTextFieldRow("Nickname", "Shown to the other player in the window title (up to 30 characters).",
+  DrawTextFieldRow("Nickname", "The name the other players see (up to 30 characters).",
                    "##nickname", ui.nickname, sizeof(ui.nickname), 260.0f * s, "Player",
                    ImGuiInputTextFlags_None, fonts, s, row_pad_y, true);
 
@@ -1286,7 +1267,7 @@ int DrawMultiplayerTab(SettingsValues &settings, NetplayUi &ui, const std::strin
   // 12 frames) is shown as itself.
   const bool known = std::any_of(std::begin(kNetBufferChoices), std::end(kNetBufferChoices),
                                  [&](const ChoiceItem &c) { return settings.netplay_buffer == c.value; });
-  const char *buffer_help = "Frames of input delay for netplay. Auto picks it from your connection; raise it if the game stutters.";
+  const char *buffer_help = "Frames of input delay for netplay. Auto picks it from the connections; raise it if the game stutters. The largest value any player sets counts.";
   if (known) {
     DrawChoiceRow("Input Buffer", buffer_help, "net_buffer", kNetBufferChoices, settings.netplay_buffer,
                   fonts, s, row_pad_y, true);
@@ -1300,7 +1281,7 @@ int DrawMultiplayerTab(SettingsValues &settings, NetplayUi &ui, const std::strin
                   row_pad_y, true);
   }
 
-  DrawTextFieldRow("Port", "TCP port the host listens on and the other player connects to (default 2626).",
+  DrawTextFieldRow("Port", "TCP port the host listens on and the others connect to (default 2626).",
                    "##port", ui.port, sizeof(ui.port), 110.0f * s, "2626",
                    ImGuiInputTextFlags_CharsDecimal, fonts, s, row_pad_y, false);
   ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
@@ -1422,7 +1403,7 @@ int DrawMultiplayerTab(SettingsValues &settings, NetplayUi &ui, const std::strin
   const float guide_btn_h = 34.0f * s;
   const float note_max_w = std::max(140.0f * s, avail_w - guide_btn_w - 20.0f * s);
   const char *note =
-      "Both players need the same release, game copy and cheat codes. Widescreen is turned off during netplay.";
+      "All players need the same release, game copy and cheat codes. Widescreen is turned off during netplay.";
   const ImVec2 note_pos = ImGui::GetCursorScreenPos();
   const ImVec2 note_sz = fonts.regular->CalcTextSizeA(help_sz, note_max_w, note_max_w, note);
   const float footer_row_h = std::max(note_sz.y, guide_btn_h);
@@ -1499,6 +1480,24 @@ UiFonts LoadFonts(ImGuiIO &io) {
 }
 
 }  // namespace
+
+// For the netplay lobby (settings_widgets.hpp).
+namespace ui {
+void ApplyStyle(float scale) { gp7::ApplyStyle(scale); }
+UiFonts LoadFonts(ImGuiIO &io) { return gp7::LoadFonts(io); }
+void SectionHeader(const char *title, const char *eyebrow, const char *subtitle, const UiFonts &fonts, float scale) {
+  DrawSectionHeader(title, eyebrow, subtitle, fonts, scale);
+}
+bool PillButton(const char *label, ImVec2 size, bool primary, const UiFonts &fonts, float scale) {
+  return DrawPillButton(label, size, primary, fonts, scale);
+}
+bool PillInput(const char *id, char *buffer, std::size_t size, float width, const char *hint, float scale) {
+  return DrawPillInput(id, buffer, size, width, hint, ImGuiInputTextFlags_None, scale);
+}
+bool SaveScreenshot(SDL_Renderer *renderer, const std::filesystem::path &path) {
+  return SaveRendererScreenshot(renderer, path);
+}
+}  // namespace ui
 
 SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
                                  const SettingsScreenOptions &options) {
@@ -1888,9 +1887,15 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
         DrawSectionHeader("Display", TabEyebrow(Tab::Display),
                           "Graphics backend, resolution, windowing, and frame pacing.",
                           fonts, s);
+        if (options.show_language)
+          DrawChoiceRow("Language",
+                        "The European game's language without a save. After that, change it under LANGUAGE on the title screen.",
+                        "language", kLanguageChoices, settings.language, fonts, s, row_pad_y, true);
+#if defined(_WIN32)  // elsewhere there is only one: Vulkan on Linux, Metal on macOS
         DrawChoiceRow("Graphics Backend",
                       "Vulkan is the default; try Direct3D 12 or Direct3D 11 if you see problems.",
                       "backend", kBackendChoices, settings.backend, fonts, s, row_pad_y, true);
+#endif
         DrawChoiceRow("Internal Resolution",
                       "Internal GameCube EFB rendering scale, independent of window size.",
                       "resolution", kResolutionChoices, settings.resolution, fonts, s, row_pad_y, true);
@@ -1906,7 +1911,9 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
         {
           std::string cap_str = settings.frame_rate_cap == 30 ? "30" : "60";
           DrawChoiceRow("Frame Rate Cap",
-                        "60 FPS is native speed. 30 FPS lowers GPU load and power use.",
+                        options.show_language
+                            ? "The European game's full speed is 50 FPS. 30 FPS shows half of them, for less GPU load."
+                            : "60 FPS is native speed. 30 FPS lowers GPU load and power use.",
                         "frame_cap", kFrameCapChoices, cap_str, fonts, s, row_pad_y, true);
           settings.frame_rate_cap = (cap_str == "30") ? 30 : 60;
         }

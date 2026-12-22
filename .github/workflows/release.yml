@@ -1,5 +1,4 @@
-# MP7NativeHost is Windows-only for now; v0.3.6 was the last release for Linux and macOS.
-name: Release Build (Windows)
+name: Release Build (Windows, Linux, macOS)
 
 on:
   push:
@@ -32,6 +31,17 @@ jobs:
             cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded'
             zig: zig-windows-x86_64-0.14.0.zip
             zig_sha256: f53e5f9011ba20bbc3e0e6d0a9441b31eb227a97bac0e7d24172f1b8b27b4371
+          - name: Linux-x64
+            os: ubuntu-24.04
+            # Bundled libraries only, so the programs don't need what happens to be on the runner.
+            cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 -DUSE_SYSTEM_LIBS=OFF'
+            zig: zig-linux-x86_64-0.14.0.tar.xz
+            zig_sha256: 473ec26806133cf4d1918caf1a410f8403a13d979726a9045b421b685031a982
+          - name: macOS-arm64
+            os: macos-15
+            cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-fexperimental-library -DUSE_SYSTEM_LIBS=OFF'
+            zig: zig-macos-aarch64-0.14.0.tar.xz
+            zig_sha256: b71e4b7c4b4be9953657877f7f9e6f7ee89114c716da7c070f4a238220e95d7e
 
     steps:
       - name: Checkout repository with submodules
@@ -57,6 +67,22 @@ jobs:
 
       - name: Verify zero game files in repository
         run: python tools/verify_clean_repo.py
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang-19 cmake ninja-build pkg-config \
+            libasound2-dev libpulse-dev libudev-dev libevdev-dev \
+            libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev \
+            libxcursor-dev libxinerama-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libgl1-mesa-dev \
+            libvulkan-dev libcurl4-openssl-dev libusb-1.0-0-dev
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja pkg-config
 
       - name: Cache compiled objects (sccache)
         uses: hendrikmuhs/ccache-action@v1
@@ -84,7 +110,7 @@ jobs:
           curl -fsSL --retry 3 -o "${{ matrix.zig }}" "https://ziglang.org/download/0.14.0/${{ matrix.zig }}"
           python -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "${{ matrix.zig }}" "${{ matrix.zig_sha256 }}" || { echo "Zig's SHA-256 doesn't match"; exit 1; }
           case "${{ matrix.zig }}" in
-            *.zip) unzip -q "${{ matrix.zig }}" ;;
+            *.zip) python -m zipfile -e "${{ matrix.zig }}" . ;;
             *) tar -xf "${{ matrix.zig }}" ;;
           esac
           rm "${{ matrix.zig }}"
@@ -111,6 +137,12 @@ jobs:
           )
           cmake --build build/mg --target dolrecomp gp7-native mp7-runner mp7-prepare mp7-setup-gui
 
+      - name: Configure & build (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DGP7RUNTIME_WITH_GP7VIDEO=ON -DMP7_RECOMP_VERSION=${{ steps.ver.outputs.version }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          cmake --build build/mg --target dolrecomp gp7-native mp7-runner mp7-prepare
+
       - name: Package & audit clean RecompLauncher release archive
         run: python tools/package_release.py --version "${{ steps.ver.outputs.version }}" --zig build/zig/unpacked
 
@@ -134,11 +166,40 @@ jobs:
           if ($p.ExitCode -ne 0) { throw ('MP7RecompPortable.exe did not start (exit code 0x{0:X8})' -f $p.ExitCode) }
           Write-Host "MP7RecompPortable.exe starts"
 
+      - name: Check the packaged Linux / macOS programs start
+        if: runner.os != 'Windows'
+        timeout-minutes: 5
+        run: |
+          shopt -s nullglob
+          archives=(dist/MP7Recomp-v*.tar.xz)
+          [ "${#archives[@]}" -eq 1 ] || { echo "Expected one release archive, found ${#archives[@]}"; exit 1; }
+          dir="$RUNNER_TEMP/release-check"
+          mkdir -p "$dir"
+          tar -xf "${archives[0]}" -C "$dir"
+          cd "$dir"
+          if [ "$RUNNER_OS" = Linux ]; then
+            for program in MP7NativeHost MP7RecompPrepare dolrecomp; do
+              if ldd "./$program" | grep "not found"; then echo "$program misses a library"; exit 1; fi
+            done
+          fi
+          for program in MP7NativeHost MP7RecompPrepare; do
+            env -i HOME="$dir/home" PATH=/usr/bin:/bin "./$program" --help || { echo "$program did not start"; exit 1; }
+            echo "$program starts"
+          done
+          ./zig/zig version
+          if [ "$RUNNER_OS" = macOS ]; then
+            # The renderer without a window or a game: Metal starts and compiles its shaders.
+            ./MP7NativeHost --precompile-shaders --video Metal --user-dir "$dir/metal-check" | tee metal.log
+            grep -q "precompiled for Metal" metal.log || { echo "Metal did not start"; exit 1; }
+          fi
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.name }}
-          path: dist/MP7Recomp-v*.zip
+          path: |
+            dist/MP7Recomp-v*.zip
+            dist/MP7Recomp-v*.tar.xz
 
   publish:
     name: Publish GitHub Release
@@ -155,5 +216,7 @@ jobs:
       - name: Publish archives to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/MP7Recomp-v*.zip
+          files: |
+            artifacts/MP7Recomp-v*.zip
+            artifacts/MP7Recomp-v*.tar.xz
           generate_release_notes: true
