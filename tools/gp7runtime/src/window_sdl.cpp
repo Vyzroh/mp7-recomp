@@ -20,6 +20,10 @@ public:
       SDL_RumbleGamepad(pad, 0, 0, 0);
       SDL_CloseGamepad(pad);
     }
+#if defined(__APPLE__)
+    if (m_metal_view)
+      SDL_Metal_DestroyView(m_metal_view);
+#endif
     if (m_window)
       SDL_DestroyWindow(m_window);
     SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
@@ -38,13 +42,18 @@ public:
       std::fprintf(stderr, "[window] %s\n", SDL_GetError());
       return false;
     }
+#if !defined(__APPLE__)
     const SDL_PropertiesID props = SDL_GetWindowProperties(m_window);
+#endif
 #if defined(_WIN32)
     m_kind = "win32";
     m_handle = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
 #elif defined(__APPLE__)
     m_kind = "cocoa";
-    m_handle = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+    // The renderer draws to a CAMetalLayer. SDL makes it here, on the main thread, and keeps
+    // its size in step with the window.
+    m_metal_view = SDL_Metal_CreateView(m_window);
+    m_handle = m_metal_view ? SDL_Metal_GetLayer(m_metal_view) : nullptr;
 #else
     if (void *surface = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr)) {
       m_kind = "wayland";
@@ -169,6 +178,9 @@ private:
 
   SDL_Window *m_window = nullptr;
   void *m_handle = nullptr;
+#if defined(__APPLE__)
+  SDL_MetalView m_metal_view = nullptr;
+#endif
   void *m_display = nullptr;
   std::string m_kind;
   bool m_open = true;

@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(MP7Recomp LANGUAGES C CXX)
+if(APPLE)
+  # tools/gp7video builds Dolphin's Metal backend.
+  enable_language(OBJC)
+  enable_language(OBJCXX)
+endif()
 
 # Version reported to Recomp Achievements; the release workflow passes the tag.
 set(MP7_RECOMP_VERSION "dev" CACHE STRING "")

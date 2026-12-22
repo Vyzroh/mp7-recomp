@@ -215,7 +215,7 @@
       "id": "backend",
       "group": "Display",
       "label": "Graphics Backend",
-      "help": "Vulkan is recommended for NVIDIA/Linux; Direct3D 12 is recommended for AMD Radeon on Windows 11 (hardware primitive restart and FreeSync/VRR). OpenGL and Metal aren't available in this version yet; they start on Vulkan.",
+      "help": "Vulkan is recommended for NVIDIA/Linux; Direct3D 12 is recommended for AMD Radeon on Windows 11 (hardware primitive restart and FreeSync/VRR). Macs always use Metal. OpenGL isn't available in this version yet; it starts on Vulkan.",
       "choices": [
         { "label": "Vulkan (Recommended for NVIDIA / Linux)", "set": { "Video/backend": "Vulkan" } },
         { "label": "Direct3D 12 (Recommended for AMD Radeon / Windows 11)", "set": { "Video/backend": "D3D12" } },

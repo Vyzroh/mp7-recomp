@@ -7,7 +7,7 @@
 //                 [--user-dir <folder>] [--seconds <guest seconds>] [--deterministic]
 //                 [--rtc <seconds since 2000>] [--pace] [--watchdog <seconds>]
 //                 [--no-poll-skip]  (no skip of the disc poll loops: core.cpp)
-//                 [--video <Null|Vulkan|D3D12|D3D>]  (only with GP7RUNTIME_WITH_GP7VIDEO)
+//                 [--video <Null|Vulkan|D3D12|D3D|Metal>]  (only with GP7RUNTIME_WITH_GP7VIDEO)
 //                 [--start-at <overlay> [--start-players <people, default 1>]]  (as the runner's)
 //                 [--gpu-thread | --no-gpu-thread]  (GPU on its own thread: the default,
 //                 except with --deterministic, which always draws on the CPU thread)
@@ -466,8 +466,14 @@ std::filesystem::path FindOverlays(const std::filesystem::path &user, const std:
 }
 
 // config.ini's backend names (frontend_config) as this host's: the renderer has Vulkan,
-// D3D12 and D3D (Windows); the others fall back to Vulkan, as the runner does by platform.
+// D3D12 and D3D (Windows) and Metal (macOS); the others fall back to Vulkan, as the runner
+// does by platform. macOS always uses Metal: Vulkan there needs MoltenVK, which isn't shipped.
 std::string HostBackend(const std::string &configured) {
+#if defined(__APPLE__)
+  if (configured != "Metal" && configured != "Vulkan")  // Vulkan is every platform's default
+    std::fprintf(stderr, "[native] graphics backend %s isn't available here; using Metal\n", configured.c_str());
+  return "Metal";
+#else
 #if defined(_WIN32)
   if (configured == "Vulkan" || configured == "D3D12" || configured == "D3D")
     return configured;
@@ -477,6 +483,7 @@ std::string HostBackend(const std::string &configured) {
 #endif
   std::fprintf(stderr, "[native] graphics backend %s isn't available here; using Vulkan\n", configured.c_str());
   return "Vulkan";
+#endif
 }
 
 int Run(int argc, char **argv);
@@ -889,7 +896,7 @@ int Run(int argc, char **argv) {
   // Dolphin's backend names are case-sensitive and an unknown one quietly picks the default
   // (D3D11 on Windows), so `--video vulkan` used to run on D3D: match without case, else stop.
   if (!video_backend.empty() && video_backend != "none") {
-    static const char *const kBackends[] = {"Vulkan", "D3D12", "D3D", "Null"};
+    static const char *const kBackends[] = {"Vulkan", "D3D12", "D3D", "Metal", "Null"};
     std::string lower = video_backend;
     for (char &c : lower)
       c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -904,7 +911,11 @@ int Run(int argc, char **argv) {
         found = name;
     }
     if (found.empty()) {
+#if defined(__APPLE__)
+      std::fprintf(stderr, "--video: Metal, Null or none, not %s\n", video_backend.c_str());
+#else
       std::fprintf(stderr, "--video: Vulkan, D3D12, D3D (D3D11), Null or none, not %s\n", video_backend.c_str());
+#endif
       return kCouldNotStart;
     }
     video_backend = found;
@@ -1054,8 +1065,9 @@ int Run(int argc, char **argv) {
       text += "native_io=" + parts + "\n";
       // Not the GPU backend: with a GPU renderer guest RAM doesn't depend on it (EFB and XFB
       // copies stay in VRAM, gp7video's video_core.cpp), so every player picks their own
-      // (Vulkan, D3D12, D3D11). Dolphin's Null backend and no renderer write different RAM.
-      const std::string video_class = video_backend == "Vulkan" || video_backend == "D3D12" || video_backend == "D3D"
+      // (Vulkan, D3D12, D3D11, Metal). Dolphin's Null backend and no renderer write different RAM.
+      const std::string video_class = video_backend == "Vulkan" || video_backend == "D3D12" || video_backend == "D3D" ||
+                                                  video_backend == "Metal"
                                           ? std::string("gpu")
                                           : video_backend.empty() ? std::string("none") : video_backend;
       text += "video=" + video_class + "\n";

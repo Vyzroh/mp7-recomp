@@ -10,7 +10,7 @@
 namespace gp7 {
 
 // The renderer of tools/gp7video behind a VideoPort; nullptr if it doesn't start.
-// `backend`: "Null", "Vulkan", "D3D12" or "D3D".
+// `backend`: "Null", "Vulkan", "D3D12", "D3D" or "Metal".
 // `window` (may be null: headless) is the surface to draw into.
 class Window;
 // `gpu_thread`: the GPU runs on its own thread, as the runner's dual-core mode

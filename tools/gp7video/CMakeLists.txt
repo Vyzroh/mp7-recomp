@@ -6,7 +6,7 @@
 # top of gp7video::VideoHost (include/gp7video/video_host.hpp), which the native host provides.
 #
 # Targets:
-#   gp7video        static library: VideoCommon + Null, Vulkan, D3D12 and D3D11 backends
+#   gp7video        static library: VideoCommon + Null, Vulkan, D3D12, D3D11 and Metal backends
 #   gp7video_tests  byte-stream tests with the Null backend; its link map is checked after linking
 #
 # The current runner keeps using Dolphin's own videocommon target with the real Core.
@@ -23,7 +23,7 @@ endforeach()
 # At most 8 parallel compile and link jobs for these targets (Ninja job pool).
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS gp7video_jobs=8)
 
-# Source files (.cpp/.c) of a Dolphin target, as absolute paths.
+# Source files (.cpp/.c/.mm) of a Dolphin target, as absolute paths.
 function(gp7video_sources_of out_var target)
   get_target_property(_sources ${target} SOURCES)
   get_target_property(_dir ${target} SOURCE_DIR)
@@ -35,7 +35,7 @@ function(gp7video_sources_of out_var target)
     if(NOT IS_ABSOLUTE "${_source}")
       set(_source "${_dir}/${_source}")
     endif()
-    if(_source MATCHES "\\.(cpp|c)$")
+    if(_source MATCHES "\\.(cpp|c|mm)$")
       list(APPEND _result "${_source}")
     endif()
   endforeach()
@@ -53,6 +53,10 @@ if(TARGET videovulkan)
 endif()
 if(MSVC AND TARGET videod3d12 AND TARGET videod3d AND TARGET videod3dcommon)
   list(APPEND _gp7video_backend_targets videod3dcommon videod3d videod3d12)
+endif()
+if(APPLE)
+  # VideoBackendBase.cpp always lists Metal there.
+  list(APPEND _gp7video_backend_targets videometal)
 endif()
 
 set(_gp7video_backends)
@@ -148,6 +152,11 @@ if(WIN32)
   # In Dolphin these come in through inputcommon and the UI; the D3D backends and
   # Common/HRWrap need them here.
   target_link_libraries(gp7video PUBLIC dxguid.lib runtimeobject.lib)
+endif()
+if(APPLE)
+  target_compile_options(gp7video PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fno-objc-arc>)
+  target_link_libraries(gp7video PUBLIC
+    "-framework AppKit" "-framework Foundation" "-framework Metal" "-framework QuartzCore")
 endif()
 
 set_target_properties(gp7video PROPERTIES

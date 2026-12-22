@@ -45,11 +45,13 @@ struct ChoiceItem {
   const char *label;
 };
 
+#if defined(_WIN32)
 constexpr ChoiceItem kBackendChoices[] = {
     {"Vulkan", "Vulkan"},
     {"D3D12", "Direct3D 12"},
     {"D3D", "Direct3D 11"},
 };
+#endif
 
 constexpr ChoiceItem kResolutionChoices[] = {
     {"640x528", "1x Native (640x528)"},
@@ -1889,9 +1891,11 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
           DrawChoiceRow("Language",
                         "The European game's language without a save. After that, change it under LANGUAGE on the title screen.",
                         "language", kLanguageChoices, settings.language, fonts, s, row_pad_y, true);
+#if defined(_WIN32)  // elsewhere there is only one: Vulkan on Linux, Metal on macOS
         DrawChoiceRow("Graphics Backend",
                       "Vulkan is the default; try Direct3D 12 or Direct3D 11 if you see problems.",
                       "backend", kBackendChoices, settings.backend, fonts, s, row_pad_y, true);
+#endif
         DrawChoiceRow("Internal Resolution",
                       "Internal GameCube EFB rendering scale, independent of window size.",
                       "resolution", kResolutionChoices, settings.resolution, fonts, s, row_pad_y, true);
