@@ -1,6 +1,6 @@
 # Mario Party 7 Recompiled — Online Netplay Setup Guide
 
-Mario Party 7 Recompiled supports 2-PC online multiplayer over direct TCP lockstep netplay (default port **2626**). Each PC can bring 1–4 local controllers (up to all 4 GameCube ports, or 8 players sharing controllers in 8-Player Mode).
+Mario Party 7 Recompiled supports 2-PC online multiplayer over direct TCP lockstep netplay (default port **2626**). The host's controllers play GameCube Ports 1, 3 and 4, and the joining player's first controller (or keyboard) plays Port 2. In 8-Player Mode two players share each controller.
 
 ## Quick Start (Same Network / LAN)
 
@@ -11,7 +11,7 @@ If both PCs are on the same home Wi-Fi or router, no router setup is needed:
 3. **Host:** Click **Copy invite**, send the message to your friend, and click **Host**.
 4. **Friend:** Copy that message, click **Paste invite** in the **Join a party** card (or paste it straight into the **Host address** box), and click **Join**.
    - Windows may ask about firewall access the first time `MP7NativeHost.exe` runs — allow it on **Private networks**.
-5. In the **Online Netplay Lobby**, pick your local controllers, check that GameCube Ports 1–4 look right, click **Ready**, and the host clicks **Start Party**.
+5. The host's window title says it is waiting for the other player (close the window to cancel). The game starts on both PCs as soon as they are connected; both then see the same game from the title screen on.
 
 ---
 
@@ -87,6 +87,7 @@ If you prefer not to use Tailscale, the **host** needs to forward TCP port **262
 
 ## Requirements
 
+- **Microphone minigames:** the microphone is off during netplay.
 - **Same release:** Both players must be on the exact same version of Mario Party 7 Recompiled.
 - **Same game copy:** Both players must use the supported USA Rev 1 (`GP7E01`) copy.
 - **Same cheat codes:** If you enable any Gecko or Action Replay codes in `GameSettings/GP7E01.ini`, both players must have the exact same codes enabled.
@@ -102,7 +103,7 @@ If you prefer not to use Tailscale, the **host** needs to forward TCP port **262
 
 | Exit code | Message | What to do |
 | --- | --- | --- |
-| **10** | Netplay: the host couldn't be reached. Check the address, the port and the host's firewall. | Make sure the host clicked **Host** first and is waiting in the lobby. Double-check the IP and port (default `2626`). Verify Windows Firewall allows `MP7NativeHost.exe` / TCP `2626`. Over the internet, check port forwarding and CGNAT, or switch to Tailscale. |
+| **10** | Netplay: the host couldn't be reached. Check the address, the port and the host's firewall. | Make sure the host clicked **Host** and its window title says it is waiting for the other player. Double-check the IP and port (default `2626`). Verify Windows Firewall allows `MP7NativeHost.exe` / TCP `2626`. Over the internet, check port forwarding and CGNAT, or switch to Tailscale. |
 | **12** | Netplay: your release, game files, settings or cheat codes differ from the host's. Use the same release, game copy and codes. | Make sure both PCs updated to the same release (compare the `Version:` line in the invite), use the same `GP7E01` Rev 1 dump, and have identical enabled cheat codes (or disable all codes on both PCs). |
 | **17** | Netplay: the players' games went out of sync. Start the game again together. | Start a fresh session together. If it happens repeatedly, double-check that no extra mods or cheat codes differ and that both PCs are running the same release. |
 | **18** | Netplay: the connection to the other player was lost. | One PC closed the game or lost network connectivity. Check your internet/Tailscale connection (`tailscale ping`) and reconnect. |

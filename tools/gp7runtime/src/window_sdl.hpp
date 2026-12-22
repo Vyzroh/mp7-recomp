@@ -1,6 +1,7 @@
 // A desktop window for the native host (SDL3): the surface the renderer draws
 // into, and controllers. Gamepads go to ports 1-4 in the order they were
-// connected; the keyboard plays port 1 while no gamepad is there.
+// connected and keep their port until they disconnect; the keyboard plays port 1 while
+// no gamepad is there.
 #pragma once
 
 #include <memory>

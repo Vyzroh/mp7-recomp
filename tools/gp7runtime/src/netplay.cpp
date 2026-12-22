@@ -15,6 +15,8 @@
 using SocketLength = int;
 #else
 #include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -98,6 +100,16 @@ void SetTimeout(std::intptr_t s, double seconds) {
 #endif
 }
 
+void SetBlocking(std::intptr_t s, bool blocking) {
+#ifdef _WIN32
+  u_long off = blocking ? 0 : 1;
+  ioctlsocket(static_cast<SOCKET>(s), FIONBIO, &off);
+#else
+  const int flags = fcntl(static_cast<int>(s), F_GETFL, 0);
+  fcntl(static_cast<int>(s), F_SETFL, blocking ? flags & ~O_NONBLOCK : flags | O_NONBLOCK);
+#endif
+}
+
 void NoDelay(std::intptr_t s) {
   int on = 1;
   setsockopt(static_cast<decltype(socket(0, 0, 0))>(s), IPPROTO_TCP, TCP_NODELAY,
@@ -160,10 +172,56 @@ std::uint64_t Netplay::HashRam(const std::uint8_t *ram, std::size_t size) {
   return h ^ h >> 32;
 }
 
+bool Netplay::KeepWaiting() {
+  if (!m_cancelled && m_options.wait && !m_options.wait())
+    m_cancelled = true;
+  return !m_cancelled;
+}
+
+bool Netplay::TryConnect(const void *address, std::size_t size,
+                         std::chrono::steady_clock::time_point deadline) {
+  using Socket = decltype(socket(0, 0, 0));
+  const auto s = static_cast<Socket>(m_socket);
+  SetBlocking(m_socket, false);
+  if (connect(s, static_cast<const sockaddr *>(address), static_cast<SocketLength>(size)) != 0) {
+#ifdef _WIN32
+    if (WSAGetLastError() != WSAEWOULDBLOCK)
+      return false;
+#else
+    if (errno != EINPROGRESS)
+      return false;
+#endif
+    for (;;) {
+      fd_set done, failed;
+      FD_ZERO(&done);
+      FD_ZERO(&failed);
+      FD_SET(s, &done);
+      FD_SET(s, &failed);
+      timeval tv{0, 100'000};
+      const int ready = select(static_cast<int>(m_socket) + 1, nullptr, &done, &failed, &tv);
+      if (!KeepWaiting() || ready < 0)
+        return false;
+      if (ready > 0) {
+        int error = 0;
+        SocketLength length = sizeof(error);
+        if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&error), &length) != 0 ||
+            error != 0 || !FD_ISSET(s, &done))
+          return false;
+        break;
+      }
+      if (std::chrono::steady_clock::now() > deadline)
+        return false;
+    }
+  }
+  SetBlocking(m_socket, true);
+  return true;
+}
+
 bool Netplay::Connect(const std::function<std::string(int delay)> &describe, int *exit_code) {
   *exit_code = netplay_exit::kUnreachable;
   const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::duration<double>(m_options.timeout_seconds);
+      std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(static_cast<long long>(m_options.timeout_seconds * 1000));
   if (m_options.host) {
     m_listen = static_cast<std::intptr_t>(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     if (m_listen == kInvalid) {
@@ -190,11 +248,16 @@ bool Netplay::Connect(const std::function<std::string(int delay)> &describe, int
       fd_set read{};
       FD_ZERO(&read);
       FD_SET(static_cast<decltype(socket(0, 0, 0))>(m_listen), &read);
-      timeval tv{1, 0};
+      timeval tv{0, 100'000};
       const int ready = select(static_cast<int>(m_listen) + 1, &read, nullptr, nullptr, &tv);
       if (ready > 0)
         break;
-      if (std::chrono::steady_clock::now() > deadline) {
+      if (!KeepWaiting()) {
+        std::fprintf(stderr, "netplay: cancelled while waiting for the other player\n");
+        *exit_code = 0;
+        return false;
+      }
+      if (!m_options.wait && std::chrono::steady_clock::now() > deadline) {
         std::fprintf(stderr, "netplay: nobody joined within %.0f s\n", m_options.timeout_seconds);
         return false;
       }
@@ -218,11 +281,16 @@ bool Netplay::Connect(const std::function<std::string(int delay)> &describe, int
     // Retry until the host listens (either side may start first).
     for (;;) {
       m_socket = static_cast<std::intptr_t>(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
-      if (connect(static_cast<decltype(socket(0, 0, 0))>(m_socket), found->ai_addr,
-                  static_cast<SocketLength>(found->ai_addrlen)) == 0)
+      if (m_socket != kInvalid && TryConnect(found->ai_addr, found->ai_addrlen, deadline))
         break;
       CloseSocket(m_socket);
       m_socket = kInvalid;
+      if (!KeepWaiting()) {
+        std::fprintf(stderr, "netplay: cancelled while connecting\n");
+        *exit_code = 0;
+        freeaddrinfo(found);
+        return false;
+      }
       if (std::chrono::steady_clock::now() > deadline) {
         std::fprintf(stderr, "netplay: can't connect to %s:%d\n", host.c_str(), m_options.port);
         freeaddrinfo(found);
@@ -270,6 +338,10 @@ bool Netplay::Connect(const std::function<std::string(int delay)> &describe, int
       }
       const int decided = static_cast<int>(payload[0] | payload[1] << 8 | payload[2] << 16 |
                                            std::uint32_t{payload[3]} << 24);
+      if (decided < 0 || decided > kNetplayDelayMax) {
+        std::fprintf(stderr, "netplay: the other player sent an invalid input delay\n");
+        return false;
+      }
       if (m_options.delay == kNetplayDelayAuto)
         m_options.delay = decided;
     } else {

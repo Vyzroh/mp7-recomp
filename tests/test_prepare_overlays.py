@@ -300,7 +300,7 @@ class ZigHashTest(unittest.TestCase):
         workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         used = re.findall(r"zig: (zig-[a-z0-9_-]+-)0\.14\.0\.(?:zip|tar\.xz)\n"
                           r"\s*zig_sha256: ([0-9a-f]{64})\n", workflow)
-        self.assertEqual(len(used), 3)
+        self.assertEqual(len(used), 1)  # Windows only for now
         for name, sha256 in used:
             self.assertEqual(known[name], sha256)
 

@@ -1,4 +1,5 @@
-name: Release Build (Windows, Linux, macOS)
+# MP7NativeHost is Windows-only for now; v0.3.6 was the last release for Linux and macOS.
+name: Release Build (Windows)
 
 on:
   push:
@@ -31,16 +32,6 @@ jobs:
             cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded'
             zig: zig-windows-x86_64-0.14.0.zip
             zig_sha256: f53e5f9011ba20bbc3e0e6d0a9441b31eb227a97bac0e7d24172f1b8b27b4371
-          - name: Linux-x64
-            os: ubuntu-24.04
-            cmake_args: '-DCMAKE_BUILD_TYPE=Release'
-            zig: zig-linux-x86_64-0.14.0.tar.xz
-            zig_sha256: 473ec26806133cf4d1918caf1a410f8403a13d979726a9045b421b685031a982
-          - name: macOS-arm64
-            os: macos-15
-            cmake_args: '-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-fexperimental-library'
-            zig: zig-macos-aarch64-0.14.0.tar.xz
-            zig_sha256: b71e4b7c4b4be9953657877f7f9e6f7ee89114c716da7c070f4a238220e95d7e
 
     steps:
       - name: Checkout repository with submodules
@@ -66,22 +57,6 @@ jobs:
 
       - name: Verify zero game files in repository
         run: python tools/verify_clean_repo.py
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential cmake ninja-build pkg-config \
-            libasound2-dev libpulse-dev libudev-dev libevdev-dev \
-            libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev \
-            libxcursor-dev libxinerama-dev libxkbcommon-dev \
-            libwayland-dev wayland-protocols libgl1-mesa-dev \
-            libvulkan-dev libcurl4-openssl-dev libusb-1.0-0-dev
-
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: brew install cmake ninja pkg-config
 
       - name: Cache compiled objects (sccache)
         uses: hendrikmuhs/ccache-action@v1
@@ -128,19 +103,13 @@ jobs:
           )
           call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           rem Name cl explicitly so CMake can never fall back to the runner's MinGW GCC.
-          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DMP7_RECOMP_VERSION=${{ steps.ver.outputs.version }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache || exit /b 1
+          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DGP7RUNTIME_WITH_GP7VIDEO=ON -DMP7_RECOMP_VERSION=${{ steps.ver.outputs.version }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache || exit /b 1
           findstr /s /c:"set(CMAKE_CXX_COMPILER_ID \"MSVC\")" build\mg\CMakeFiles\CMakeCXXCompiler.cmake >nul
           if errorlevel 1 (
             echo ::error::The Windows release must be built with MSVC.
             exit /b 1
           )
-          cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare mp7-setup-gui
-
-      - name: Configure & build (Linux / macOS)
-        if: runner.os != 'Windows'
-        run: |
-          cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DMP7_RECOMP_VERSION=${{ steps.ver.outputs.version }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          cmake --build build/mg --target dolrecomp moderngekko-port moderngekko-launcher mp7-runner mp7-prepare
+          cmake --build build/mg --target dolrecomp gp7-native mp7-runner mp7-prepare mp7-setup-gui
 
       - name: Package & audit clean RecompLauncher release archive
         run: python tools/package_release.py --version "${{ steps.ver.outputs.version }}" --zig build/zig/unpacked
@@ -156,7 +125,7 @@ jobs:
           Expand-Archive $zips[0].FullName $dir
           # Only Windows' own folders on PATH, so DLLs from the runner's tools can't hide a missing one.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          foreach ($exe in 'MP7RecompPrepare.exe', 'MP7RecompRunner.exe') {
+          foreach ($exe in 'MP7RecompPrepare.exe', 'MP7NativeHost.exe') {
             $p = Start-Process (Join-Path $dir $exe) '--help' -Wait -PassThru -NoNewWindow
             if ($p.ExitCode -ne 0) { throw ('{0} did not start (exit code 0x{1:X8})' -f $exe, $p.ExitCode) }
             Write-Host "$exe starts"
@@ -169,9 +138,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.name }}
-          path: |
-            dist/MP7Recomp-v*.zip
-            dist/MP7Recomp-v*.tar.xz
+          path: dist/MP7Recomp-v*.zip
 
   publish:
     name: Publish GitHub Release
@@ -188,7 +155,5 @@ jobs:
       - name: Publish archives to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            artifacts/MP7Recomp-v*.zip
-            artifacts/MP7Recomp-v*.tar.xz
+          files: artifacts/MP7Recomp-v*.zip
           generate_release_notes: true

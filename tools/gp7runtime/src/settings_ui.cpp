@@ -1276,9 +1276,9 @@ int DrawMultiplayerTab(SettingsValues &settings, NetplayUi &ui, const std::strin
                        const UiFonts &fonts, float s, float row_pad_y) {
   int request = 0;
   DrawSectionHeader("Multiplayer", TabEyebrow(Tab::Multiplayer),
-                    "Play online with a friend: one hosts, the other joins. The game starts offline until you press Start Party.",
+                    "Play online with a friend: one hosts, the other joins. The game starts as soon as both are connected.",
                     fonts, s);
-  DrawTextFieldRow("Nickname", "Shown to the other player in the party lobby (up to 30 characters).",
+  DrawTextFieldRow("Nickname", "Shown to the other player in the window title (up to 30 characters).",
                    "##nickname", ui.nickname, sizeof(ui.nickname), 260.0f * s, "Player",
                    ImGuiInputTextFlags_None, fonts, s, row_pad_y, true);
 

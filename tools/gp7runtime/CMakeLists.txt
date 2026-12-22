@@ -273,6 +273,23 @@ if(TARGET SDL3::SDL3 OR TARGET SDL3::SDL3-static OR TARGET SDL3::SDL3-shared)
   endif()
 endif()
 
+# The game window's pads with SDL's virtual controllers: ports, hot-plug, rumble, F10/F11/F12
+# (tests/window_pads_test.cpp). Opens a small window for a moment, so it isn't in the unit tests.
+if(TARGET gp7-controls-test)
+  add_executable(gp7-window-pads-test EXCLUDE_FROM_ALL
+    tests/window_pads_test.cpp
+    src/window_sdl.cpp
+    src/controls_config.cpp
+    src/settings_config.cpp)
+  foreach(_property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES
+                    CXX_STANDARD CXX_STANDARD_REQUIRED CXX_EXTENSIONS RUNTIME_OUTPUT_DIRECTORY)
+    get_target_property(_value gp7-controls-test ${_property})
+    if(_value)
+      set_property(TARGET gp7-window-pads-test PROPERTY ${_property} "${_value}")
+    endif()
+  endforeach()
+endif()
+
 # Test of save path resolution, copy-only migration, SRAM write-back and backups (tests/test_save_paths.py).
 add_executable(gp7-save-paths-test tests/save_paths_test.cpp src/save_paths.cpp)
 set_target_properties(gp7-save-paths-test PROPERTIES

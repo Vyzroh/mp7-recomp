@@ -666,8 +666,7 @@ int Run(int argc, char **argv) {
       if (s_res == gp7::SettingsResult::Error)  // never block the game on the settings window
         std::fprintf(stderr, "settings: could not open the settings window; starting with config.ini\n");
       // Host / Join: start netplay as --netplay-host / --netplay-join would, with the
-      // nickname, port, buffer (and address) the window just saved to config.ini. The
-      // game still starts offline until the lobby's Start Party.
+      // nickname, port, buffer (and address) the window just saved to config.ini.
       if (s_res == gp7::SettingsResult::Host || s_res == gp7::SettingsResult::Join) {
         netplay_on = true;
         netplay_options.host = s_res == gp7::SettingsResult::Host;
@@ -1070,6 +1069,13 @@ int Run(int argc, char **argv) {
                    Hex(gp7::Netplay::HashRam(reinterpret_cast<const std::uint8_t *>(text.data()), text.size())).c_str());
       return text;
     };
+    if (window) {
+      window->SetTitle(netplay_options.host
+                           ? "Mario Party 7 - waiting for the other player on port " +
+                                 std::to_string(netplay_options.port) + " (close to cancel)"
+                           : "Mario Party 7 - connecting to " + netplay_options.address + " (close to cancel)");
+      netplay_options.wait = [&window] { return window->Pump(); };
+    }
     netplay = std::make_unique<gp7::Netplay>(netplay_options);
     // Save sync (card_sync.hpp): the host sends its card and settings memory; the joiner
     // plays on a copy in {user}/GC/Netplay/Card A (emptied at every session), so its own
@@ -1107,6 +1113,8 @@ int Run(int argc, char **argv) {
     netplay->SetCardExchange(std::move(exchange));
     int code = 0;
     if (!netplay->Connect(describe, &code)) {
+      if (netplay->Cancelled())
+        return gp7::kExitOk;
       if (code == gp7::netplay_exit::kMismatch)
         std::fprintf(stderr, "netplay: refused: not the same game, module, overlays, settings or cheat codes; exit code %d\n", code);
       else
@@ -1114,6 +1122,8 @@ int Run(int argc, char **argv) {
       return code;
     }
     host.SetNetplay(netplay.get());
+    if (window)
+      window->SetTitle("Mario Party 7 - playing with " + netplay->PeerNickname());
   }
 
   // As in the runner, achievements stay off in netplay (and do nothing without RL_SESSION).

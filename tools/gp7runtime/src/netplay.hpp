@@ -16,14 +16,15 @@
 //   desync field u64: this side found a RAM difference at that field and stops.
 // Each side sends its input for field F + delay at field F and, before the guest
 // runs field F, waits for the other side's input for F. Fields 0 to delay are
-// neutral on both sides. The host owns ports 1, 3 and 4 (its local ports 1,
-// 3, 4), the joining player port 2 (from its local port 1).
+// neutral on both sides. The host owns ports 1, 3 and 4 (from its local
+// ports 1, 2 and 3), the joining player port 2 (from its local port 1).
 #pragma once
 
 #include "card_sync.hpp"
 #include "exit_codes.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -50,9 +51,12 @@ public:
     std::string address;  // join: the host's address
     int port = 2626;
     int delay = -1;  // fields of input delay; -1 (kNetplayDelayAuto): from the measured round trip
-    std::string nickname = "Player";  // told to the other side (log only; not in the fingerprint)
+    std::string nickname = "Player";  // told to the other side (title and log; not in the fingerprint)
     int hash_interval = 60;  // fields between RAM checks
     double timeout_seconds = 120;
+    // Called about ten times a second while waiting for the other player (a window stays
+    // responsive); false gives up (Cancelled()). With it the host waits as long as it takes.
+    std::function<bool()> wait;
   };
 
   explicit Netplay(Options options);
@@ -75,6 +79,9 @@ public:
     std::function<bool(const card_sync::Card &card)> apply;
   };
   void SetCardExchange(CardExchange exchange) { m_card = std::move(exchange); }
+  // Connect returned false because `wait` said so (exit code 0).
+  bool Cancelled() const { return m_cancelled; }
+  const std::string &PeerNickname() const { return m_peer_nickname; }
   int Delay() const { return m_options.delay; }
   bool IsHost() const { return m_options.host; }
 
@@ -88,7 +95,9 @@ public:
   // Whether this side's local pad goes to `port`.
   bool OwnsPort(std::uint32_t port) const;
   // Local port of this side that feeds `port` (only for owned ports).
-  std::uint32_t LocalPortFor(std::uint32_t port) const { return m_options.host ? port : 0; }
+  std::uint32_t LocalPortFor(std::uint32_t port) const {
+    return m_options.host && port > 1 ? port - 1 : 0;
+  }
 
   // After the run: exchanges the final field and RAM hash. Returns the exit code
   // for the run (0 if both ended at the same field with the same RAM).
@@ -107,6 +116,10 @@ private:
   // Handles one received message (input, hash, end).
   bool Handle(Type type, const std::vector<std::uint8_t> &payload);
   bool CheckHashes();
+  // `wait`, if there is one; remembers a refusal.
+  bool KeepWaiting();
+  // One attempt to connect m_socket, without blocking the window; false if it failed.
+  bool TryConnect(const void *address, std::size_t size, std::chrono::steady_clock::time_point deadline);
   void Fail(int code) { if (!m_exit) m_exit = code; }
   void Desync(std::uint64_t field);
 
@@ -114,6 +127,7 @@ private:
   std::intptr_t m_socket = -1;
   std::intptr_t m_listen = -1;
   int m_exit = 0;
+  bool m_cancelled = false;
   // Inputs by field: this side's and the other side's (each only its own ports).
   std::map<std::uint64_t, std::array<GCPadStatus, 4>> m_local, m_peer;
   std::map<std::uint64_t, std::uint64_t> m_own_hashes, m_peer_hashes;

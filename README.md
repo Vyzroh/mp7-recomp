@@ -133,6 +133,8 @@ Once your install folder launches correctly from its new location:
 ## Prerequisites
 
 ### Playing via RecompLauncher (Recommended)
+> The native version (0.3.7 and later) is Windows-only for now. The last release for Linux and macOS is [v0.3.6](https://github.com/Vyzroh/mp7-recomp/releases/tag/v0.3.6).
+
 - **Windows:** Only the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) is required (usually already installed). No Clang, CMake, Ninja, Python, or Visual Studio is needed — Easy Setup handles everything automatically, without an internet connection.
 - **Linux:** Needs `curl`, `tar`, and standard runtime libraries (`libcurl`, `libusb-1.0`, `libpulse`, `libasound2`, `libudev`, `libevdev`, `libxrandr`, `libxi`, `libxkbcommon`, `libvulkan1`).
 
@@ -201,10 +203,10 @@ On macOS, also pass `-DCMAKE_CXX_FLAGS=-fexperimental-library` when configuring.
 ## Multiplayer (Local 1–4P / 8P & Online Netplay)
 
 ### Local Multiplayer (2–4 Players & 8-Player Mode)
-All 4 GameCube controller ports (`SIDevice0..3`) are enabled automatically, and up to 4 connected SDL3 gamepads (Xbox, PlayStation, Switch Pro, generic USB/Bluetooth) are auto-bound to Ports 1–4 on launch (with a Windows keyboard fallback on Port 1 if no gamepad is connected). Mario Party 7's **8-Player Mode** (2 players sharing each controller across 4 ports) works out of the box.
+Up to 4 connected gamepads (Xbox, PlayStation, Switch Pro, generic USB/Bluetooth) take GameCube Ports 1–4 in the order they are found, and the keyboard plays Port 1 while no gamepad is there. If a gamepad disconnects during a game, the other players keep their ports, and it takes the free port again when it comes back. Mario Party 7's **8-Player Mode** (2 players sharing each controller across 4 ports) works out of the box.
 
 ### Online Multiplayer (Direct-IP Netplay)
-Play with 2 PCs (each PC can have more than one controller, up to the 4 GameCube ports / 8 players sharing controllers) over TCP lockstep Netplay with adaptive input buffering:
+Play with 2 PCs over TCP lockstep netplay with adaptive input buffering. The host's controllers play Ports 1, 3 and 4, and the joining player's first controller (or keyboard) plays Port 2. The microphone and achievements are off during netplay.
 
 - **Via RecompLauncher:** Configure netplay in RecompLauncher (or in `config.ini` under `[Netplay]`) and launch `MP7NativeHost.exe`.
 - **Via CLI:**
@@ -215,8 +217,7 @@ Play with 2 PCs (each PC can have more than one controller, up to the 4 GameCube
   # Join a friend's party
   MP7NativeHost.exe --game user\Game --user-dir user --window --netplay-join <host-ip> --netplay-port 2626 --netplay-nickname Luigi
   ```
-- **From the settings window:** the **Multiplayer** tab (the startup settings window, also `--settings`) takes a nickname, input buffer (Auto, 2, 4, 6 or 8 frames) and port, with a **Host a party** card (shows this PC's LAN / Tailscale IPv4 addresses and a **Copy invite** button) and a **Join a party** card (**Paste invite** or paste the whole invite into the host address box, or type `address` / `address:port`). **Host** and **Join** save `config.ini` and start netplay exactly like `--netplay-host` and `--netplay-join <address>` with those settings; the game itself starts in the lobby, offline until the host clicks **Start Party**. Both players need the same release, game copy and cheat codes, and widescreen is turned off during netplay. For step-by-step Tailscale, port forwarding, and troubleshooting help, see the [Netplay Setup Guide](docs/NETPLAY.md).
-- Inside the **Mario Party 7 — Online Netplay Lobby**, each player can select 1–4 local controllers (gamepads or keyboard), chat, ready up, and see live **GameCube Port 1–4** assignments before the host clicks **Start Party**.
+- **From the settings window:** the **Multiplayer** tab (the startup settings window, also `--settings`) takes a nickname, input buffer (Auto, 2, 4, 6 or 8 frames) and port, with a **Host a party** card (shows this PC's LAN / Tailscale IPv4 addresses and a **Copy invite** button) and a **Join a party** card (**Paste invite** or paste the whole invite into the host address box, or type `address` / `address:port`). **Host** and **Join** save `config.ini` and start netplay exactly like `--netplay-host` and `--netplay-join <address>` with those settings. The game window opens and waits (its title says so; close it to cancel), and the game starts as soon as both PCs are connected. Both players need the same release, game copy and cheat codes, and widescreen is turned off during netplay. For step-by-step Tailscale, port forwarding, and troubleshooting help, see the [Netplay Setup Guide](docs/NETPLAY.md).
 - All players must use the same Mario Party 7 disc revision (`GP7E01` USA Rev 1).
 - **Saves:** players don't need the same saves. When the game starts, the host's memory card (and console settings) is copied to the joining player, who plays the session on that copy in `GC\Netplay\Card A` inside the save folder (replaced at every session; see "Where are my saves?"). The joining player's own saves in `GC\USA\Card A` are never read or changed in netplay. The host plays on its own card as usual, so anything saved during a netplay session (unlocks, records) is kept on the host's PC only.
 - **Graphics:** each player can use any GPU and backend (Vulkan, Direct3D 12 or Direct3D 11). Graphics output never reaches game memory, so the two PCs stay in sync.
@@ -233,7 +234,6 @@ Play with 2 PCs (each PC can have more than one controller, up to the 4 GameCube
   - Select your graphics backend (**Vulkan** for NVIDIA/Linux, **Direct3D 12** recommended for AMD Radeon on Windows 11, **Direct3D 11**; **OpenGL** and **Metal** aren't available in this version yet and start on Vulkan), internal resolution (default `1280x720` 2x for smooth handheld/iGPU performance; 1x–8x plus Auto selectable), **Shader Compilation** (**Hybrid UberShaders** or **Async Skip Drawing** for handhelds/iGPUs), and **VSync**
   - In RecompLauncher (or `config.ini`), also pick the **Aspect Ratio** (original 4:3, true 16:9 widescreen, or Stretch to Window), **Anti-Aliasing**, **Anisotropic Filtering** and output scaling filter (see [Graphics Settings](#graphics-settings))
   - Toggle fullscreen and FPS counter
-  - Configure GameCube controller bindings (supports Xbox, PlayStation, Switch, and generic SDL3 controllers via `Config/GCPadNew.ini`)
   - Set up netplay (the settings window's **Multiplayer** tab hosts or joins a party directly)
 - **Remapping controls:** the **Controls** tab of the settings window (shown at startup, or with `--settings`) lists every GameCube input (A/B/X/Y, Start, Z, L, R, D-Pad, main stick and C-stick directions, microphone push-to-talk) with a **Keyboard** and a **Gamepad** view, each with a primary and a secondary binding. Click a binding (or press Enter / A on it), then press the new key, button, stick direction or trigger; **Esc** cancels, **Delete** clears, **Reset controls** restores that device's defaults. Gamepad capture also times out after 10 seconds. The layout applies to every connected gamepad (and the keyboard on Port 1), is saved in `config.ini` under `[Controls]` (`kb_a=Z`, `kb_stick_up2=Up`, `pad_a=South`, `pad_l=LeftTrigger`, `stick_deadzone=4000`; a missing or invalid entry keeps the default) and stays on your PC: netplay only exchanges the resulting GameCube pad state, so it is not part of the compatibility check. F10, F11 and F12 (overlay, fullscreen, screenshot) can't be rebound. Set `GP7_LOG_PAD=1` to log every change of the local pad state when checking a layout.
 - See [Where are my saves?](#where-are-my-saves) for save locations, automatic migration from older versions, and backups.

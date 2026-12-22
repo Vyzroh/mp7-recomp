@@ -7,7 +7,6 @@
 #include <cmath>
 #include <cstdio>
 #include <utility>
-#include <vector>
 
 namespace gp7 {
 namespace {
@@ -16,6 +15,8 @@ class SdlWindow final : public Window {
 public:
   ~SdlWindow() override {
     for (SDL_Gamepad *pad : m_pads) {
+      if (!pad)
+        continue;
       SDL_RumbleGamepad(pad, 0, 0, 0);
       SDL_CloseGamepad(pad);
     }
@@ -95,20 +96,18 @@ public:
         m_resized = true;
         break;
       case SDL_EVENT_GAMEPAD_ADDED:
-        if (m_pads.size() < 4)
-          if (SDL_Gamepad *pad = SDL_OpenGamepad(event.gdevice.which))
-            m_pads.push_back(pad);
+        // The first free port; a pad that comes back gets its old port if only it was gone.
+        if (const auto free = std::find(m_pads.begin(), m_pads.end(), nullptr); free != m_pads.end())
+          *free = SDL_OpenGamepad(event.gdevice.which);
         break;
       case SDL_EVENT_GAMEPAD_REMOVED:
-        m_pads.erase(std::remove_if(m_pads.begin(), m_pads.end(),
-                                    [&](SDL_Gamepad *pad) {
-                                      if (SDL_GetGamepadID(pad) != event.gdevice.which)
-                                        return false;
-                                      SDL_RumbleGamepad(pad, 0, 0, 0);
-                                      SDL_CloseGamepad(pad);
-                                      return true;
-                                    }),
-                     m_pads.end());
+        // The other pads keep their ports, so nobody ends up playing another player.
+        for (SDL_Gamepad *&pad : m_pads) {
+          if (!pad || SDL_GetGamepadID(pad) != event.gdevice.which)
+            continue;
+          SDL_CloseGamepad(pad);
+          pad = nullptr;
+        }
         break;
       default:
         break;
@@ -118,7 +117,7 @@ public:
   }
 
   void Rumble(int port, bool on) override {
-    if (port < 0 || port >= static_cast<int>(m_pads.size()))
+    if (port < 0 || port >= static_cast<int>(m_pads.size()) || !m_pads[port])
       return;
     if (on && !(SDL_GetWindowFlags(m_window) & SDL_WINDOW_INPUT_FOCUS))
       on = false;  // as with input: nothing while another window has focus
@@ -128,7 +127,7 @@ public:
 
   bool MicButton() override {
     for (SDL_Gamepad *pad : m_pads)
-      if (GamepadMicPressed(m_controls, ReadGamepad(pad)))
+      if (pad && GamepadMicPressed(m_controls, ReadGamepad(pad)))
         return true;
     return (SDL_GetWindowFlags(m_window) & SDL_WINDOW_INPUT_FOCUS) &&
            KeyboardMicPressed(m_controls, SDL_GetKeyboardState(nullptr));
@@ -141,7 +140,7 @@ public:
 
   GCPadStatus Pad(int port) override {
     GCPadStatus status{};
-    if (port < static_cast<int>(m_pads.size()))
+    if (port >= 0 && port < static_cast<int>(m_pads.size()) && m_pads[port])
       return PadFromGamepad(m_controls, ReadGamepad(m_pads[port]));
     if (port == 0) {
       if (!(SDL_GetWindowFlags(m_window) & SDL_WINDOW_INPUT_FOCUS))
@@ -155,7 +154,8 @@ public:
 private:
   void StopRumble() {
     for (SDL_Gamepad *pad : m_pads)
-      SDL_RumbleGamepad(pad, 0, 0, 0);
+      if (pad)
+        SDL_RumbleGamepad(pad, 0, 0, 0);
   }
 
   static GamepadState ReadGamepad(SDL_Gamepad *pad) {
@@ -175,7 +175,7 @@ private:
   bool m_screenshot = false;
   bool m_overlay_toggle = false;
   bool m_resized = false;
-  std::vector<SDL_Gamepad *> m_pads;
+  std::array<SDL_Gamepad *, 4> m_pads{};  // by GameCube port; null: no pad there
   ControlBindings m_controls;
 };
 

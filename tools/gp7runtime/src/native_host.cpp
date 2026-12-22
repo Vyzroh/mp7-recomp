@@ -333,6 +333,12 @@ GCPadStatus NativeHost::PadStatus(u32 port, bool) {
 }
 
 void NativeHost::Rumble(u32 port, bool on) {
+  // In netplay the game runs all four ports here; only this side's own players feel it.
+  if (m_netplay) {
+    if (!m_netplay->OwnsPort(port))
+      return;
+    port = m_netplay->LocalPortFor(port);
+  }
   if (m_window)
     m_window->Rumble(static_cast<int>(port), on);
 }
