@@ -36,6 +36,11 @@ public:
   // queue the event thread-safely. Events with the same time run in the order they were added.
   virtual void ScheduleEvent(std::int64_t cycles, EventCallback callback, void* context,
                              std::uint64_t userdata, bool from_other_thread) = 0;
+  // Notifies the host of a named CoreTiming event (used to assign fixed save-state IDs).
+  virtual void RegisterEventName(const char* /*name*/, EventCallback /*callback*/,
+                                 void* /*context*/)
+  {
+  }
   // Asks the guest thread to reach a safe point soon (a new event may be due).
   virtual void ForceSafePoint() = 0;
 

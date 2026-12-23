@@ -57,10 +57,17 @@ template <typename... Args>
 
 Bytes ReadFile(const fs::path& path)
 {
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
   if (!in)
     Fail("can't read {}", path.string());
-  return Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  const std::streamoff size = in.tellg();
+  if (size < 0)
+    Fail("can't read {}", path.string());
+  Bytes data(static_cast<std::size_t>(size));
+  in.seekg(0, std::ios::beg);
+  if (size > 0 && !in.read(reinterpret_cast<char*>(data.data()), size))
+    Fail("can't read {}", path.string());
+  return data;
 }
 
 void WriteFile(const fs::path& path, const void* data, std::size_t size)
@@ -661,7 +668,17 @@ private:
 
 // ---- Generated files ----
 
-void WriteTable(const Rel& rel, const fs::path& output)
+std::vector<std::uint32_t> ExpectedChunkStarts(std::uint32_t text_size,
+                                               std::uint32_t chunk_instructions)
+{
+  const std::uint32_t step = chunk_instructions * 4u;
+  std::vector<std::uint32_t> starts;
+  for (std::uint32_t off = 0; off < text_size; off += step)
+    starts.push_back(off);
+  return starts;
+}
+
+std::vector<std::uint32_t> ReadGeneratedStarts(const Rel& rel, const fs::path& output)
 {
   const Bytes bytes = ReadFile(output / "generated" / "generated.h");
   const std::string_view header(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -682,6 +699,15 @@ void WriteTable(const Rel& rel, const fs::path& output)
   if (starts.empty() || starts[0] != 0 ||
       header.find(fmt::format("u32 dolrecomp_rel_{:08X}[];", rel.base)) == std::string_view::npos)
     Fail("{}: DolRecomp's output doesn't match the file", rel.name);
+  return starts;
+}
+
+// Writes an inline StaticRecompOverlay table (with compiled function pointers and
+// section_table) for real-mode code and patched main.dol / insert hooks in the index.
+void WriteTable(const Rel& rel, const fs::path& output)
+{
+  const std::uint32_t linked_text = rel.base + rel.text_offset;
+  const std::vector<std::uint32_t> starts = ReadGeneratedStarts(rel, output);
 
   const Bytes masked = rel.MaskedText();
   std::string chunks;
@@ -723,6 +749,123 @@ void WriteTable(const Rel& rel, const fs::path& output)
   text += fmt::format("    dolrecomp_rel_{:08X}, s_chunks, {}u, s_relocs}};\n", rel.base,
                       starts.size());
   WriteFile(output / "table.c", text.data(), text.size());
+}
+
+// Appends metadata-only StaticRecompOverlay definitions (section_table = 0,
+// chunk.function = 0) for the index library without needing DolRecomp output.
+void AppendIndexMetadata(const Rel& rel, std::uint32_t chunk_instructions, std::string& text)
+{
+  const std::uint32_t linked_text = rel.base + rel.text_offset;
+  const std::vector<std::uint32_t> starts = ExpectedChunkStarts(rel.text_size, chunk_instructions);
+  if (starts.empty())
+    Fail("{}: empty code section", rel.name);
+
+  const Bytes masked = rel.MaskedText();
+  std::string chunks;
+  std::size_t position = 0;
+  for (std::size_t i = 0; i < starts.size(); ++i)
+  {
+    const std::uint32_t start = starts[i];
+    const std::uint32_t end = i + 1 < starts.size() ? starts[i + 1] : rel.text_size;
+    if (end < start || end > masked.size())
+      Fail("{}: invalid chunk range", rel.name);
+    const std::size_t first = position;
+    while (position < rel.relocs.size() && rel.relocs[position].offset < end)
+      ++position;
+    chunks += fmt::format("    {{0x{:X}u, 0x{:X}u, {}u, {}u, 0x{:016X}ull, 0}},\n", start, end,
+                          first, position - first, Fnv1a64(masked.data() + start, end - start));
+  }
+  if (position != rel.relocs.size())
+    Fail("{}: relocation outside the code", rel.name);
+
+  text += fmt::format("static const u32 s_sizes_{:08X}[] = {{", rel.base);
+  for (std::size_t i = 0; i < rel.sections.size(); ++i)
+    text += fmt::format("{}0x{:X}u", i == 0 ? "" : ", ", rel.sections[i].second);
+  text += fmt::format("}};\nstatic const StaticRecompOverlayReloc s_relocs_{:08X}[] = {{\n",
+                      rel.base);
+  for (const Reloc& reloc : rel.relocs)
+    text += fmt::format("    {{0x{:X}u, {}, {}, 0x{:X}u}},\n", reloc.offset, reloc.type,
+                        reloc.section, reloc.addend);
+  if (rel.relocs.empty())
+    text += "    {0x0u, 0, 0, 0x0u},\n";
+  text += fmt::format("}};\nstatic const StaticRecompOverlayChunk s_chunks_{:08X}[] = {{\n",
+                      rel.base);
+  text += chunks + "};\n";
+  text += fmt::format("const StaticRecompOverlay overlay_{:08X} = {{\n", rel.base);
+  text += fmt::format("    \"{}\", s_sizes_{:08X}, {}u, {}u, 0x{:08X}u,\n", rel.name, rel.base,
+                      rel.sections.size(), rel.text, linked_text);
+  text += fmt::format("    0, s_chunks_{:08X}, {}u, s_relocs_{:08X}}};\n\n", rel.base,
+                      starts.size(), rel.base);
+}
+
+void WriteIndexMetadataFile(const std::vector<RelPtr>& rels, const std::vector<PatchSet>& sets,
+                            std::uint32_t chunk_instructions, const fs::path& path)
+{
+  std::string text = "// Generated by build_overlays.py. Do not edit.\n"
+                     "#include \"StaticRecompOverlayABI.h\"\n"
+                     "\n";
+  for (const RelPtr& rel : rels)
+    AppendIndexMetadata(*rel, chunk_instructions, text);
+  for (const PatchSet& set : sets)
+  {
+    for (const RelPtr& patched : set.overlays)
+      AppendIndexMetadata(*patched, chunk_instructions, text);
+  }
+  WriteFile(path, text.data(), text.size());
+}
+
+std::string ExportedFunction(std::string_view type, std::string_view name, std::string_view value)
+{
+  return fmt::format("\n"
+                     "#if defined(_WIN32)\n"
+                     "__declspec(dllexport)\n"
+                     "#else\n"
+                     "__attribute__((visibility(\"default\")))\n"
+                     "#endif\n"
+                     "const {}* {}(void)\n"
+                     "{{\n"
+                     "  return &{};\n"
+                     "}}\n",
+                     type, name, value);
+}
+
+void WritePackFile(const std::vector<RelPtr>& pack_rels, const fs::path& generated_dir,
+                   std::uint32_t chunk_instructions, const fs::path& path,
+                   const mp7::Region& region)
+{
+  std::string text = "// Generated by build_overlays.py. Do not edit.\n"
+                     "#include \"StaticRecompOverlayABI.h\"\n"
+                     "\n";
+  std::string entries;
+  for (const RelPtr& rel : pack_rels)
+  {
+    const fs::path output = generated_dir / rel->Stem();
+    const std::uint32_t linked_text = rel->base + rel->text_offset;
+    const std::vector<std::uint32_t> starts = ReadGeneratedStarts(*rel, output);
+    const std::vector<std::uint32_t> expected =
+        ExpectedChunkStarts(rel->text_size, chunk_instructions);
+    if (starts != expected)
+      Fail("{}: DolRecomp chunk layout ({} chunks) differs from expected ({} chunks)", rel->name,
+           starts.size(), expected.size());
+    text += fmt::format("u32 dolrecomp_rel_{:08X}[{}];\n", rel->base, rel->sections.size());
+    for (const std::uint32_t start : starts)
+      text += fmt::format("extern void func_{:08X}(CPUState* ctx);\n", linked_text + start);
+    text += fmt::format("static const StaticRecompChunkFn s_funcs_{:08X}[] = {{\n", rel->base);
+    for (const std::uint32_t start : starts)
+      text += fmt::format("    func_{:08X},\n", linked_text + start);
+    text += "};\n";
+    entries += fmt::format(
+        "    {{\"{}\", 0x{:08X}u, {}u, dolrecomp_rel_{:08X}, s_funcs_{:08X}, {}u}},\n", rel->name,
+        linked_text, rel->sections.size(), rel->base, rel->base, starts.size());
+  }
+  text += "static const StaticRecompOverlayPackEntry s_entries[] = {\n" + entries + "};\n";
+  text += "static const StaticRecompOverlayPack s_pack = {\n"
+          "    STATICRECOMP_OVERLAY_ABI_VERSION, GXRUNTIME_CPU_ABI_VERSION, "
+          "(u32)sizeof(CPUState),\n";
+  text += fmt::format("    \"{}\", s_entries, {}u}};\n", region.id, pack_rels.size());
+  text +=
+      ExportedFunction("StaticRecompOverlayPack", "staticrecomp_get_overlay_pack", "s_pack");
+  WriteFile(path, text.data(), text.size());
 }
 
 std::string Ref(const RelPtr& rel)
@@ -781,21 +924,6 @@ std::string PatchLines(const std::vector<PatchSet>& sets)
       "static const StaticRecompPatchSets s_patch_set_table = {{s_patch_sets, {}u}};\n",
       sets.size());
   return text;
-}
-
-std::string ExportedFunction(std::string_view type, std::string_view name, std::string_view value)
-{
-  return fmt::format("\n"
-                     "#if defined(_WIN32)\n"
-                     "__declspec(dllexport)\n"
-                     "#else\n"
-                     "__attribute__((visibility(\"default\")))\n"
-                     "#endif\n"
-                     "const {}* {}(void)\n"
-                     "{{\n"
-                     "  return &{};\n"
-                     "}}\n",
-                     type, name, value);
 }
 
 void WriteLibrary(const std::vector<RelPtr>& rels, const std::vector<RelPtr>& real_mode,
@@ -865,6 +993,28 @@ std::vector<fs::path> RelFiles(const fs::path& game_dir)
 
 namespace mp7
 {
+RelKind ClassifyRel(std::string_view rel_name)
+{
+  const std::string stem = LowerStem(rel_name);
+  if (stem.size() >= 4 && stem[0] == 'm' && stem[1] == '7' &&
+      std::isdigit(static_cast<unsigned char>(stem[2])) &&
+      std::isdigit(static_cast<unsigned char>(stem[3])))
+    return RelKind::Minigame;
+  if (stem.size() >= 3 && stem[0] == 'w' &&
+      std::isdigit(static_cast<unsigned char>(stem[1])) &&
+      std::isdigit(static_cast<unsigned char>(stem[2])))
+    return RelKind::Board;
+  return RelKind::Menu;
+}
+
+std::string LowerStem(std::string_view rel_name)
+{
+  std::string stem = fs::path(rel_name).stem().string();
+  for (char& c : stem)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return stem;
+}
+
 bool ParallelFor(std::size_t count, std::size_t workers,
                  const std::function<bool(std::size_t)>& job)
 {
@@ -909,15 +1059,94 @@ std::string Sha1OfGameCode(const fs::path& game_dir)
   return Sha1(reinterpret_cast<const std::uint8_t*>(list.data()), list.size());
 }
 
+std::uint64_t DolCodeBytes(const fs::path& main_dol)
+{
+  const Bytes dol = ReadFile(main_dol);
+  const std::vector<DolSection> sections = DolSections(dol);
+  std::uint64_t total = 0;
+  for (std::size_t i = 0; i < 7 && i < sections.size(); ++i)
+    total += sections[i].size;
+  return total;
+}
+
 std::string OverlayAbiTag()
 {
   return fmt::format("overlay-abi={} cpu-abi={} cpu-state={}", STATICRECOMP_OVERLAY_ABI_VERSION,
                      GXRUNTIME_CPU_ABI_VERSION, sizeof(CPUState));
 }
 
-std::vector<fs::path> GenerateOverlayCode(const fs::path& game_dir, const fs::path& patch_table,
-                                          const fs::path& work_dir, std::size_t workers,
-                                          const RecompileFn& recompile, const ProgressFn& progress)
+std::vector<RelInfo> InspectOverlays(const fs::path& game_dir, const fs::path& patch_table,
+                                     std::uint32_t chunk_instructions)
+{
+  std::set<std::string> patched_names;
+  if (!patch_table.empty() && fs::is_regular_file(patch_table))
+  {
+    for (const PatchCode& code : ReadPatchTable(patch_table))
+    {
+      for (const PatchedFile& file : code.files)
+      {
+        if (file.name != "main.dol")
+          patched_names.insert(LowerStem(file.name));
+      }
+    }
+  }
+  std::vector<RelInfo> out;
+  std::uint32_t base = kFirstBase;
+  const std::uint32_t step = chunk_instructions * 4u;
+  for (const fs::path& path : RelFiles(game_dir))
+  {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in)
+      Fail("can't read {}", path.string());
+    const std::uint32_t file_size = static_cast<std::uint32_t>(in.tellg());
+    in.seekg(0, std::ios::beg);
+    Bytes hdr(0x40);
+    if (file_size < 0x40 || !in.read(reinterpret_cast<char*>(hdr.data()), 0x40))
+      Fail("{}: the file is cut off", path.filename().string());
+    const std::uint32_t count = Read32(hdr, 0x0C);
+    const std::uint32_t table = Read32(hdr, 0x10);
+    const std::uint32_t bss_size = Read32(hdr, 0x20);
+    Bytes sec_buf(static_cast<std::size_t>(count) * 8u);
+    in.seekg(static_cast<std::streamoff>(table), std::ios::beg);
+    if (!in.read(reinterpret_cast<char*>(sec_buf.data()),
+                 static_cast<std::streamsize>(sec_buf.size())))
+      Fail("{}: section table is cut off", path.filename().string());
+    std::uint32_t text_size = 0;
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+      const std::uint32_t offset = Read32(sec_buf, i * 8u);
+      const std::uint32_t size = Read32(sec_buf, i * 8u + 4u);
+      if ((offset & 1u) != 0 && size != 0)
+      {
+        text_size = size;
+        break;
+      }
+    }
+    RelInfo info;
+    info.path = path;
+    info.name = path.filename().string();
+    info.stem_lower = LowerStem(info.name);
+    info.kind = ClassifyRel(info.name);
+    info.base = base;
+    info.text_size = text_size;
+    info.num_chunks = (text_size + step - 1u) / step;
+    info.has_patched = patched_names.contains(info.stem_lower);
+    info.patched_text_size = info.has_patched ? text_size : 0u;
+    out.push_back(std::move(info));
+    const std::uint32_t total_sz = file_size + bss_size;
+    base += (total_sz + 0x100u + kBaseAlign - 1u) & ~(kBaseAlign - 1u);
+    if (base > kLastAddress)
+      Fail("the overlays don't fit the linked address range");
+  }
+  return out;
+}
+
+std::vector<fs::path> GenerateOverlayIndexCode(const fs::path& game_dir,
+                                               const fs::path& patch_table,
+                                               const fs::path& work_dir, std::size_t workers,
+                                               const RecompileFn& recompile,
+                                               const ProgressFn& progress,
+                                               std::uint32_t chunk_instructions)
 {
   const fs::path generated = work_dir / "generated", real_mode_dir = work_dir / "real_mode",
                  patched_dir = work_dir / "patched";
@@ -958,18 +1187,18 @@ std::vector<fs::path> GenerateOverlayCode(const fs::path& game_dir, const fs::pa
   for (const PatchCode& code : codes)
     sets.emplace_back(code, main_dol, rels, patched_dir, base, region);
 
-  std::vector<RelPtr> all = rels;
-  all.insert(all.end(), real_mode.begin(), real_mode.end());
+  // Only real_mode, main_code, and insert hooks are compiled into the index library.
+  std::vector<RelPtr> inline_rels = real_mode;
   for (const PatchSet& set : sets)
   {
-    const std::vector<RelPtr> more = set.All();
-    all.insert(all.end(), more.begin(), more.end());
+    inline_rels.insert(inline_rels.end(), set.main.begin(), set.main.end());
+    inline_rels.insert(inline_rels.end(), set.inserts.begin(), set.inserts.end());
   }
   std::mutex mutex;
   std::string error;
   std::size_t done = 0;
-  ParallelFor(all.size(), workers, [&](std::size_t index) {
-    const Rel& rel = *all[index];
+  ParallelFor(inline_rels.size(), workers, [&](std::size_t index) {
+    const Rel& rel = *inline_rels[index];
     std::string problem;
     try
     {
@@ -991,18 +1220,214 @@ std::vector<fs::path> GenerateOverlayCode(const fs::path& game_dir, const fs::pa
       return false;
     }
     if (progress)
+      progress(++done, inline_rels.size());
+    return true;
+  });
+  if (!error.empty())
+    Fail("{}", error);
+
+  WriteIndexMetadataFile(rels, sets, chunk_instructions, generated / "index_tables.c");
+  WriteLibrary(rels, real_mode, sets, generated / "overlays.c", region);
+
+  std::vector<fs::path> sources{generated / "overlays.c", generated / "index_tables.c"};
+  for (const RelPtr& rel : inline_rels)
+  {
+    const fs::path output = generated / rel->Stem();
+    sources.push_back(output / "table.c");
+    for (const auto& entry : fs::directory_iterator(output / "generated" / "chunks"))
+    {
+      if (entry.path().extension() == ".c")
+        sources.push_back(entry.path());
+    }
+  }
+  return sources;
+}
+
+std::vector<fs::path> GenerateOverlayPackCode(const fs::path& game_dir,
+                                              const fs::path& patch_table,
+                                              std::string_view rel_name, const fs::path& work_dir,
+                                              const RecompileFn& recompile,
+                                              std::uint32_t chunk_instructions)
+{
+  const fs::path generated = work_dir / "generated", patched_dir = work_dir / "patched";
+  for (const fs::path& folder : {generated, patched_dir})
+    fs::create_directories(folder);
+
+  const mp7::Region& region = RegionForGameDir(game_dir);
+  const std::vector<PatchCode> codes = ReadPatchTable(patch_table);
+  const Bytes main_dol = ReadFile(game_dir / "sys" / "main.dol");
+
+  const std::string target_key = LowerStem(rel_name);
+  std::vector<RelPtr> rels;
+  RelPtr target;
+  std::uint32_t base = kFirstBase;
+  for (const fs::path& path : RelFiles(game_dir))
+  {
+    auto rel = std::make_shared<Rel>(path);
+    rel->base = base;
+    base = NextBase(base, *rel);
+    if (base > kLastAddress)
+      Fail("the overlays don't fit the linked address range");
+    if (LowerStem(rel->name) == target_key)
+      target = rel;
+    rels.push_back(std::move(rel));
+  }
+  if (!target)
+    Fail("unknown overlay: {}", rel_name);
+
+  std::vector<RelPtr> pack_rels{target};
+  for (const PatchCode& code : codes)
+  {
+    PatchSet set(code, main_dol, rels, patched_dir, base, region);
+    for (const PatchGroup& group : set.groups)
+    {
+      if (group.original == target && group.patched)
+        pack_rels.push_back(group.patched);
+    }
+  }
+
+  for (const RelPtr& rel : pack_rels)
+  {
+    const fs::path output = generated / rel->Stem();
+    fs::create_directories(output);
+    if (!recompile(rel->path, output, rel->base))
+      Fail("{}: DolRecomp failed", rel->name);
+  }
+
+  const fs::path pack_c = generated / ("pack_" + target_key + ".c");
+  WritePackFile(pack_rels, generated, chunk_instructions, pack_c, region);
+
+  std::vector<fs::path> sources{pack_c};
+  for (const RelPtr& rel : pack_rels)
+  {
+    const fs::path output = generated / rel->Stem();
+    for (const auto& entry : fs::directory_iterator(output / "generated" / "chunks"))
+    {
+      if (entry.path().extension() == ".c")
+        sources.push_back(entry.path());
+    }
+  }
+  return sources;
+}
+
+std::vector<fs::path> GenerateOverlayCode(const fs::path& game_dir, const fs::path& patch_table,
+                                          const fs::path& work_dir, std::size_t workers,
+                                          const RecompileFn& recompile, const ProgressFn& progress,
+                                          std::uint32_t chunk_instructions)
+{
+  const fs::path generated = work_dir / "generated", real_mode_dir = work_dir / "real_mode",
+                 patched_dir = work_dir / "patched";
+  for (const fs::path& folder : {generated, real_mode_dir, patched_dir})
+    fs::create_directories(folder);
+
+  const mp7::Region& region = RegionForGameDir(game_dir);
+  const std::vector<PatchCode> codes = ReadPatchTable(patch_table);
+  const Bytes main_dol = ReadFile(game_dir / "sys" / "main.dol");
+
+  std::vector<RelPtr> real_mode;
+  for (const RealModeCode& item : RealModeTable(region))
+  {
+    const Bytes code = ReadDol(main_dol, item.address, item.size);
+    if (!SameHash(Sha1(code.data(), code.size()), item.sha1))
+      Fail("main.dol isn't the supported version ({} Rev {}): {} differs", region.name,
+           region.revision, item.name);
+    std::vector<Reloc> relocs;
+    if (item.patched >= 0)
+      relocs.push_back({static_cast<std::uint32_t>(item.patched), kAddr16Lo, 2, 0});
+    const RelPtr rel = WrapCode(real_mode_dir / (std::string(item.name) + ".rel"), code, relocs);
+    rel->base = kRealModeBase + static_cast<std::uint32_t>(real_mode.size()) * kBaseAlign;
+    real_mode.push_back(rel);
+  }
+
+  std::vector<RelPtr> rels;
+  std::uint32_t base = kFirstBase;
+  for (const fs::path& path : RelFiles(game_dir))
+  {
+    rels.push_back(std::make_shared<Rel>(path));
+    rels.back()->base = base;
+    base = NextBase(base, *rels.back());
+    if (base > kLastAddress)
+      Fail("the overlays don't fit the linked address range");
+  }
+
+  std::vector<PatchSet> sets;
+  for (const PatchCode& code : codes)
+    sets.emplace_back(code, main_dol, rels, patched_dir, base, region);
+
+  std::vector<RelPtr> inline_rels = real_mode;
+  for (const PatchSet& set : sets)
+  {
+    inline_rels.insert(inline_rels.end(), set.main.begin(), set.main.end());
+    inline_rels.insert(inline_rels.end(), set.inserts.begin(), set.inserts.end());
+  }
+  std::vector<RelPtr> all = rels;
+  all.insert(all.end(), real_mode.begin(), real_mode.end());
+  for (const PatchSet& set : sets)
+  {
+    const std::vector<RelPtr> more = set.All();
+    all.insert(all.end(), more.begin(), more.end());
+  }
+  std::set<const Rel*> inline_set;
+  for (const RelPtr& rel : inline_rels)
+    inline_set.insert(rel.get());
+
+  std::mutex mutex;
+  std::string error;
+  std::size_t done = 0;
+  ParallelFor(all.size(), workers, [&](std::size_t index) {
+    const Rel& rel = *all[index];
+    std::string problem;
+    try
+    {
+      const fs::path output = generated / rel.Stem();
+      fs::create_directories(output);
+      if (!recompile(rel.path, output, rel.base))
+        Fail("{}: DolRecomp failed", rel.name);
+      if (inline_set.contains(&rel))
+        WriteTable(rel, output);
+    }
+    catch (const std::exception& exception)
+    {
+      problem = exception.what();
+    }
+    const std::lock_guard lock(mutex);
+    if (!problem.empty())
+    {
+      if (error.empty())
+        error = problem;
+      return false;
+    }
+    if (progress)
       progress(++done, all.size());
     return true;
   });
   if (!error.empty())
     Fail("{}", error);
+
+  WriteIndexMetadataFile(rels, sets, chunk_instructions, generated / "index_tables.c");
   WriteLibrary(rels, real_mode, sets, generated / "overlays.c", region);
 
-  std::vector<fs::path> sources{generated / "overlays.c"};
+  std::vector<fs::path> sources{generated / "overlays.c", generated / "index_tables.c"};
+  for (const RelPtr& rel : rels)
+  {
+    std::vector<RelPtr> pack_rels{rel};
+    for (const PatchSet& set : sets)
+    {
+      for (const PatchGroup& group : set.groups)
+      {
+        if (group.original == rel && group.patched)
+          pack_rels.push_back(group.patched);
+      }
+    }
+    const fs::path pack_c = generated / ("pack_" + LowerStem(rel->name) + ".c");
+    WritePackFile(pack_rels, generated, chunk_instructions, pack_c, region);
+    sources.push_back(pack_c);
+  }
   for (const RelPtr& rel : all)
   {
     const fs::path output = generated / rel->Stem();
-    sources.push_back(output / "table.c");
+    if (inline_set.contains(rel.get()))
+      sources.push_back(output / "table.c");
     for (const auto& entry : fs::directory_iterator(output / "generated" / "chunks"))
     {
       if (entry.path().extension() == ".c")
@@ -1043,6 +1468,64 @@ std::string CheckOverlayLibrary(const fs::path& library, const fs::path& game_di
     problem = "it was built for another game";
   else if (info->num_overlays != expected)
     problem = fmt::format("it has {} of {} overlays", info->num_overlays, expected);
+  close();
+  return problem;
+}
+
+std::string CheckOverlayPack(const fs::path& library, const fs::path& game_dir,
+                             std::string_view rel_name, bool expect_patched)
+{
+  const mp7::Region& region = RegionForGameDir(game_dir);
+  const std::uint32_t expected_entries = expect_patched ? 2u : 1u;
+#if defined(_WIN32)
+  const HMODULE handle = LoadLibraryW(library.c_str());
+  if (!handle)
+    return fmt::format("it can't be loaded (error {})", GetLastError());
+  const auto get = reinterpret_cast<StaticRecompGetOverlayPackFn>(
+      reinterpret_cast<void*>(GetProcAddress(handle, STATICRECOMP_GET_OVERLAY_PACK_SYMBOL)));
+  const auto close = [handle] { FreeLibrary(handle); };
+#else
+  void* const handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!handle)
+    return fmt::format("it can't be loaded ({})", dlerror());
+  const auto get = reinterpret_cast<StaticRecompGetOverlayPackFn>(
+      dlsym(handle, STATICRECOMP_GET_OVERLAY_PACK_SYMBOL));
+  const auto close = [handle] { dlclose(handle); };
+#endif
+  std::string problem;
+  const StaticRecompOverlayPack* const pack = get ? get() : nullptr;
+  if (!pack)
+    problem = "it has no pack table";
+  else if (pack->abi_version != STATICRECOMP_OVERLAY_ABI_VERSION ||
+           pack->cpu_abi_version != GXRUNTIME_CPU_ABI_VERSION ||
+           pack->cpu_state_size != sizeof(CPUState))
+    problem = "it was built for another version of the runner";
+  else if (std::strncmp(pack->game_id, region.id, sizeof(pack->game_id)) != 0)
+    problem = "it was built for another game";
+  else if (pack->num_entries != expected_entries || !pack->entries)
+    problem = fmt::format("it has {} of {} entries", pack->num_entries, expected_entries);
+  else
+  {
+    for (std::uint32_t i = 0; i < pack->num_entries; ++i)
+    {
+      const StaticRecompOverlayPackEntry& e = pack->entries[i];
+      if (!e.name || !e.section_table || !e.functions || e.num_chunks == 0)
+      {
+        problem = fmt::format("entry {} for {} is malformed", i, rel_name);
+        break;
+      }
+      for (std::uint32_t c = 0; c < e.num_chunks; ++c)
+      {
+        if (!e.functions[c])
+        {
+          problem = fmt::format("entry {} for {} has null chunk {}", i, rel_name, c);
+          break;
+        }
+      }
+      if (!problem.empty())
+        break;
+    }
+  }
   close();
   return problem;
 }

@@ -340,7 +340,8 @@ std::string GamepadInputDisplayName(const GamepadInput &input) {
 }
 
 bool IsReservedKey(int scancode) {
-  return scancode == SDL_SCANCODE_F10 || scancode == SDL_SCANCODE_F11 || scancode == SDL_SCANCODE_F12 ||
+  return (scancode >= SDL_SCANCODE_F1 && scancode <= SDL_SCANCODE_F8) ||
+         scancode == SDL_SCANCODE_F10 || scancode == SDL_SCANCODE_F11 || scancode == SDL_SCANCODE_F12 ||
          scancode == SDL_SCANCODE_ESCAPE || scancode == SDL_SCANCODE_DELETE ||
          scancode == SDL_SCANCODE_BACKSPACE;
 }

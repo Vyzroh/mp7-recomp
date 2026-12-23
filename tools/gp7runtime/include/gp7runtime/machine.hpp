@@ -22,6 +22,29 @@ inline constexpr u32 kPi = 0x1, kResetSwitch = 0x2, kDi = 0x4, kSi = 0x8, kExi =
 inline constexpr u32 kResetButtonState = 0x10000;
 } // namespace irq
 
+// Fixed save-state IDs for scheduled events (events hold C++ function/object
+// pointers that cannot be written directly to a save state). Any scheduled
+// event without a registered ID makes saving fail cleanly.
+namespace event_id {
+inline constexpr u32 kSkip = 0xFFFFFFFFu;  // host-only periodic event (not saved)
+inline constexpr u32 kCoreDecrementer = 1;
+inline constexpr u32 kViHalfLine = 2;
+inline constexpr u32 kDiDone = 3;
+inline constexpr u32 kDspAramDone = 4;
+inline constexpr u32 kDspAiStart = 5;
+inline constexpr u32 kDspAiEnd = 6;
+inline constexpr u32 kAudioAiBufferEnd = 7;
+inline constexpr u32 kAudioAramDone = 8;
+inline constexpr u32 kAudioRaiseLater = 9;
+inline constexpr u32 kHleDisc = 10;
+inline constexpr u32 kHostResetRelease = 11;
+inline constexpr u32 kNullVideoFinish = 12;
+inline constexpr u32 kNullVideoToken = 13;
+inline constexpr u32 kVideoCpInterrupt = 14;
+inline constexpr u32 kVideoSyncGpu = 15;
+inline constexpr u32 kVideoSetTokenFinish = 16;
+} // namespace event_id
+
 // A window of hardware registers, at its physical address (0x0C00xxxx).
 class RegisterWindow {
 public:
@@ -53,6 +76,13 @@ public:
   virtual void Post(s64 cycles, Callback callback, void *context, u64 userdata) = 0;
   // Removes the pending events with this callback and context.
   virtual void Cancel(Callback callback, void *context) = 0;
+  // Registers a fixed save-state ID for a (callback, context) pair, or
+  // event_id::kSkip for a host-only periodic event that should not be saved.
+  virtual void RegisterEventId(u32 id, Callback callback, void *context) {
+    (void)id;
+    (void)callback;
+    (void)context;
+  }
 
   // Sets or clears PI cause bits. Delivery, masking and MSR.EE are the machine's.
   virtual void SetInterrupt(u32 cause, bool asserted) = 0;

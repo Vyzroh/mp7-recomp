@@ -25,6 +25,9 @@ public:
     if (at + size <= Size)
       StoreBig(m_regs.data() + at, value, size);
   }
+  void SaveRegs(StateWriter &w) const { w.WriteBytes(m_regs.data(), m_regs.size()); }
+  bool LoadRegs(StateReader &r) { return r.ReadBytes(m_regs.data(), m_regs.size()); }
+  static bool ValidateRegs(StateReader &r) { return r.Skip(Size); }
 
 protected:
   u32 Get32(u32 at) const { return static_cast<u32>(LoadBig(m_regs.data() + at, 4)); }
@@ -60,6 +63,12 @@ public:
     case 0x24: m_reset_code = v; break;
     default: break;
     }
+  }
+  void SaveState(StateWriter &w) const { w.WriteU32(m_reset_code); }
+  bool LoadState(StateReader &r) { return r.ReadU32(m_reset_code); }
+  static bool ValidateState(StateReader &r) {
+    u32 tmp = 0;
+    return r.ReadU32(tmp);
   }
 
 private:
@@ -104,7 +113,41 @@ public:
     // As the emulator starts the VI: DI0 and DI1 enabled at line 1.
     Set32(0x30, 0x10010001);
     Set32(0x34, 0x10010001);
+    m_core.RegisterEventId(event_id::kViHalfLine, OnHalfLine, this);
     m_core.Schedule(static_cast<s64>(HalfLineCycles()), OnHalfLine, this, 0);
+  }
+
+  void SaveState(StateWriter &w) const {
+    SaveRegs(w);
+    w.WriteBool(m_pal_50hz);
+    w.WriteU32(m_half_line);
+    w.WriteU64(m_line_start);
+    for (bool s : m_status)
+      w.WriteBool(s);
+    w.WriteBool(m_odd_field);
+  }
+  static bool ValidateState(StateReader &r) {
+    bool pal = false, odd = false;
+    u32 half_line = 0;
+    u64 line_start = 0;
+    std::array<bool, 4> st{};
+    if (!ValidateRegs(r) || !r.ReadBool(pal) || !r.ReadU32(half_line) || !r.ReadU64(line_start))
+      return false;
+    for (bool &s : st)
+      if (!r.ReadBool(s))
+        return false;
+    if (!r.ReadBool(odd))
+      return false;
+    const u32 max_hl = pal ? kPalFrameHalfLines : kNtscFrameHalfLines;
+    return half_line < max_hl;
+  }
+  bool LoadState(StateReader &r) {
+    if (!LoadRegs(r) || !r.ReadBool(m_pal_50hz) || !r.ReadU32(m_half_line) || !r.ReadU64(m_line_start))
+      return false;
+    for (bool &s : m_status)
+      if (!r.ReadBool(s))
+        return false;
+    return r.ReadBool(m_odd_field);
   }
 
   u64 FieldCycles() const { return m_pal_50hz ? kPalFieldCycles : kNtscFieldCycles; }
@@ -257,7 +300,9 @@ class Di final : public Plain<0x40> {
 public:
   static constexpr u32 kDeInt = 0x4, kDeMask = 0x2, kTcInt = 0x10, kTcMask = 0x8,
                        kBrkInt = 0x40, kBrkMask = 0x20;
-  explicit Di(Core &core) : Plain(0x0C006000), m_core(core) {}
+  explicit Di(Core &core) : Plain(0x0C006000), m_core(core) {
+    m_core.RegisterEventId(event_id::kDiDone, OnDone, this);
+  }
   void Write(u32 physical, u64 value, u32 size) override {
     const u32 at = physical & 0x3F;
     if (at == 0x00 && size == 4) {  // DISR: interrupt bits clear on 1
@@ -387,6 +432,20 @@ public:
     Set32(0x00, m_control);
   }
   u64 Accesses() const { return m_accesses; }
+  void SaveState(StateWriter &w) const {
+    SaveRegs(w);
+    w.WriteU32(m_control);
+    w.WriteU32(m_counter);
+    w.WriteU64(m_last);
+  }
+  static bool ValidateState(StateReader &r) {
+    u32 ctrl = 0, cnt = 0;
+    u64 last = 0;
+    return ValidateRegs(r) && r.ReadU32(ctrl) && r.ReadU32(cnt) && r.ReadU64(last);
+  }
+  bool LoadState(StateReader &r) {
+    return LoadRegs(r) && r.ReadU32(m_control) && r.ReadU32(m_counter) && r.ReadU64(m_last);
+  }
 
 private:
   static constexpr u32 kAiIntMask = 0x4;
@@ -411,6 +470,9 @@ public:
   explicit Dsp(Core &core) : Plain(0x0C005000), m_core(core), m_aram(16 * 1024 * 1024) {
     Set16(0x12, 0x0043);  // ARAM size setting as the IPL leaves it [assumed]
     Set16(0x16, 0x0001);  // ARAM ready, as the emulator reports it
+    m_core.RegisterEventId(event_id::kDspAramDone, OnAramDone, this);
+    m_core.RegisterEventId(event_id::kDspAiStart, OnAiStart, this);
+    m_core.RegisterEventId(event_id::kDspAiEnd, OnAiEnd, this);
   }
 
   u64 Read(u32 physical, u32 size) override {
@@ -461,6 +523,26 @@ public:
   }
 
   u8 *Aram() { return m_aram.data(); }
+  u32 AramSize() const { return static_cast<u32>(m_aram.size()); }
+
+  void SaveState(StateWriter &w) const {
+    SaveRegs(w);
+    w.WriteBool(m_ai_on);
+    w.WriteU32(m_ai_blocks);
+    w.WriteU64(m_ai_started);
+    w.WriteU32(m_starts);
+  }
+  static bool ValidateState(StateReader &r) {
+    bool ai_on = false;
+    u32 blocks = 0, starts = 0;
+    u64 started = 0;
+    return ValidateRegs(r) && r.ReadBool(ai_on) && r.ReadU32(blocks) && r.ReadU64(started) &&
+           r.ReadU32(starts);
+  }
+  bool LoadState(StateReader &r) {
+    return LoadRegs(r) && r.ReadBool(m_ai_on) && r.ReadU32(m_ai_blocks) &&
+           r.ReadU64(m_ai_started) && r.ReadU32(m_starts);
+  }
 
   void Raise(u16 bit) {
     Set16(0x0A, Get16(0x0A) | bit);
@@ -604,6 +686,44 @@ private:
 
 void DspRaise(Devices &devices, u16 bit) { devices.dsp->Raise(bit); }
 u8 *DspAram(Devices &devices) { return devices.dsp->Aram(); }
+u32 DspAramSize(const Devices &devices) { return devices.dsp->AramSize(); }
+
+void SaveDevicesState(const Devices &devices, StateWriter &out) {
+  devices.pi->SaveState(out);
+  devices.vi->SaveState(out);
+  devices.mi->SaveRegs(out);
+  devices.di->SaveRegs(out);
+  devices.si->SaveRegs(out);
+  devices.exi->SaveRegs(out);
+  devices.ai->SaveState(out);
+  devices.dsp->SaveState(out);
+}
+
+bool ValidateDevicesState(const u8 *data, std::size_t size, std::string *error) {
+  StateReader r(data, size);
+  const bool ok = Pi::ValidateState(r) && Vi::ValidateState(r) && Plain<0x80>::ValidateRegs(r) &&
+                  Plain<0x40>::ValidateRegs(r) && Plain<0x100>::ValidateRegs(r) &&
+                  Plain<0x40>::ValidateRegs(r) && Ai::ValidateState(r) && Dsp::ValidateState(r) &&
+                  r.AtEnd();
+  if (!ok && error)
+    *error = "corrupt devices section";
+  return ok;
+}
+
+bool LoadDevicesState(Devices &devices, const u8 *data, std::size_t size, std::string *error) {
+  if (!ValidateDevicesState(data, size, error))
+    return false;
+  StateReader r(data, size);
+  devices.pi->LoadState(r);
+  devices.vi->LoadState(r);
+  devices.mi->LoadRegs(r);
+  devices.di->LoadRegs(r);
+  devices.si->LoadRegs(r);
+  devices.exi->LoadRegs(r);
+  devices.ai->LoadState(r);
+  devices.dsp->LoadState(r);
+  return true;
+}
 void DspSetControl(Devices &devices, u16 clear, u16 set) { devices.dsp->SetControl(clear, set); }
 void DspSetAramConfig(Devices &devices, u16 value) { devices.dsp->SetRegister16(0x12, value); }
 void AiReset(Devices &devices, u32 control) { devices.ai->Reset(control); }

@@ -95,6 +95,7 @@
         "Audio/mute": "false",
         "Audio/microphone": "true",
         "Game/language": "english",
+        "Setup/compile_mode": "play",
         "UI/settings_at_start": "true"
       },
       "new": {
@@ -118,6 +119,7 @@
         "Audio/mute": "false",
         "Audio/microphone": "true",
         "Game/language": "english",
+        "Setup/compile_mode": "play",
         "UI/settings_at_start": "true"
       }
     }
@@ -128,6 +130,19 @@
     { "id": "Multiplayer" }
   ],
   "settings": [
+    {
+      "id": "compile_mode",
+      "group": "Display",
+      "label": "Game Compilation",
+      "help": "Play while compiling starts right away and compiles remaining boards and minigames in the background; if you reach one that isn't ready yet, the game pauses briefly to finish it. Compile everything first builds all remaining parts before the game starts so there is no waiting later. On a fast 8-core PC that is about 15 minutes before the game starts, or about 45 minutes in the background while you play; slower PCs need longer. This happens once (and again after some updates), closing the game keeps finished parts, and online multiplayer requires everything compiled first.",
+      "choices": [
+        { "label": "Play while compiling", "set": { "Setup/compile_mode": "play" } },
+        { "label": "Compile everything first", "set": { "Setup/compile_mode": "first" } }
+      ],
+      "defaults": {
+        "Setup/compile_mode": "play"
+      }
+    },
     {
       "id": "resolution",
       "group": "Display",
@@ -301,7 +316,7 @@
       "group": "Display",
       "advanced": true,
       "label": "Recompiled Boards and Minigames",
-      "help": "Boards, minigames and menus always run as native code made during setup; this version has no just-in-time compiler, so this setting has no effect. It is kept so that settings from older releases stay valid.",
+      "help": "Boards, minigames and menus always run as native code made on your PC; this version has no just-in-time compiler, so this setting has no effect. It is kept so that settings from older releases stay valid.",
       "choices": [
         { "label": "On (Recommended)", "set": { "Core/native_overlays": "true" } },
         { "label": "Off", "set": { "Core/native_overlays": "false" } }

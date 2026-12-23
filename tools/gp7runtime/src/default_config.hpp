@@ -36,6 +36,9 @@ inline constexpr const char *kDefaultConfigIni =
     "[Game]\n"
     "language=english\n"
     "\n"
+    "[Setup]\n"
+    "compile_mode=play\n"
+    "\n"
     "[UI]\n"
     "settings_at_start=true\n";
 

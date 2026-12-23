@@ -17,6 +17,7 @@
 #include <memory>
 #include <thread>
 
+#include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/LogManager.h"
@@ -33,8 +34,12 @@
 #include "Core/HW/ProcessorInterface.h"
 #include "Core/System.h"
 
+#include "VideoCommon/AbstractGfx.h"
 #include "VideoCommon/AsyncRequests.h"
+#include "VideoCommon/BPMemory.h"
+#include "VideoCommon/CPMemory.h"
 #include "VideoCommon/CommandProcessor.h"
+#include "VideoCommon/XFMemory.h"
 #include "VideoCommon/Fifo.h"
 #include "VideoCommon/FrameDumper.h"
 #include "VideoCommon/OnScreenDisplay.h"
@@ -44,6 +49,8 @@
 #include "VideoCommon/VideoBackendBase.h"
 #include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/VideoEvents.h"
+
+#include <imgui.h>
 
 #include "internal.hpp"
 
@@ -73,6 +80,7 @@ struct State
   std::atomic<std::uint64_t> swaps{0}, presented{0};
   int shaders_at_start = 0;  // loaded from the disk cache or precompiled before the game ran
   int shaders_at_end = 0;    // before the renderer closed (closing clears the counts)
+  std::atomic<bool> waiting_present_pending{false};
 };
 
 // GP7VIDEO_PACING=1: at shutdown, how evenly frames were presented (intervals between
@@ -680,5 +688,265 @@ void SaveScreenshot(const std::string& path)
 {
   if (g_frame_dumper)
     g_frame_dumper->SaveScreenshot(path);
+}
+
+void ShowOsdMessage(const std::string& message, int duration_ms)
+{
+  if (GetState().initialized)
+    OSD::AddMessage(message, static_cast<u32>(duration_ms > 0 ? duration_ms : 3000));
+}
+
+void PresentWaitingOverlay(const std::string& title, const std::string& subtitle,
+                           const std::string& hint)
+{
+  State& state = GetState();
+  if (!state.initialized)
+    return;
+  if (state.waiting_present_pending.exchange(true, std::memory_order_acq_rel))
+    return;
+  AsyncRequests::GetInstance()->PushEvent([title, subtitle, hint] {
+    struct ClearPending
+    {
+      ~ClearPending()
+      {
+        GetState().waiting_present_pending.store(false, std::memory_order_release);
+      }
+    } clear_pending;
+    if (!g_presenter || !g_gfx || g_gfx->IsHeadless())
+      return;
+    if (ImGui::GetCurrentContext())
+    {
+      const ImGuiIO& io = ImGui::GetIO();
+      const ImVec2 disp = io.DisplaySize;
+      if (disp.x > 0.0f && disp.y > 0.0f)
+      {
+        const float scale =
+            std::max(1.0f, io.DisplayFramebufferScale.x > 0.0f ? io.DisplayFramebufferScale.x : 1.0f);
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        // Dim the last game picture (or black background).
+        dl->AddRectFilled(ImVec2(0.0f, 0.0f), disp, IM_COL32(10, 11, 14, 190));
+
+        ImFont* font = ImGui::GetFont();
+        const float base_fs = ImGui::GetFontSize();
+        const float title_fs = base_fs * 1.35f;
+        const float sub_fs = base_fs * 1.05f;
+        const float hint_fs = base_fs * 0.90f;
+        const float pad_x = 32.0f * scale;
+        const float pad_y = 24.0f * scale;
+        const float max_card_w = std::min(560.0f * scale, disp.x - 48.0f * scale);
+        const float max_text_w = std::max(160.0f * scale, max_card_w - pad_x * 2.0f);
+
+        const ImVec2 title_sz = font->CalcTextSizeA(title_fs, max_text_w, max_text_w, title.c_str());
+        const ImVec2 sub_sz = subtitle.empty()
+                                  ? ImVec2(0.0f, 0.0f)
+                                  : font->CalcTextSizeA(sub_fs, max_text_w, max_text_w, subtitle.c_str());
+        const ImVec2 hint_sz = hint.empty()
+                                   ? ImVec2(0.0f, 0.0f)
+                                   : font->CalcTextSizeA(hint_fs, max_text_w, max_text_w, hint.c_str());
+
+        const float text_w = std::max({title_sz.x, sub_sz.x, hint_sz.x});
+        const float card_w = std::min(max_card_w, std::max(340.0f * scale, text_w + pad_x * 2.0f));
+        float card_h = pad_y * 2.0f + title_sz.y;
+        if (!subtitle.empty())
+          card_h += 10.0f * scale + sub_sz.y;
+        if (!hint.empty())
+          card_h += 14.0f * scale + hint_sz.y;
+
+        const ImVec2 p0(std::floor((disp.x - card_w) * 0.5f), std::floor((disp.y - card_h) * 0.5f));
+        const ImVec2 p1(p0.x + card_w, p0.y + card_h);
+        const float rounding = 12.0f * scale;
+        dl->AddRectFilled(p0, p1, IM_COL32(26, 28, 33, 245), rounding);
+        dl->AddRect(p0, p1, IM_COL32(56, 60, 70, 255), rounding, 0, 1.5f * scale);
+
+        float y = p0.y + pad_y;
+        dl->AddText(font, title_fs, ImVec2(p0.x + (card_w - title_sz.x) * 0.5f, y),
+                    IM_COL32(243, 244, 246, 255), title.c_str(), nullptr, max_text_w);
+        y += title_sz.y;
+        if (!subtitle.empty())
+        {
+          y += 10.0f * scale;
+          dl->AddText(font, sub_fs, ImVec2(p0.x + (card_w - sub_sz.x) * 0.5f, y),
+                      IM_COL32(165, 172, 184, 255), subtitle.c_str(), nullptr, max_text_w);
+          y += sub_sz.y;
+        }
+        if (!hint.empty())
+        {
+          y += 14.0f * scale;
+          dl->AddText(font, hint_fs, ImVec2(p0.x + (card_w - hint_sz.x) * 0.5f, y),
+                      IM_COL32(118, 123, 134, 255), hint.c_str(), nullptr, max_text_w);
+        }
+      }
+    }
+    g_presenter->Present();
+  });
+}
+
+void ClearWaitingOverlay()
+{
+  if (!GetState().initialized)
+    return;
+  AsyncRequests::GetInstance()->PushEvent([] {
+    if (g_presenter && g_gfx && !g_gfx->IsHeadless())
+      g_presenter->Present();
+  });
+}
+
+namespace
+{
+void WriteLe32(std::vector<std::uint8_t>& out, std::uint32_t v)
+{
+  for (int i = 0; i < 4; ++i)
+    out.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu));
+}
+
+bool ReadLe32(const std::uint8_t* data, std::size_t size, std::size_t& pos, std::uint32_t& out)
+{
+  if (pos > size || 4 > size - pos)
+    return false;
+  out = static_cast<std::uint32_t>(data[pos]) | (static_cast<std::uint32_t>(data[pos + 1]) << 8) |
+        (static_cast<std::uint32_t>(data[pos + 2]) << 16) |
+        (static_cast<std::uint32_t>(data[pos + 3]) << 24);
+  pos += 4;
+  return true;
+}
+}  // namespace
+
+std::uint32_t StateAbiTag()
+{
+  std::uint32_t h = 2166136261u;
+  const auto mix = [&h](std::size_t v) {
+    h ^= static_cast<std::uint32_t>(v);
+    h *= 16777619u;
+  };
+  mix(sizeof(BPMemory));
+  mix(sizeof(CPState));
+  mix(sizeof(XFMemory));
+  mix(GPFifo::GATHER_PIPE_EXTRA_SIZE);
+  return h;
+}
+
+bool SaveVideoState(std::vector<std::uint8_t>& out, std::string* error)
+{
+  if (!GetState().initialized || g_video_backend == nullptr)
+  {
+    if (error)
+      *error = "video backend is not initialized";
+    return false;
+  }
+  auto& system = Core::System::GetInstance();
+  auto& pi = system.GetProcessorInterface();
+  auto& gp = system.GetGPFifo();
+  const std::size_t gp_count = *gp.GatherPipeCount();
+  if (gp_count > GPFifo::GATHER_PIPE_EXTRA_SIZE)
+  {
+    if (error)
+      *error = "gather pipe count out of range";
+    return false;
+  }
+
+  u8* measure_ptr = nullptr;
+  PointerWrap measure(&measure_ptr, 0, PointerWrap::Mode::Measure);
+  g_video_backend->DoState(measure);
+  const std::size_t vc_size = static_cast<std::size_t>(measure_ptr - static_cast<u8*>(nullptr));
+  if (vc_size > 256u * 1024u * 1024u)
+  {
+    if (error)
+      *error = "video state size is unexpectedly large";
+    return false;
+  }
+
+  out.clear();
+  out.reserve(20 + gp_count + vc_size);
+  WriteLe32(out, pi.m_fifo_cpu_base);
+  WriteLe32(out, pi.m_fifo_cpu_end);
+  WriteLe32(out, pi.m_fifo_cpu_write_pointer);
+  WriteLe32(out, static_cast<std::uint32_t>(gp_count));
+  if (gp_count > 0)
+    out.insert(out.end(), gp.GatherPipeBuffer(), gp.GatherPipeBuffer() + gp_count);
+  WriteLe32(out, static_cast<std::uint32_t>(vc_size));
+  const std::size_t vc_offset = out.size();
+  out.resize(vc_offset + vc_size);
+  u8* write_ptr = out.data() + vc_offset;
+  PointerWrap writer(&write_ptr, vc_size, PointerWrap::Mode::Write);
+  g_video_backend->DoState(writer);
+  if (!writer.IsWriteMode() || static_cast<std::size_t>(write_ptr - (out.data() + vc_offset)) != vc_size)
+  {
+    if (error)
+      *error = "internal video state write error";
+    return false;
+  }
+  return true;
+}
+
+bool ValidateVideoState(const std::uint8_t* data, std::size_t size, std::string* error)
+{
+  std::size_t pos = 0;
+  std::uint32_t pi_base = 0, pi_end = 0, pi_wptr = 0, gp_count = 0, vc_size = 0;
+  if (!ReadLe32(data, size, pos, pi_base) || !ReadLe32(data, size, pos, pi_end) ||
+      !ReadLe32(data, size, pos, pi_wptr) || !ReadLe32(data, size, pos, gp_count))
+  {
+    if (error)
+      *error = "truncated video state header";
+    return false;
+  }
+  if (gp_count > GPFifo::GATHER_PIPE_EXTRA_SIZE || gp_count > size - pos)
+  {
+    if (error)
+      *error = "corrupt gather pipe length in video state";
+    return false;
+  }
+  pos += gp_count;
+  if (!ReadLe32(data, size, pos, vc_size) || vc_size != size - pos)
+  {
+    if (error)
+      *error = "corrupt VideoCommon length in video state";
+    return false;
+  }
+  return true;
+}
+
+bool LoadVideoState(const std::uint8_t* data, std::size_t size, std::string* error)
+{
+  if (!GetState().initialized || g_video_backend == nullptr)
+  {
+    if (error)
+      *error = "video backend is not initialized";
+    return false;
+  }
+  if (!ValidateVideoState(data, size, error))
+    return false;
+
+  std::size_t pos = 0;
+  std::uint32_t pi_base = 0, pi_end = 0, pi_wptr = 0, gp_count = 0, vc_size = 0;
+  ReadLe32(data, size, pos, pi_base);
+  ReadLe32(data, size, pos, pi_end);
+  ReadLe32(data, size, pos, pi_wptr);
+  ReadLe32(data, size, pos, gp_count);
+
+  auto& system = Core::System::GetInstance();
+  auto& pi = system.GetProcessorInterface();
+  auto& gp = system.GetGPFifo();
+  pi.m_fifo_cpu_base = pi_base;
+  pi.m_fifo_cpu_end = pi_end;
+  pi.m_fifo_cpu_write_pointer = pi_wptr;
+  gp.ResetGatherPipe();
+  if (gp_count > 0)
+    std::memcpy(gp.GatherPipeBuffer(), data + pos, gp_count);
+  *gp.GatherPipeCount() = gp_count;
+  pos += gp_count;
+  ReadLe32(data, size, pos, vc_size);
+
+  // PointerWrap::Read takes a non-const u8** even though it only reads in Read mode.
+  std::vector<u8> copy(data + pos, data + pos + vc_size);
+  u8* read_ptr = copy.data();
+  PointerWrap reader(&read_ptr, vc_size, PointerWrap::Mode::Read);
+  g_video_backend->DoState(reader);
+  if (!reader.IsReadMode())
+  {
+    if (error)
+      *error = "VideoCommon rejected save state";
+    return false;
+  }
+  return true;
 }
 }  // namespace gp7video

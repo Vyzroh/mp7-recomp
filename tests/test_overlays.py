@@ -75,7 +75,7 @@ HID2 = 0xA0000000  # LSQE, PSE
 RETURN_SENTINEL = 0x80003100
 XER_CA, XER_OV, XER_SO = 0x20000000, 0x40000000, 0x80000000
 
-OVERLAY_ABI, CPU_ABI = 1, 4
+OVERLAY_ABI, CPU_ABI = 2, 4
 
 
 # ---------------------------------------------------------------- library ABI
@@ -155,6 +155,17 @@ class PatchSet(C.Structure):
 
 class PatchSets(C.Structure):
     _fields_ = [("sets", C.POINTER(PatchSet)), ("num_sets", _u32)]
+
+
+class NativePackEntry(C.Structure):
+    _fields_ = [("name", C.c_char_p), ("linked_text", _u32), ("num_sections", _u32),
+                ("section_table", C.POINTER(_u32)), ("functions", C.POINTER(_ptr)),
+                ("num_chunks", _u32)]
+
+
+class NativePack(C.Structure):
+    _fields_ = [("abi", _u32), ("cpu_abi", _u32), ("cpu_size", _u32), ("game_id", C.c_char * 8),
+                ("entries", C.POINTER(NativePackEntry)), ("num_entries", _u32)]
 
 
 class TestError(Exception):
@@ -808,8 +819,10 @@ class Machine:
     """
 
     def __init__(self, library_path: str, seed):
+        self.library_path = Path(library_path)
         self.dll, self.library, self.overlays = open_library(library_path)
         self.patched, self.fixed = read_patches(self.dll)
+        self.packs: dict[str, tuple[C.CDLL, NativePack]] = {}
         self.buffer = (C.c_ubyte * RAM_SIZE)()
         self.ram = memoryview(self.buffer).cast("B")
         self.clean = random.Random(f"{seed}:ram").randbytes(RAM_SIZE)
@@ -826,6 +839,42 @@ class Machine:
         self.dll.ppc_set_mem_write_journal.restype = None
         self.dll.ppc_set_mem_write_journal(self.callbacks[2], None)
         self.reset_ram()
+
+    def bind_overlay(self, overlay):
+        """Returns (section_table, [CHUNK, ...]) for an inline overlay or a packed REL."""
+        if overlay.section_table:
+            chunks = overlay.chunks[:overlay.num_chunks]
+            return overlay.section_table, [CHUNK(chunk.function) for chunk in chunks]
+        raw_name = overlay.name.decode()
+        base_name = raw_name[:-10] if raw_name.endswith(" (patched)") else raw_name
+        key = Path(base_name).stem.lower()
+        if key not in self.packs:
+            game_id = self.library.game_id.decode()
+            pack_name = f"{key}{self.library_path.suffix}"
+            pack_path = self.library_path.parent / f"g{game_id}_packs" / pack_name
+            if not pack_path.is_file() and os.environ.get("MP7_TEST_PACKS_ROOT"):
+                pack_path = Path(os.environ["MP7_TEST_PACKS_ROOT"]) / f"g{game_id}_packs" / pack_name
+            if not pack_path.is_file():
+                raise TestError(f"{raw_name}: pack library missing ({pack_path})")
+            pack_dll = C.CDLL(str(pack_path))
+            pack_dll.staticrecomp_get_overlay_pack.restype = C.POINTER(NativePack)
+            pack = pack_dll.staticrecomp_get_overlay_pack().contents
+            if (pack.abi, pack.cpu_abi, pack.cpu_size) != (OVERLAY_ABI, CPU_ABI, C.sizeof(CPUState)):
+                raise TestError(f"{pack_path.name}: unexpected pack ABI {pack.abi}/{pack.cpu_abi}")
+            if pack.game_id != self.library.game_id:
+                raise TestError(f"{pack_path.name}: wrong game_id {pack.game_id!r}")
+            pack_dll.ppc_set_mem_write_journal.argtypes = [JOURNAL, C.c_void_p]
+            pack_dll.ppc_set_mem_write_journal.restype = None
+            pack_dll.ppc_set_mem_write_journal(self.callbacks[2], None)
+            self.packs[key] = (pack_dll, pack)
+        _, pack = self.packs[key]
+        for i in range(pack.num_entries):
+            entry = pack.entries[i]
+            if (entry.name.decode() == raw_name and entry.linked_text == overlay.linked_text
+                    and entry.num_sections == overlay.num_sections
+                    and entry.num_chunks == overlay.num_chunks):
+                return entry.section_table, [CHUNK(entry.functions[c]) for c in range(entry.num_chunks)]
+        raise TestError(f"{raw_name}: no matching entry in pack {key}")
 
     def reset_ram(self):
         C.memmove(self.buffer, self.clean, RAM_SIZE)
@@ -942,7 +991,7 @@ class Differ:
             self.ops.append(operation)
         chunks = overlay.chunks[:overlay.num_chunks]
         self.chunk_starts = [chunk.start // 4 for chunk in chunks]
-        self.functions = [CHUNK(chunk.function) for chunk in chunks]
+        self.section_table, self.functions = machine.bind_overlay(overlay)
         self.boundaries = set(self.chunk_starts) | {self.count}
         self.covered = bytearray(self.count)
         self.directions = {i: 0 for i, w in enumerate(self.words) if is_conditional(w)}
@@ -1207,18 +1256,18 @@ def corrupt(kind: str, ram, linked: Linked, overlay, rng):
     # The table that the runtime fills in for the native code.
     field = rng.choice(internal)
     index = field[2] if kind == "table" else 0
-    old = overlay.section_table[index]
-    overlay.section_table[index] = old ^ 0x20 if kind == "table" else old + 4
+    old = overlay[index]
+    overlay[index] = old ^ 0x20 if kind == "table" else old + 4
 
     def repair():
-        overlay.section_table[index] = old
+        overlay[index] = old
     return repair, field
 
 
-def fill_section_table(overlay, sections) -> None:
+def fill_section_table(section_table, overlay, sections) -> None:
     for i, address in enumerate(sections):
-        overlay.section_table[i] = address
-    overlay.section_table[0] = sections[overlay.text_section] - overlay.linked_text & M32
+        section_table[i] = address
+    section_table[0] = sections[overlay.text_section] - overlay.linked_text & M32
 
 
 def check_layout(name: str, linked: Linked, overlay, errors: list[str]) -> None:
@@ -1263,7 +1312,7 @@ def prove_detection(machine, overlays, linked, overlay, differ, rng, stats, erro
         if not caught:
             errors.append(f"a broken {kind} wasn't noticed")
     for kind in ("reloc", "table", "table0") if internal else ():
-        repair, field = corrupt(kind, ram, linked, overlay, rng)
+        repair, field = corrupt(kind, ram, linked, differ.section_table if kind != "reloc" else overlay, rng)
         if kind == "reloc":
             broken = Differ(machine, linked, overlay, differ.values)  # decodes RAM again
         else:
@@ -1331,9 +1380,10 @@ def test_rel(path: str) -> dict:
                     old, new = previous[section] + addend, sections[section] + addend
                     stats["HA carry changed"] += old >> 15 & 1 != new >> 15 & 1
         previous = sections
-        fill_section_table(overlay, sections)
+        section_table, _ = machine.bind_overlay(overlay)
+        fill_section_table(section_table, overlay, sections)
         if options.corrupt in ("table", "table0"):
-            corrupt(options.corrupt, machine.ram, linked, overlay, rng)
+            corrupt(options.corrupt, machine.ram, linked, section_table, rng)
 
         words = struct.unpack_from(f">{linked.text_size // 4}I", machine.ram,
                                    linked.text - RAM_BASE)
@@ -1480,7 +1530,7 @@ def main() -> int:
     options = parser.parse_args()
     default_library = options.library is None
     if default_library:
-        options.library = BUILD_DIR / "native" / f"gGP7E01_overlays{LIBRARY_SUFFIX}"
+        options.library = BUILD_DIR / "native" / f"gGP7E01_overlays_index{LIBRARY_SUFFIX}"
     if options.placements < 2 or options.rounds < 1 or options.jobs < 1:
         parser.error("needs at least two placements, one round and one job")
 
@@ -1501,6 +1551,7 @@ def main() -> int:
     results, failed = [], False
     with tempfile.TemporaryDirectory(prefix="overlay-test-", ignore_cleanup_errors=True) as folder:
         # A loaded library can't be replaced by a build, so use a copy.
+        os.environ["MP7_TEST_PACKS_ROOT"] = str(options.library.parent.resolve())
         library = shutil.copy2(options.library, folder)
         # In a process of its own, so that this one doesn't keep the copy open.
         with ProcessPoolExecutor(1) as pool:

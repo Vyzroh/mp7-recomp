@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "devices.hpp"
+#include "gp7runtime/state_io.hpp"
 
 namespace gp7 {
 namespace {
@@ -22,7 +23,10 @@ constexpr s64 kFinishDelay = 500;  // cycles, as the emulator's single-core path
 
 class NullVideo final : public VideoPort {
 public:
-  explicit NullVideo(Machine &machine) : m_machine(machine) {}
+  explicit NullVideo(Machine &machine) : m_machine(machine) {
+    m_machine.RegisterEventId(event_id::kNullVideoFinish, OnFinish, this);
+    m_machine.RegisterEventId(event_id::kNullVideoToken, OnToken, this);
+  }
 
   void PipeWrite(u64 value, u32 size) override {
     u8 bytes[8];
@@ -94,6 +98,50 @@ public:
 
   void OutputXfb(u32, u32, u32, u32) override {}
   void EndOfField() override {}
+
+  u8 StateVideoKind() const override { return 0; }
+  u32 StateAbiTag() const override { return 1; }
+  bool SaveState(std::vector<u8> &out, std::string *) override {
+    StateWriter w;
+    w.WriteBytes(m_pipe.data(), m_pipe.size());
+    w.WriteU32(m_count);
+    w.WriteBool(m_bp_next);
+    for (u32 v : m_pi)
+      w.WriteU32(v);
+    w.WriteBytes(m_cp.data(), m_cp.size());
+    w.WriteBytes(m_pe.data(), m_pe.size());
+    w.WriteU16(m_pe_control);
+    w.WriteU16(m_token);
+    out = std::move(w.Data());
+    return true;
+  }
+  bool ValidateState(const u8 *data, std::size_t size, std::string *error) const override {
+    StateReader r(data, size);
+    u32 count = 0;
+    bool bp_next = false;
+    u16 pe_ctrl = 0, tok = 0;
+    const bool ok = r.Skip(m_pipe.size()) && r.ReadU32(count) && count <= m_pipe.size() &&
+                    r.ReadBool(bp_next) && r.Skip(m_pi.size() * 4) && r.Skip(m_cp.size()) &&
+                    r.Skip(m_pe.size()) && r.ReadU16(pe_ctrl) && r.ReadU16(tok) && r.AtEnd();
+    if (!ok && error)
+      *error = "corrupt null video state";
+    return ok;
+  }
+  bool LoadState(const u8 *data, std::size_t size, std::string *error) override {
+    if (!ValidateState(data, size, error))
+      return false;
+    StateReader r(data, size);
+    r.ReadBytes(m_pipe.data(), m_pipe.size());
+    r.ReadU32(m_count);
+    r.ReadBool(m_bp_next);
+    for (u32 &v : m_pi)
+      r.ReadU32(v);
+    r.ReadBytes(m_cp.data(), m_cp.size());
+    r.ReadBytes(m_pe.data(), m_pe.size());
+    r.ReadU16(m_pe_control);
+    r.ReadU16(m_token);
+    return true;
+  }
 
 private:
   // 32 bytes to the FIFO at the PI write pointer, wrapping at its end.

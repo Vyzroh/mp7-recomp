@@ -174,6 +174,13 @@ void ParseSettingsFromText(const std::string &text, SettingsValues &values) {
     } else if (section == "game") {
       if (key == "language" && ConsoleLanguage(val) >= 0)
         values.language = val;
+    } else if (section == "setup") {
+      if (key == "compile_mode") {
+        if (val == "play" || val == "first")
+          values.compile_mode = val;
+        else
+          values.compile_mode = "play";
+      }
     } else if (section == "ui") {
       if (key == "settings_at_start") {
         ParseBool(val, &values.settings_at_start);
@@ -477,6 +484,7 @@ bool SaveSettingsToUserDir(const std::filesystem::path &user_dir,
       {"Audio", "mute", values.audio_mute ? "true" : "false"},
       {"Audio", "microphone", values.audio_microphone ? "true" : "false"},
       {"Game", "language", values.language},
+      {"Setup", "compile_mode", values.compile_mode == "first" ? "first" : "play"},
       {"UI", "settings_at_start", values.settings_at_start ? "true" : "false"},
   };
   std::vector<IniUpdate> all = updates;

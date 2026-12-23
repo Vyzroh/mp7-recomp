@@ -189,7 +189,7 @@ class PackageTest(unittest.TestCase):
 
     def test_audit_refuses_game_code(self):
         self.audit("zig/zig", "zig/lib/std/std.zig", "recomp-sdk/overlay_patches.txt")
-        for name in ("gGP7E01_overlays.dll", "a/gGP7E01_overlays.so", "gGP7E01_overlays.version",
+        for name in ("gGP7E01_overlays.dll", "a/gGP7E01_overlays.so", "gGP7E01_overlays.version", "gGP7E01_overlays_index.dll", "StaticRecompModules/gGP7E01_packs/m701dll.dll",
                      "gGP7E01_recomp.dylib", "gGP7P01_overlays.dll", "gGP7J01_recomp.so", "zig/lib/main.dol", "zig/a.rel", "Game/x"):
             with self.subTest(name), self.assertRaises(RuntimeError):
                 self.audit(name)
@@ -268,8 +268,9 @@ class SetupScriptTest(unittest.TestCase):
     def test_failed_overlays_are_only_a_warning(self):
         native = self.folder / "build" / "overlays" / "native"
         native.mkdir(parents=True)
-        library = native / "gGP7E01_overlays.dll"
+        library = native / "gGP7E01_overlays_index.dll"
         library.touch()
+        (native / "gGP7E01_packs").mkdir()
         for code, expected in ((0, library), (1, None)):
             with mock.patch.object(setup, "REPO_ROOT", self.folder), \
                     mock.patch.object(setup.subprocess, "run",
@@ -286,9 +287,11 @@ class SetupScriptTest(unittest.TestCase):
         redist = self.folder / "redist"
         redist.mkdir()
         (redist / "vcruntime140.dll").touch()
-        for name in ("gGP7E01_recomp.dll", "gGP7E01_overlays.dll"):
+        for name in ("gGP7E01_recomp.dll", "gGP7E01_overlays_index.dll", "gGP7E01_overlays_index.version"):
             (self.folder / name).touch()
-        overlays = self.folder / "gGP7E01_overlays.dll"
+        (self.folder / "gGP7E01_packs").mkdir()
+        (self.folder / "gGP7E01_packs" / "m701dll.dll").touch()
+        overlays = self.folder / "gGP7E01_overlays_index.dll"
         with mock.patch.object(setup, "BUILD_MG", build), \
                 mock.patch.object(setup, "MSVC_REDIST", redist), \
                 mock.patch.object(setup, "DIST_DIR", dist), redirect_stdout(io.StringIO()):
@@ -297,12 +300,14 @@ class SetupScriptTest(unittest.TestCase):
                 setup.stage_portable_dist(self.folder / "gGP7E01_recomp.dll", self.folder, INI, overlays,
                                           stage_to=dist, replace=True, assume_yes=True)
                 self.assertTrue((dist / "gGP7E01_recomp.dll").is_file())
-                self.assertTrue((dist / "gGP7E01_overlays.dll").is_file())
+                self.assertTrue((dist / "gGP7E01_overlays_index.dll").is_file())
+                self.assertTrue((dist / "gGP7E01_overlays_index.version").is_file())
+                self.assertTrue((dist / "gGP7E01_packs" / "m701dll.dll").is_file())
             # No overlay library: the host has no JIT, so staging refuses and leaves the folder.
             with self.assertRaises(setup.StageError):
                 setup.stage_portable_dist(self.folder / "gGP7E01_recomp.dll", self.folder, INI, None,
                                           stage_to=dist, replace=True, assume_yes=True)
-            self.assertTrue((dist / "gGP7E01_overlays.dll").is_file())
+            self.assertTrue((dist / "gGP7E01_overlays_index.dll").is_file())
 
 
 class ZigHashTest(unittest.TestCase):

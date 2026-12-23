@@ -44,6 +44,12 @@ public:
     m_last = 0;
   }
   std::size_t Pending() const { return m_pending.size(); }
+  const std::deque<std::pair<u32, bool>> &Queue() const { return m_pending; }
+  u32 Last() const { return m_last; }
+  void Restore(std::deque<std::pair<u32, bool>> pending, u32 last) {
+    m_pending = std::move(pending);
+    m_last = last;
+  }
 
 private:
   std::deque<std::pair<u32, bool>> m_pending;
@@ -71,6 +77,10 @@ public:
 
   Mailbox &Out() { return m_out; }
   void SetMemory(GuestMemory *memory) { m_memory = memory; }
+
+  void SaveState(std::vector<u8> &out) const;
+  static bool ValidateState(const u8 *data, std::size_t size);
+  bool LoadState(const u8 *data, std::size_t size);
 
   struct Stats {
     u64 command_lists = 0;

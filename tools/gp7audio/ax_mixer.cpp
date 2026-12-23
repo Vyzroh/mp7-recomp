@@ -872,4 +872,200 @@ void AxMixer::SendAUXAndMix(u32 auxa_lrs_up, u32 auxb_s_up, u32 main_l_dl, u32 m
   }
 }
 
+namespace {
+
+constexpr u32 kMaxMailPending = 1024;
+
+void PushU8(std::vector<u8> &out, u8 v) { out.push_back(v); }
+void PushU16(std::vector<u8> &out, u16 v) {
+  out.push_back(static_cast<u8>(v & 0xFFu));
+  out.push_back(static_cast<u8>((v >> 8) & 0xFFu));
+}
+void PushU32(std::vector<u8> &out, u32 v) {
+  for (int i = 0; i < 4; ++i)
+    out.push_back(static_cast<u8>((v >> (8 * i)) & 0xFFu));
+}
+
+struct BufReader {
+  const u8 *data;
+  std::size_t size;
+  std::size_t pos = 0;
+  bool ok = true;
+
+  bool Need(std::size_t n) {
+    if (!ok || pos > size || n > size - pos) {
+      ok = false;
+      return false;
+    }
+    return true;
+  }
+  bool U8(u8 &v) {
+    if (!Need(1)) return false;
+    v = data[pos++];
+    return true;
+  }
+  bool Bool(bool &v) {
+    u8 b = 0;
+    if (!U8(b) || b > 1) { ok = false; return false; }
+    v = b != 0;
+    return true;
+  }
+  bool U16(u16 &v) {
+    if (!Need(2)) return false;
+    v = static_cast<u16>(data[pos]) | static_cast<u16>(static_cast<u16>(data[pos + 1]) << 8);
+    pos += 2;
+    return true;
+  }
+  bool U32(u32 &v) {
+    if (!Need(4)) return false;
+    v = static_cast<u32>(data[pos]) | (static_cast<u32>(data[pos + 1]) << 8) |
+        (static_cast<u32>(data[pos + 2]) << 16) | (static_cast<u32>(data[pos + 3]) << 24);
+    pos += 4;
+    return true;
+  }
+  bool AtEnd() const { return ok && pos == size; }
+};
+
+} // namespace
+
+void AxMixer::SaveState(std::vector<u8> &out) const {
+  const auto &queue = m_out.Queue();
+  PushU32(out, static_cast<u32>(queue.size()));
+  for (const auto &[mail, irq] : queue) {
+    PushU32(out, mail);
+    PushU8(out, irq ? 1u : 0u);
+  }
+  PushU32(out, m_out.Last());
+
+  PushU8(out, static_cast<u8>(m_program));
+  PushU8(out, static_cast<u8>(m_mail_state));
+  PushU32(out, m_next_parameter);
+  PushU32(out, m_ucode_ram_address);
+  PushU32(out, m_ucode_length);
+
+  const int *const bufs[9] = {
+      m_samples_main_left, m_samples_main_right, m_samples_main_surround,
+      m_samples_auxA_left, m_samples_auxA_right, m_samples_auxA_surround,
+      m_samples_auxB_left, m_samples_auxB_right, m_samples_auxB_surround,
+  };
+  for (const int *buf : bufs)
+    for (int i = 0; i < 32 * 5; ++i)
+      PushU32(out, static_cast<u32>(buf[i]));
+
+  for (u16 v : m_cmdlist)
+    PushU16(out, v);
+  PushU32(out, m_cmdlist_size);
+  PushU16(out, m_compressor_pos);
+
+  PushU32(out, m_accelerator->GetStartAddress());
+  PushU32(out, m_accelerator->GetEndAddress());
+  PushU32(out, m_accelerator->GetCurrentAddress());
+  PushU16(out, m_accelerator->GetSampleFormat());
+  PushU16(out, static_cast<u16>(m_accelerator->GetGain()));
+  PushU16(out, static_cast<u16>(m_accelerator->GetYn1()));
+  PushU16(out, static_cast<u16>(m_accelerator->GetYn2()));
+  PushU16(out, m_accelerator->GetPredScale());
+  PushU16(out, m_accelerator->GetInput());
+  PushU8(out, m_accelerator->GetReadsStopped() ? 1u : 0u);
+}
+
+bool AxMixer::ValidateState(const u8 *data, std::size_t size) {
+  BufReader r{data, size};
+  u32 mail_count = 0, last = 0, cmd_size = 0, tmp32 = 0;
+  u16 tmp16 = 0;
+  u8 prog = 0, mstate = 0;
+  bool tmpb = false;
+  if (!r.U32(mail_count) || mail_count > kMaxMailPending)
+    return false;
+  for (u32 i = 0; i < mail_count; ++i) {
+    if (!r.U32(tmp32) || !r.Bool(tmpb))
+      return false;
+  }
+  if (!r.U32(last) || !r.U8(prog) || prog > 2 || !r.U8(mstate) || mstate > 2 ||
+      !r.U32(tmp32) || !r.U32(tmp32) || !r.U32(tmp32))
+    return false;
+  if (!r.Need(9u * 32u * 5u * 4u))
+    return false;
+  r.pos += 9u * 32u * 5u * 4u;
+  if (!r.Need(512u * 2u))
+    return false;
+  r.pos += 512u * 2u;
+  if (!r.U32(cmd_size) || cmd_size > 512 || !r.U16(tmp16))
+    return false;
+  if (!r.U32(tmp32) || !r.U32(tmp32) || !r.U32(tmp32) || !r.U16(tmp16) || !r.U16(tmp16) ||
+      !r.U16(tmp16) || !r.U16(tmp16) || !r.U16(tmp16) || !r.U16(tmp16) || !r.Bool(tmpb))
+    return false;
+  return r.AtEnd();
+}
+
+bool AxMixer::LoadState(const u8 *data, std::size_t size) {
+  if (!ValidateState(data, size))
+    return false;
+  BufReader r{data, size};
+  u32 mail_count = 0, last = 0;
+  r.U32(mail_count);
+  std::deque<std::pair<u32, bool>> pending;
+  for (u32 i = 0; i < mail_count; ++i) {
+    u32 mail = 0;
+    bool irq = false;
+    r.U32(mail);
+    r.Bool(irq);
+    pending.emplace_back(mail, irq);
+  }
+  r.U32(last);
+  m_out.Restore(std::move(pending), last);
+
+  u8 prog = 0, mstate = 0;
+  r.U8(prog);
+  r.U8(mstate);
+  m_program = static_cast<Program>(prog);
+  m_mail_state = static_cast<MailState>(mstate);
+  r.U32(m_next_parameter);
+  r.U32(m_ucode_ram_address);
+  r.U32(m_ucode_length);
+
+  int *const bufs[9] = {
+      m_samples_main_left, m_samples_main_right, m_samples_main_surround,
+      m_samples_auxA_left, m_samples_auxA_right, m_samples_auxA_surround,
+      m_samples_auxB_left, m_samples_auxB_right, m_samples_auxB_surround,
+  };
+  for (int *buf : bufs) {
+    for (int i = 0; i < 32 * 5; ++i) {
+      u32 v = 0;
+      r.U32(v);
+      buf[i] = static_cast<int>(v);
+    }
+  }
+  for (u16 &v : m_cmdlist)
+    r.U16(v);
+  r.U32(m_cmdlist_size);
+  r.U16(m_compressor_pos);
+
+  u32 start = 0, end = 0, cur = 0;
+  u16 fmt = 0, gain = 0, yn1 = 0, yn2 = 0, pred = 0, input = 0;
+  bool stopped = false;
+  r.U32(start);
+  r.U32(end);
+  r.U32(cur);
+  r.U16(fmt);
+  r.U16(gain);
+  r.U16(yn1);
+  r.U16(yn2);
+  r.U16(pred);
+  r.U16(input);
+  r.Bool(stopped);
+  m_accelerator->SetStartAddress(start);
+  m_accelerator->SetEndAddress(end);
+  m_accelerator->SetCurrentAddress(cur);
+  m_accelerator->SetSampleFormat(fmt);
+  m_accelerator->SetGain(static_cast<s16>(gain));
+  m_accelerator->SetYn1(static_cast<s16>(yn1));
+  m_accelerator->SetYn2(static_cast<s16>(yn2));
+  m_accelerator->SetPredScale(pred);
+  m_accelerator->SetInput(input);
+  m_accelerator->SetReadsStopped(stopped);
+  m_accelerator->acc_pb = nullptr;
+  return true;
+}
+
 } // namespace gp7audio

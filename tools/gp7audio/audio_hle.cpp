@@ -705,6 +705,85 @@ State &Ready() {
   }
   return *s_state;
 }
+
+void PushLe32(std::vector<u8> &out, u32 v) {
+  for (int i = 0; i < 4; ++i)
+    out.push_back(static_cast<u8>((v >> (8 * i)) & 0xFFu));
+}
+
+bool PopLe32(const u8 *data, std::size_t size, std::size_t &pos, u32 &v) {
+  if (pos > size || 4 > size - pos)
+    return false;
+  v = static_cast<u32>(data[pos]) | (static_cast<u32>(data[pos + 1]) << 8) |
+      (static_cast<u32>(data[pos + 2]) << 16) | (static_cast<u32>(data[pos + 3]) << 24);
+  pos += 4;
+  return true;
+}
 } // namespace
+
+bool IsNativeActive() { return s_state != nullptr && s_state->mode == Mode::Native; }
+
+bool SaveState(std::vector<u8> &out, std::string *error) {
+  out.clear();
+  if (!IsNativeActive())
+    return true;
+  State &st = Ready();
+  if (!st.mixer) {
+    if (error)
+      *error = "audio mixer not initialized";
+    return false;
+  }
+  PushLe32(out, st.ai.start);
+  PushLe32(out, st.ai.blocks);
+  PushLe32(out, st.ai.current_start);
+  PushLe32(out, st.ai.current_blocks);
+  out.push_back(st.ai.enabled ? 1u : 0u);
+  PushLe32(out, st.aram_busy);
+  st.mixer->SaveState(out);
+  return true;
+}
+
+bool ValidateState(const u8 *data, std::size_t size, std::string *error) {
+  if (!IsNativeActive()) {
+    if (size != 0) {
+      if (error)
+        *error = "save state has audio data but native audio is off";
+      return false;
+    }
+    return true;
+  }
+  std::size_t pos = 0;
+  u32 a = 0, b = 0, c = 0, d = 0, aram_busy = 0;
+  if (!PopLe32(data, size, pos, a) || !PopLe32(data, size, pos, b) ||
+      !PopLe32(data, size, pos, c) || !PopLe32(data, size, pos, d) ||
+      pos >= size || data[pos] > 1u) {
+    if (error)
+      *error = "corrupt audio AI state";
+    return false;
+  }
+  ++pos;
+  if (!PopLe32(data, size, pos, aram_busy) || !AxMixer::ValidateState(data + pos, size - pos)) {
+    if (error)
+      *error = "corrupt audio mixer state";
+    return false;
+  }
+  return true;
+}
+
+bool LoadState(const u8 *data, std::size_t size, std::string *error) {
+  if (!ValidateState(data, size, error))
+    return false;
+  if (!IsNativeActive())
+    return true;
+  State &st = Ready();
+  std::size_t pos = 0;
+  PopLe32(data, size, pos, st.ai.start);
+  PopLe32(data, size, pos, st.ai.blocks);
+  PopLe32(data, size, pos, st.ai.current_start);
+  PopLe32(data, size, pos, st.ai.current_blocks);
+  st.ai.enabled = data[pos++] != 0;
+  PopLe32(data, size, pos, st.aram_busy);
+  return st.mixer->LoadState(data + pos, size - pos);
+}
 
 } // namespace gp7audio

@@ -240,4 +240,85 @@ void AddPad(Functions *functions) {
                      {s_pad.si_refresh_sampling_rate, SiRefreshSamplingRate, "SIRefreshSamplingRate"}});
 }
 
+namespace {
+constexpr std::size_t kPadRecordSize = 2 + 8 + 1 + 2 + 8;  // 21 bytes per port
+void PadPushU16(std::vector<u8> &out, u16 v) {
+  out.push_back(static_cast<u8>(v & 0xFFu));
+  out.push_back(static_cast<u8>((v >> 8) & 0xFFu));
+}
+void PadPushU64(std::vector<u8> &out, u64 v) {
+  for (int i = 0; i < 8; ++i)
+    out.push_back(static_cast<u8>((v >> (8 * i)) & 0xFFu));
+}
+u16 PadPopU16(const u8 *d, std::size_t &p) {
+  const u16 v = static_cast<u16>(d[p]) | static_cast<u16>(static_cast<u16>(d[p + 1]) << 8);
+  p += 2;
+  return v;
+}
+u64 PadPopU64(const u8 *d, std::size_t &p) {
+  u64 v = 0;
+  for (int i = 0; i < 8; ++i)
+    v |= static_cast<u64>(d[p + i]) << (8 * i);
+  p += 8;
+  return v;
+}
+} // namespace
+
+void SavePadState(std::vector<u8> &out) {
+  out.clear();
+  out.reserve(kPorts * kPadRecordSize);
+  for (const Controller &c : s_controllers) {
+    PadPushU16(out, c.origin.button);
+    out.push_back(c.origin.stickX);
+    out.push_back(c.origin.stickY);
+    out.push_back(c.origin.substickX);
+    out.push_back(c.origin.substickY);
+    out.push_back(c.origin.triggerLeft);
+    out.push_back(c.origin.triggerRight);
+    out.push_back(c.origin.analogA);
+    out.push_back(c.origin.analogB);
+    out.push_back(c.origin.isConnected ? 1u : 0u);
+    PadPushU16(out, c.combo);
+    PadPushU64(out, c.combo_start);
+  }
+}
+
+bool ValidatePadState(const u8 *data, std::size_t size, std::string *error) {
+  if (size != kPorts * kPadRecordSize) {
+    if (error) *error = "corrupt pad state length";
+    return false;
+  }
+  for (u32 i = 0; i < kPorts; ++i) {
+    if (data[i * kPadRecordSize + 10] > 1u) {
+      if (error) *error = "corrupt pad state";
+      return false;
+    }
+  }
+  return true;
+}
+
+bool LoadPadState(Host &host, const u8 *data, std::size_t size, std::string *error) {
+  if (!ValidatePadState(data, size, error))
+    return false;
+  std::size_t p = 0;
+  for (u32 i = 0; i < kPorts; ++i) {
+    Controller c{};
+    c.origin.button = PadPopU16(data, p);
+    c.origin.stickX = data[p++];
+    c.origin.stickY = data[p++];
+    c.origin.substickX = data[p++];
+    c.origin.substickY = data[p++];
+    c.origin.triggerLeft = data[p++];
+    c.origin.triggerRight = data[p++];
+    c.origin.analogA = data[p++];
+    c.origin.analogB = data[p++];
+    c.origin.isConnected = data[p++] != 0;
+    c.combo = PadPopU16(data, p);
+    c.combo_start = PadPopU64(data, p);
+    s_controllers[i] = c;
+    host.Rumble(i, false);
+  }
+  return true;
+}
+
 } // namespace mp7::hle

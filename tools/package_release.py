@@ -55,7 +55,8 @@ FORBIDDEN_NAMES = {
 }
 # Compiled game code, with any extension.
 FORBIDDEN_STEMS = {f"g{region}_{kind}" for region in ("gp7e01", "gp7p01", "gp7j01")
-                   for kind in ("recomp", "overlays")}
+                   for kind in ("recomp", "overlays", "overlays_index")}
+FORBIDDEN_PACK_DIRS = {f"g{region}_packs" for region in ("gp7e01", "gp7p01", "gp7j01")}
 # The other supported discs. What the setup needs for them is generated from addresses only.
 OTHER_REGIONS = ("GP7P01", "GP7J01")
 # Staged installs that packaging must never write into (the owner plays from them).
@@ -120,7 +121,7 @@ def audit_archive_entries(entries: list[str]) -> None:
     for entry in entries:
         p = Path(entry)
         parts_lower = [part.lower() for part in p.parts]
-        if any(bad in parts_lower for bad in ("game", "recompdata", "user", "work")):
+        if any(bad in parts_lower for bad in ("game", "recompdata", "user", "work", *FORBIDDEN_PACK_DIRS)):
             raise RuntimeError(f"Forbidden directory in release archive: {entry}")
         if p.name.lower() in FORBIDDEN_NAMES or p.name.lower().split(".")[0] in FORBIDDEN_STEMS:
             raise RuntimeError(f"Forbidden file in release archive: {entry}")

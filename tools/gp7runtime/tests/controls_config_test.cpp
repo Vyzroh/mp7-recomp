@@ -336,7 +336,11 @@ void TestIni() {
 }
 
 void TestReservedKeys() {
+  for (int sc = SDL_SCANCODE_F1; sc <= SDL_SCANCODE_F8; ++sc)
+    CHECK(gp7::IsReservedKey(sc));
+  CHECK(gp7::IsReservedKey(SDL_SCANCODE_F10));
   CHECK(gp7::IsReservedKey(SDL_SCANCODE_F11));
+  CHECK(gp7::IsReservedKey(SDL_SCANCODE_F12));
   CHECK(gp7::IsReservedKey(SDL_SCANCODE_ESCAPE));
   CHECK(gp7::IsReservedKey(SDL_SCANCODE_DELETE));
   CHECK(!gp7::IsReservedKey(SDL_SCANCODE_RETURN));

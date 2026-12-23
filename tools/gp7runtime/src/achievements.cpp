@@ -52,6 +52,11 @@ void Achievements::Frame() {
     rl_ach_frame();
 }
 
+void Achievements::MarkCasual(const char *reason) {
+  if (m_active && reason)
+    rl_ach_casual(reason);
+}
+
 void Achievements::Shutdown() {
   if (!m_active)
     return;

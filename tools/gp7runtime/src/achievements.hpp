@@ -19,6 +19,7 @@ public:
   bool Start(const std::uint8_t *ram, std::uint32_t size, const char *casual, const char *casual2 = nullptr);
   // Once per VI field, on the guest thread.
   void Frame();
+  void MarkCasual(const char *reason);
   void Shutdown();
   bool Active() const { return m_active; }
 

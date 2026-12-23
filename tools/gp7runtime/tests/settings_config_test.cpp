@@ -2,6 +2,7 @@
 
 #include "default_config.hpp"
 #include "local_addresses.hpp"
+#include "pack_status.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -43,6 +44,7 @@ void TestDefaultsAndPresets() {
   CHECK(def.audio_volume == 100);
   CHECK(def.audio_mute == false);
   CHECK(def.audio_microphone == true);
+  CHECK(def.compile_mode == "play");
   CHECK(def.settings_at_start == true);
   CHECK(gp7::DetectPerformancePreset(def) == gp7::PerformancePreset::Balanced);
 
@@ -153,7 +155,9 @@ void TestAtomicRoundTrip() {
            "[MyMod]\n"
            "enabled=true\n"
            "[Game]\n"
-           "language=Klingon\n";
+           "language=Klingon\n"
+           "[Setup]\n"
+           "compile_mode=invalid_mode\n";
   }
   CHECK(gp7::ConsoleLanguage("english") == 0 && gp7::ConsoleLanguage("german") == 1 &&
         gp7::ConsoleLanguage("french") == 2 && gp7::ConsoleLanguage("spanish") == 3 &&
@@ -167,8 +171,10 @@ void TestAtomicRoundTrip() {
   CHECK(loaded.frame_rate_cap == 60);  // default when absent
   CHECK(loaded.settings_at_start == true);
   CHECK(loaded.language == "english");  // unknown: the default
+  CHECK(loaded.compile_mode == "play");  // unknown: falls back to play
 
   loaded.language = "italian";
+  loaded.compile_mode = "first";
   loaded.backend = "D3D12";
   loaded.resolution = "2560x1440";
   loaded.fullscreen = false;
@@ -198,6 +204,7 @@ void TestAtomicRoundTrip() {
   CHECK(raw.find("volume=65\n") != std::string::npos);
   CHECK(raw.find("mute=true\n") != std::string::npos);
   CHECK(raw.find("microphone=false\n") != std::string::npos);
+  CHECK(raw.find("compile_mode=first\n") != std::string::npos);
   CHECK(raw.find("settings_at_start=false\n") != std::string::npos);
 
   gp7::SettingsValues reloaded = gp7::LoadSettingsFromUserDir(temp_dir, &err);
@@ -218,6 +225,7 @@ void TestAtomicRoundTrip() {
   CHECK(reloaded.audio_microphone == false);
   CHECK(reloaded.settings_at_start == false);
   CHECK(reloaded.language == "italian");
+  CHECK(reloaded.compile_mode == "first");
 
   // Also test creating config.ini from scratch in a fresh folder.
   const fs::path fresh_dir = temp_dir / "fresh";
@@ -226,6 +234,8 @@ void TestAtomicRoundTrip() {
   const std::string fresh_raw = ReadAll(fresh_dir / "config.ini");
   CHECK(fresh_raw.find("[Netplay]\n") != std::string::npos);
   CHECK(fresh_raw.find("[Core]\n") != std::string::npos);
+  CHECK(fresh_raw.find("[Setup]\n") != std::string::npos);
+  CHECK(fresh_raw.find("compile_mode=play\n") != std::string::npos);
   CHECK(fresh_raw.find("[UI]\n") != std::string::npos);
 
   fs::remove_all(temp_dir, ec);
@@ -427,6 +437,49 @@ void TestUtf8BomAndNonAsciiPath() {
   fs::remove_all(base, ec);
 }
 
+void TestPackStatusParsingAndFormatting() {
+  const std::string sample =
+      "ready 59\r\n"
+      "total 129\n"
+      "missing_boards 0\n"
+      "missing_minigames 70\n"
+      "eta_full 720\n"
+      "eta_background 2700\n"
+      "eta_median_minigame 10\n"
+      "eta_largest_minigame 35\n";
+  const gp7::PackStatus st = gp7::ParsePackStatusOutput(sample);
+  CHECK(st.valid);
+  CHECK(st.ready == 59);
+  CHECK(st.total == 129);
+  CHECK(st.missing_boards == 0);
+  CHECK(st.missing_minigames == 70);
+  CHECK(st.eta_full == 720);
+  CHECK(st.eta_background == 2700);
+  CHECK(st.eta_median_minigame == 10);
+  CHECK(st.eta_largest_minigame == 35);
+  CHECK(st.HasMissing());
+  CHECK(!st.AllReady());
+
+  const gp7::PackStatus done = gp7::ParsePackStatusOutput("ready 129\ntotal 129\n");
+  CHECK(done.valid);
+  CHECK(done.AllReady());
+  CHECK(!done.HasMissing());
+
+  const gp7::PackStatus bad = gp7::ParsePackStatusOutput("garbage\n");
+  CHECK(!bad.valid);
+  CHECK(!bad.AllReady());
+  CHECK(!bad.HasMissing());
+
+  CHECK(gp7::FormatApproxTime(-1) == "not measured yet");
+  CHECK(gp7::FormatApproxTime(1) == "about 1 second");
+  CHECK(gp7::FormatApproxTime(10) == "about 10 seconds");
+  CHECK(gp7::FormatApproxTime(43) == "about 45 seconds");
+  CHECK(gp7::FormatApproxTime(720) == "about 12 minutes");
+  CHECK(gp7::FormatApproxTime(2700) == "about 45 minutes");
+  CHECK(gp7::FormatApproxTime(3600) == "about 1 hour");
+  CHECK(gp7::FormatApproxTime(5400) == "about 1 hour 30 minutes");
+}
+
 }  // namespace
 
 int main() {
@@ -436,6 +489,7 @@ int main() {
   TestPreserveUnknownKeysAndSections();
   TestAtomicRoundTrip();
   TestUtf8BomAndNonAsciiPath();
+  TestPackStatusParsingAndFormatting();
   if (g_failures == 0) {
     const auto live = gp7::LocalAddresses();
     std::printf("PASS: settings_config_test\n");

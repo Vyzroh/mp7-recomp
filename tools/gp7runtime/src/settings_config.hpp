@@ -43,6 +43,9 @@ struct SettingsValues {
   // [Game]
   std::string language = "english";  // the European game's: english, german, french, spanish, italian
 
+  // [Setup]
+  std::string compile_mode = "play";  // "play" (background while playing) or "first" (compile before play)
+
   // [UI]
   bool settings_at_start = true;
 };

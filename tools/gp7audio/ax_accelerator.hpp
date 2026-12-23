@@ -30,6 +30,7 @@ public:
   s16 GetYn2() const { return m_yn2; }
   u16 GetPredScale() const { return m_pred_scale; }
   u16 GetInput() const { return m_input; }
+  bool GetReadsStopped() const { return m_reads_stopped; }
   void SetStartAddress(u32 address);
   void SetEndAddress(u32 address);
   void SetCurrentAddress(u32 address);
@@ -39,6 +40,7 @@ public:
   void SetYn2(s16 yn2);
   void SetPredScale(u16 pred_scale);
   void SetInput(u16 input);
+  void SetReadsStopped(bool stopped) { m_reads_stopped = stopped; }
 
 protected:
   virtual void OnRawReadEndException() = 0;

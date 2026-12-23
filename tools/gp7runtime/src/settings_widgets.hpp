@@ -8,6 +8,7 @@
 #include "imgui.h"
 
 struct SDL_Renderer;
+struct SDL_Texture;
 
 namespace gp7 {
 
@@ -51,6 +52,9 @@ bool PillButton(const char *label, ImVec2 size, bool primary, const UiFonts &fon
 bool PillInput(const char *id, char *buffer, std::size_t size, float width, const char *hint, float scale);
 // The window's own picture as a BMP.
 bool SaveScreenshot(SDL_Renderer *renderer, const std::filesystem::path &path);
+// The embedded project logo scaled smoothly to `width` pixels wide (caller destroys texture).
+SDL_Texture *LoadLogo(SDL_Renderer *renderer, int width);
+void DrawFocusRing(ImDrawList *dl, ImVec2 p0, ImVec2 p1, float rounding, float scale);
 
 } // namespace ui
 } // namespace gp7

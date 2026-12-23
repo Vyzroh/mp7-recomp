@@ -125,11 +125,25 @@ void GpuMaySleep();                     // call about 1000 times a second in dua
 
 // Asks the backend to save the next presented frame as a PNG.
 void SaveScreenshot(const std::string& path);
+// Shows a brief on-screen message (Dolphin OSD). Any thread.
+void ShowOsdMessage(const std::string& message, int duration_ms = 3000);
+// Draws a dimmed waiting card over the last presented frame (or black if none yet) and presents it.
+// Safe to call repeatedly from the guest thread while blocked waiting for an on-demand pack.
+void PresentWaitingOverlay(const std::string& title, const std::string& subtitle,
+                           const std::string& hint = {});
+// Clears the waiting overlay by presenting the last frame without it.
+void ClearWaitingOverlay();
 // Shows or hides the on-screen FPS and frame-pacing stats. Any thread.
 void SetPerformanceOverlay(bool on);
 bool PerformanceOverlay();
 // Tells the backend the window was resized or changed fullscreen mode.
 void SurfaceResized();
+
+// Save-state helpers (call on the guest thread after FlushGpu()).
+std::uint32_t StateAbiTag();
+bool SaveVideoState(std::vector<std::uint8_t>& out, std::string* error);
+bool ValidateVideoState(const std::uint8_t* data, std::size_t size, std::string* error);
+bool LoadVideoState(const std::uint8_t* data, std::size_t size, std::string* error);
 
 // For profiling, since Init: VI swaps the renderer was given, the frames it presented
 // (a swap that shows the frame already on screen isn't presented again) and the

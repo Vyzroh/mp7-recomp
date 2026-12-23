@@ -990,11 +990,11 @@ class Code:
         chunks = overlay.chunks[:overlay.num_chunks]
         self.starts = [chunk.start // 4 for chunk in chunks]
         self.boundaries = {*self.starts[1:], self.count}
-        self.functions = [CHUNK(chunk.function) for chunk in chunks]
+        section_table, self.functions = native.machine.bind_overlay(overlay)
         # The runtime's table: distance from the linked address, then the sections.
         for i, address in enumerate(linked.sections):
-            overlay.section_table[i] = address
-        overlay.section_table[0] = linked.text - overlay.linked_text & M32
+            section_table[i] = address
+        section_table[0] = linked.text - overlay.linked_text & M32
 
     def execute(self, index: int, inputs, feed=()):
         native, state = self.native, self.native.state
@@ -1708,7 +1708,7 @@ def main() -> int:
     options = parser.parse_args()
     whole = options.library is None
     if whole:
-        options.library = BUILD_DIR / "native" / f"gGP7E01_overlays{LIBRARY_SUFFIX}"
+        options.library = BUILD_DIR / "native" / f"gGP7E01_overlays_index{LIBRARY_SUFFIX}"
     if not options.library.is_file():
         print(f"error: {options.library} is missing; run tools/build_overlays.py", file=sys.stderr)
         return 2
@@ -1722,6 +1722,7 @@ def main() -> int:
     total, deviations, unknown = Counter(), defaultdict(list), Counter()
     with tempfile.TemporaryDirectory(prefix="overlay-fpu-", ignore_cleanup_errors=True) as folder:
         # A loaded library can't be replaced by a build, so use a copy.
+        os.environ["MP7_TEST_PACKS_ROOT"] = str(options.library.parent.resolve())
         library = str(shutil.copy2(options.library, folder))
         with ProcessPoolExecutor(1) as pool:
             overlays, patched = pool.submit(library_files, library).result()

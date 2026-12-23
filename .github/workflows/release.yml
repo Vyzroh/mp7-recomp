@@ -219,4 +219,6 @@ jobs:
           files: |
             artifacts/MP7Recomp-v*.zip
             artifacts/MP7Recomp-v*.tar.xz
-          generate_release_notes: true
+          # A draft, so players (and RecompLauncher) never see a release without its written
+          # changelog. Publish it with: gh release edit <tag> --notes-file <notes> --draft=false --latest
+          draft: true

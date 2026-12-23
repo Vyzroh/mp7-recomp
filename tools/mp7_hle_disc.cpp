@@ -8,6 +8,7 @@
 #include "mp7_region.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <future>
@@ -17,6 +18,18 @@ namespace mp7::hle {
 namespace {
 
 namespace fs = std::filesystem;
+std::function<void(const char *)> s_rel_prefetch;
+
+bool IsRelFilename(const std::string &name) {
+  if (name.size() < 4)
+    return false;
+  const auto lower = [](char c) {
+    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  };
+  const std::size_t n = name.size();
+  return name[n - 4] == '.' && lower(name[n - 3]) == 'r' && lower(name[n - 2]) == 'e' &&
+         lower(name[n - 1]) == 'l';
+}
 
 // The library's variables (from r13) and __DVDInterruptHandler continuation.
 Region::Disc s_disc = ActiveRegion().disc;
@@ -44,8 +57,14 @@ public:
     if (file != m_files.begin())
       --file;
     for (; file != m_files.end() && file->offset < offset + length; ++file) {
-      if (file->offset + file->size > offset)
+      if (file->offset + file->size > offset) {
+        if (s_rel_prefetch) {
+          const std::string fname = file->path.filename().string();
+          if (IsRelFilename(fname))
+            s_rel_prefetch(fname.c_str());
+        }
         parts.push_back(*file);
+      }
     }
     return std::async(std::launch::async, ReadParts, std::move(parts), offset, length);
   }
@@ -115,6 +134,8 @@ struct Drive {
   bool done = false;  // the game hasn't handled its interrupt yet
   u32 address = 0;
   std::future<std::vector<u8>> data;  // only for reads
+  bool has_pending_bytes = false;     // resolved from `data` for save states
+  std::vector<u8> pending_bytes;
   // For the time a real drive needs.
   u64 last_end = 0;
   u64 last_end_ticks = 0;
@@ -124,7 +145,16 @@ Drive s_drive;
 void OnCommandDone(Host &host) {
   if (!s_drive.busy)
     return;  // cancelled
-  if (s_drive.data.valid()) {
+  if (s_drive.has_pending_bytes) {
+    if (s_drive.address <= host.RamSize() &&
+        s_drive.pending_bytes.size() <= host.RamSize() - s_drive.address)
+      std::memcpy(host.Ram() + s_drive.address, s_drive.pending_bytes.data(),
+                  s_drive.pending_bytes.size());
+    else
+      std::cerr << "disc: bad address 0x" << std::hex << s_drive.address << std::dec << '\n';
+    s_drive.pending_bytes.clear();
+    s_drive.has_pending_bytes = false;
+  } else if (s_drive.data.valid()) {
     const std::vector<u8> data = s_drive.data.get();
     if (s_drive.address <= host.RamSize() && data.size() <= host.RamSize() - s_drive.address)
       std::memcpy(host.Ram() + s_drive.address, data.data(), data.size());
@@ -142,6 +172,8 @@ void Cancel(Host &host) {
     host.RemoveEvent(s_drive.event);
   if (s_drive.data.valid())
     s_drive.data.get();
+  s_drive.pending_bytes.clear();
+  s_drive.has_pending_bytes = false;
   if (s_drive.done) {
     s_drive.done = false;
     host.SetInterrupt(host::Interrupt::DI, false);
@@ -259,8 +291,14 @@ bool InterruptHandler(Host &host, CPUState *cpu) {
 
 } // namespace
 
+void SetRelPrefetchCallback(std::function<void(const char *rel_name)> callback) {
+  s_rel_prefetch = std::move(callback);
+}
+
 void AddDisc(Functions *functions) {
   s_disc = ActiveRegion().disc;
+  if (host::CurrentPointer() && s_drive.event < 0)
+    s_drive.event = host::Current().RegisterEvent("MP7Disc", OnCommandDone);
   functions->insert(functions->end(),
                     {{s_disc.dvd_interrupt_handler, InterruptHandler, "__DVDInterruptHandler"},
                      {s_disc.dvd_low_read, LowRead, "DVDLowRead"},
@@ -271,6 +309,92 @@ void AddDisc(Functions *functions) {
                      {s_disc.dvd_low_audio_buffer_config, LowNoResult<5>, "DVDLowAudioBufferConfig"},
                      {s_disc.dvd_low_reset, LowReset, "DVDLowReset"},
                      {s_disc.dvd_check_disk, CheckDisk, "DVDCheckDisk"}});
+}
+
+namespace {
+void PushLe32(std::vector<u8> &out, u32 v) {
+  for (int i = 0; i < 4; ++i)
+    out.push_back(static_cast<u8>((v >> (8 * i)) & 0xFFu));
+}
+void PushLe64(std::vector<u8> &out, u64 v) {
+  for (int i = 0; i < 8; ++i)
+    out.push_back(static_cast<u8>((v >> (8 * i)) & 0xFFu));
+}
+bool PopLe32(const u8 *d, std::size_t n, std::size_t &p, u32 &v) {
+  if (p > n || 4 > n - p) return false;
+  v = u32(d[p]) | (u32(d[p + 1]) << 8) | (u32(d[p + 2]) << 16) | (u32(d[p + 3]) << 24);
+  p += 4;
+  return true;
+}
+bool PopLe64(const u8 *d, std::size_t n, std::size_t &p, u64 &v) {
+  if (p > n || 8 > n - p) return false;
+  v = 0;
+  for (int i = 0; i < 8; ++i)
+    v |= u64(d[p + i]) << (8 * i);
+  p += 8;
+  return true;
+}
+constexpr u32 kMaxPendingDiscBytes = 24u * 1024u * 1024u;
+} // namespace
+
+void SaveDiscState(std::vector<u8> &out) {
+  // Wait for any in-flight host disk-read thread to finish so no host thread is active.
+  if (s_drive.data.valid()) {
+    s_drive.pending_bytes = s_drive.data.get();
+    s_drive.has_pending_bytes = true;
+  }
+  out.clear();
+  out.push_back(s_drive.busy ? 1u : 0u);
+  out.push_back(s_drive.done ? 1u : 0u);
+  PushLe32(out, s_drive.address);
+  PushLe64(out, s_drive.last_end);
+  PushLe64(out, s_drive.last_end_ticks);
+  out.push_back(s_drive.has_pending_bytes ? 1u : 0u);
+  const u32 len = s_drive.has_pending_bytes ? static_cast<u32>(s_drive.pending_bytes.size()) : 0u;
+  PushLe32(out, len);
+  if (len > 0)
+    out.insert(out.end(), s_drive.pending_bytes.begin(), s_drive.pending_bytes.end());
+}
+
+bool ValidateDiscState(const u8 *data, std::size_t size, std::string *error) {
+  std::size_t p = 0;
+  if (size < 2 || data[0] > 1u || data[1] > 1u) {
+    if (error) *error = "corrupt disc state";
+    return false;
+  }
+  p = 2;
+  u32 addr = 0, len = 0;
+  u64 le = 0, lt = 0;
+  if (!PopLe32(data, size, p, addr) || !PopLe64(data, size, p, le) ||
+      !PopLe64(data, size, p, lt) || p >= size || data[p] > 1u) {
+    if (error) *error = "corrupt disc state";
+    return false;
+  }
+  ++p;
+  if (!PopLe32(data, size, p, len) || len > kMaxPendingDiscBytes || len != size - p) {
+    if (error) *error = "corrupt disc state length";
+    return false;
+  }
+  return true;
+}
+
+bool LoadDiscState(Host &, const u8 *data, std::size_t size, std::string *error) {
+  if (!ValidateDiscState(data, size, error))
+    return false;
+  if (s_drive.data.valid())
+    s_drive.data.get();
+  s_drive.disc.Forget();
+  std::size_t p = 0;
+  s_drive.busy = data[p++] != 0;
+  s_drive.done = data[p++] != 0;
+  PopLe32(data, size, p, s_drive.address);
+  PopLe64(data, size, p, s_drive.last_end);
+  PopLe64(data, size, p, s_drive.last_end_ticks);
+  s_drive.has_pending_bytes = data[p++] != 0;
+  u32 len = 0;
+  PopLe32(data, size, p, len);
+  s_drive.pending_bytes.assign(data + p, data + p + len);
+  return true;
 }
 
 } // namespace mp7::hle

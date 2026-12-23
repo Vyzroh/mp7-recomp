@@ -18,6 +18,7 @@
 #include "Core/PowerPC/StaticRecomp/StaticRecompABI.h"
 #include "Core/PowerPC/StaticRecomp/StaticRecompOverlays.h"
 #include "gp7runtime/machine.hpp"
+#include "gp7runtime/state_io.hpp"
 #include "gp7runtime/video_port.hpp"
 #include "mp7_region.hpp"
 
@@ -51,9 +52,14 @@ public:
   const StaticRecompModuleDesc *Module() const { return m_module; }
 
   CPUState &Cpu() { return m_cpu; }
-  // Gives the module and the overlay library the hook for the replaced functions.
+  // Gives the module and the overlay library (and any packs loaded later) the hook
+  // for the replaced functions.
   void AttachHleHook(int (*hook)(CPUState *cpu, u32 address));
   void SetVideo(VideoPort *video);
+  // Called when a linked REL's pack is missing or cannot be loaded.
+  void SetEnsurePackCallback(StaticRecompOverlays::EnsurePackCallback callback) {
+    m_overlays.SetEnsurePackCallback(std::move(callback));
+  }
   // Device registers at the console's interrupt controller (PI); see devices.cpp.
   u32 &InterruptCause() { return m_cause; }
   u32 &InterruptMask() { return m_mask; }
@@ -84,6 +90,18 @@ public:
     m_idle_hook = hook;
     m_idle_hook_context = context;
   }
+  // Called between dispatches in Core::Run when RequestStateAction() was set.
+  void SetStateHook(void (*hook)(void *context), void *context) {
+    m_state_hook = hook;
+    m_state_hook_context = context;
+  }
+  void RequestStateAction() { m_state_action = true; }
+
+  // Save-state helpers (call only between dispatches, from the state hook).
+  void DrainPostedEvents();
+  bool SaveState(StateWriter &out, std::string *error);
+  bool ValidateState(const u8 *data, std::size_t size, std::string *error) const;
+  bool LoadState(const u8 *data, std::size_t size, std::string *error);
   // True while Run() is pacing guest time to real time (not deterministic, pace enabled).
   // The "no native code at" line of the run that ended with exit code 4, else empty.
   const std::string &MissLine() const { return m_miss_line; }
@@ -102,6 +120,7 @@ public:
   void Schedule(s64 cycles, Callback callback, void *context, u64 userdata) override;
   void Post(s64 cycles, Callback callback, void *context, u64 userdata) override;
   void Cancel(Callback callback, void *context) override;
+  void RegisterEventId(u32 id, Callback callback, void *context) override;
   void SetInterrupt(u32 cause, bool asserted) override;
   void Map(u32 base, u32 size, RegisterWindow *window) override;
   bool Deterministic() override { return m_options.deterministic; }
@@ -115,6 +134,13 @@ private:
     void *context;
     u64 userdata;
   };
+  struct EventBinding {
+    u32 id;
+    Callback callback;
+    void *context;
+  };
+  u32 EventIdFor(Callback callback, void *context) const;
+  const EventBinding *BindingForId(u32 id) const;
   struct Window {
     u32 base;
     u32 size;
@@ -218,6 +244,7 @@ private:
   s64 m_budget_base = 0;     // cpu.cycle_budget as set at the start of the dispatch
   bool m_local_jumps = true;  // GP7_NO_LOCAL_JUMPS=1: never let the module jump locally
   std::vector<Event> m_events;  // a heap by (when, order)
+  std::vector<EventBinding> m_event_bindings;
   std::mutex m_posted_mutex;
   std::vector<Event> m_posted;  // from other threads; `when` is relative
   std::atomic<bool> m_has_posted{false};
@@ -244,6 +271,9 @@ private:
   StaticRecompOverlays m_overlays;
 
   bool m_stop = false;
+  bool m_state_action = false;
+  void (*m_state_hook)(void *) = nullptr;
+  void *m_state_hook_context = nullptr;
   const char *m_note = nullptr;
   std::string m_miss_line;  // set when Run() stops at code that isn't recompiled
   u64 m_fields = 0;
@@ -298,6 +328,7 @@ private:
     m_field_profile.*field += seconds;
   }
   static int TimedHle(CPUState *cpu, u32 address);
+  void AttachHooksToLibrary(const Common::DynamicLibrary &library, const char *what);
   void RunIdleHook();
   int (*m_hle_hook)(CPUState *, u32) = nullptr;
   VideoCounts (*m_video_counter)() = nullptr;

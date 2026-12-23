@@ -44,6 +44,7 @@
 // The same environment variables as the runner give comparable traces, for
 // example MP7_DISC_TRACE=<file> for the disc reads.
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <filesystem>
@@ -81,10 +82,14 @@
 #include "native_host.hpp"
 #include "netplay.hpp"
 #include "netplay_config.hpp"
+#include "pack_manager.hpp"
+#include "pack_status.hpp"
 #include "save_paths.hpp"
+#include "savestate.hpp"
 #include "settings_config.hpp"
 #include "video_options.hpp"
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
+#include "compile_ui.hpp"
 #include "gp7video/video_core.hpp"
 #include "lobby_sdl.hpp"
 #include "lobby_ui.hpp"
@@ -171,7 +176,8 @@ int Usage(std::FILE *out = stderr) {
                "        are the defaults; flags win)\n"
                "       [--precompile-shaders]  (with --user-dir: compile the shader caches for config.ini's\n"
                "        backend and options, then exit; no game)\n"
-               "       [--shader-seed <folder>]  (pipeline lists to merge, default <exe dir>/ShaderSeed)\n");
+               "       [--shader-seed <folder>]  (pipeline lists to merge, default <exe dir>/ShaderSeed)\n"
+               "       [--load-state <file>]  (load a native .gp7state file at startup; off in netplay)\n");
   return out == stdout ? gp7::kExitOk : kCouldNotStart;
 }
 
@@ -267,8 +273,12 @@ std::string OverlayStamp(const std::filesystem::path &library) {
   stamp.replace_extension(".version");
   std::ifstream in(stamp);
   std::string line;
-  if (std::getline(in, line) && !line.empty())
-    return line;
+  if (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (!line.empty())
+      return line;
+  }
   std::error_code ec;
   return "unstamped size=" + std::to_string(std::filesystem::file_size(library, ec)) +
          " hash=" + Hex(HashFile(library));
@@ -454,11 +464,11 @@ void ReportMods(const std::filesystem::path &user, const std::filesystem::path &
   }
 }
 
-// The overlay library: {user}/StaticRecompModules, then the module's folder.
+// The overlay index library: {user}/StaticRecompModules, then the module's folder.
 std::filesystem::path FindOverlays(const std::filesystem::path &user, const std::filesystem::path &module) {
   namespace fs = std::filesystem;
   std::error_code ec;
-  const std::string name = std::string("g") + mp7::ActiveRegion().id + "_overlays" + LibrarySuffix();
+  const std::string name = std::string("g") + mp7::ActiveRegion().id + "_overlays_index" + LibrarySuffix();
   for (const fs::path &folder : {user.empty() ? fs::path() : user / "StaticRecompModules", module.parent_path()})
     if (!folder.empty() && fs::is_regular_file(folder / name, ec))
       return folder / name;
@@ -571,6 +581,16 @@ int Run(int argc, char **argv) {
   int netplay_players = 0;  // --netplay-players; 0: 2 without a lobby, up to 4 with one
   std::string language_flag;  // --language, else config.ini's Game/language
   std::string lobby_script;
+  std::filesystem::path load_state_path;
+  struct ScheduledStateOp {
+    std::uint64_t field = 0;
+    bool save = false;
+    std::filesystem::path path;
+    bool fired = false;
+  };
+  std::vector<ScheduledStateOp> scheduled_state_ops;
+  std::uint64_t stop_at_field = 0;
+  bool print_ram_hash = false;
   gp7::Netplay::Options netplay_options;
   netplay_options.port = 2626;
   for (int i = 1; i < argc; ++i) {
@@ -687,6 +707,19 @@ int Run(int argc, char **argv) {
       netplay_delay_set = true;
     }
     else if (arg == "--netplay-check") { netplay_options.hash_interval = std::stoi(value()); netplay_check_set = true; }
+    else if (arg == "--load-state") { load_state_path = value(); }
+    else if (arg == "--save-state-at" || arg == "--load-state-at") {
+      const std::string spec = value();
+      const auto colon = spec.find(':');
+      if (colon == std::string::npos || colon == 0 || colon + 1 >= spec.size()) {
+        std::fprintf(stderr, "%.*s: expected <field>:<path>\n", static_cast<int>(arg.size()), arg.data());
+        return Usage();
+      }
+      scheduled_state_ops.push_back({std::stoull(spec.substr(0, colon)), arg == "--save-state-at",
+                                     std::filesystem::path(spec.substr(colon + 1)), false});
+    }
+    else if (arg == "--stop-at-field") { stop_at_field = std::stoull(value()); }
+    else if (arg == "--print-ram-hash") { print_ram_hash = true; }
     else {
       std::fprintf(stderr, "unknown option %s\n", argv[i]);
       return Usage();
@@ -695,6 +728,10 @@ int Run(int argc, char **argv) {
   namespace fs = std::filesystem;
   std::error_code ec;
   const fs::path exe_dir = ExecutableDirectory(argv[0]);
+  fs::path prepare_exe = gp7::ResolvePrepareExe(exe_dir);
+  int max_pack_jobs = 0;
+  if (const char *env_jobs = std::getenv("MP7_PACK_JOBS"); env_jobs && *env_jobs)
+    max_pack_jobs = std::clamp(std::atoi(env_jobs), 1, 256);
 #ifdef _WIN32
   fs::path user_path = user.empty() ? fs::path() : WideOption(L"--user-dir");
   if (user_path.empty())
@@ -710,6 +747,14 @@ int Run(int argc, char **argv) {
   if (const mp7::Region *disc_region = game.empty() ? nullptr : DiscRegion(game))
     mp7::SetActiveRegion(*disc_region);
   const mp7::Region &region = mp7::ActiveRegion();
+  // setup.py stages the finished libraries next to the program; only a player's data folder
+  // gets missing ones built. MP7_PREPARE_EXE is for tests.
+  if (!std::getenv("MP7_PREPARE_EXE") &&
+      (user_path.empty() ||
+       !fs::is_regular_file(user_path / "StaticRecompModules" /
+                                (std::string("g") + region.id + "_overlays_index" + LibrarySuffix()),
+                            ec)))
+    prepare_exe.clear();
 
   // config.ini in the user folder (the launcher writes it), read by the runner's reader;
   // command-line flags win.
@@ -726,13 +771,16 @@ int Run(int argc, char **argv) {
     const bool auto_show_settings =
         windowed && !skip_settings && !netplay_on && !netplay_menu && automation.empty() &&
         !seconds_set && script.empty() && start_at.empty() && !deterministic_flag &&
-        !headless_set && !precompile_shaders && ui_settings.settings_at_start;
+        !headless_set && !precompile_shaders && load_state_path.empty() && ui_settings.settings_at_start;
     if (force_settings || auto_show_settings) {
       gp7::SettingsScreenOptions s_opts;
 #ifdef MP7_RECOMP_VERSION
       s_opts.version = MP7_RECOMP_VERSION;
 #endif
       s_opts.show_language = region.pal;
+      s_opts.prepare_exe = prepare_exe;
+      s_opts.data_dir = user_path;
+      s_opts.max_pack_jobs = max_pack_jobs;
       const gp7::SettingsResult s_res = gp7::RunSettingsScreen(user_path, s_opts);
       if (s_res == gp7::SettingsResult::Quit) {
         std::printf("[native] settings: cancelled\n");
@@ -962,13 +1010,17 @@ int Run(int argc, char **argv) {
     if (overlays.empty()) {
       overlays = FindOverlays(user_path, module);
       if (overlays.empty()) {
-        std::fprintf(stderr, "the game's native overlay library (g%s_overlays%s) is missing; run setup again\n",
+        std::fprintf(stderr, "the game's native overlay library (g%s_overlays_index%s) is missing; run setup again\n",
                      region.id, LibrarySuffix());
         return kNativeCodeMissing;
       }
     }
   }
   if (netplay_on) {
+    if (!load_state_path.empty()) {
+      std::fprintf(stderr, "--load-state is not available in netplay\n");
+      return kCouldNotStart;
+    }
     // Lockstep needs the same machine on all sides: one thread, frame-derived
     // time and a fixed clock chip.
     if (!run.deterministic)
@@ -1003,6 +1055,169 @@ int Run(int argc, char **argv) {
                  gp7::PathToUtf8(module).c_str(), core.Module()->game_id, region.id);
     return kNativeCodeMissing;
   }
+  std::unique_ptr<gp7::Window> window;  // declared before pack_manager and renderer
+  std::unique_ptr<gp7::PackManager> pack_manager;
+  gp7::PackStatus initial_pack_status;
+  bool start_packs_in_background = false;
+  std::atomic<bool> game_running{false};
+  std::atomic<bool> packs_ready_notified{false};
+  bool wait_overlay_shown = false;
+  auto last_wait_draw = std::chrono::steady_clock::time_point{};
+
+  const bool interactive_run =
+      windowed && !seconds_set && script.empty() && automation.empty() &&
+      start_at.empty() && !deterministic_flag && !headless_set &&
+      !precompile_shaders && load_state_path.empty() && lobby_script.empty();
+
+  if (!overlays.empty() && !user_path.empty() && !prepare_exe.empty() &&
+      fs::is_regular_file(user_path / "Game" / "sys" / "main.dol", ec)) {
+    if (netplay_on || interactive_run || (windowed && std::getenv("MP7_PREPARE_EXE")))
+      initial_pack_status = gp7::QueryPackStatus(prepare_exe, user_path, max_pack_jobs);
+
+    gp7::PackManager::Options pm_opts;
+    pm_opts.prepare_exe = prepare_exe;
+    pm_opts.data_dir = user_path;
+    pm_opts.pack_dir = overlays.parent_path() / (std::string("g") + region.id + "_packs");
+    pm_opts.lib_ext = LibrarySuffix();
+    pm_opts.initial_mode = (netplay_on || ui_settings.compile_mode == "first")
+                               ? gp7::PackManager::Mode::Full
+                               : gp7::PackManager::Mode::Background;
+    pm_opts.max_jobs = max_pack_jobs;
+#ifdef GP7RUNTIME_WITH_GP7VIDEO
+    pm_opts.on_progress = [&game_running, &packs_ready_notified, netplay_on](
+                              const gp7::PackManager::Progress &p) {
+      if (p.ready && p.failed_count == 0 && game_running.load(std::memory_order_acquire) &&
+          !netplay_on && !packs_ready_notified.exchange(true, std::memory_order_acq_rel)) {
+        gp7video::ShowOsdMessage("Everything is compiled", 4000);
+      }
+    };
+    pm_opts.on_wait_tick = [&window, &pack_manager, &core, &initial_pack_status,
+                            &wait_overlay_shown, &last_wait_draw](const char *rel_name,
+                                                                  double elapsed_seconds) {
+      if (!window)
+        return;
+      if (!window->Pump() || window->TakeEscapePressed()) {
+        std::fprintf(stderr, "[packs] waiting for %s cancelled by user\n",
+                     rel_name ? rel_name : "");
+        pack_manager->CancelWait();
+        core.RequestStop();
+        return;
+      }
+      bool force_draw = false;
+      if (window->TakeResized()) {
+        gp7video::SurfaceResized();
+        force_draw = true;
+      }
+      if (elapsed_seconds < 0.3)
+        return;
+      const auto now = std::chrono::steady_clock::now();
+      if (!wait_overlay_shown || force_draw ||
+          now - last_wait_draw >= std::chrono::milliseconds(50)) {
+        last_wait_draw = now;
+        wait_overlay_shown = true;
+        const int secs = std::max(0, static_cast<int>(elapsed_seconds));
+        std::string sub;
+        if (secs < 60) {
+          sub = std::to_string(secs) + (secs == 1 ? " second elapsed" : " seconds elapsed");
+        } else {
+          char tbuf[32];
+          std::snprintf(tbuf, sizeof(tbuf), "%d:%02d elapsed", secs / 60, secs % 60);
+          sub = tbuf;
+        }
+        if (initial_pack_status.eta_median_minigame > 0) {
+          sub += "  -  " +
+                 gp7::FormatApproxTime(initial_pack_status.eta_median_minigame) + " on this PC";
+        }
+        gp7video::PresentWaitingOverlay("Preparing the next part of the game...", sub,
+                                        "Close the window or press Esc to quit");
+      }
+    };
+    pm_opts.on_wait_end = [&window, &wait_overlay_shown, user_path](
+                              const char *rel_name, bool ok, bool cancelled) {
+      if (wait_overlay_shown) {
+        gp7video::ClearWaitingOverlay();
+        wait_overlay_shown = false;
+      }
+      if (!ok && !cancelled && window) {
+        const fs::path log_file = user_path / "Logs" / "pack_build.log";
+        const std::string msg =
+            "Could not compile the next part of the game (" +
+            std::string(rel_name ? rel_name : "unknown") + ").\n\n" +
+            "Check that you have enough free disk space and run setup again.\n\n" +
+            "Details are in:\n" + gp7::PathToUtf8(log_file);
+        window->ShowErrorMessage("Mario Party 7 Recompiled", msg);
+      }
+    };
+#endif
+    pack_manager = std::make_unique<gp7::PackManager>(std::move(pm_opts));
+    core.SetEnsurePackCallback([&pack_manager, &window](const char *rel_name) {
+      if (window)
+        window->TakeEscapePressed();  // clear any Esc pressed before this wait
+      return pack_manager->EnsurePack(rel_name);
+    });
+    mp7::hle::SetRelPrefetchCallback([&pack_manager](const char *rel_name) {
+      pack_manager->Prefetch(rel_name);
+    });
+
+    if (initial_pack_status.HasMissing()) {
+      if (netplay_on) {
+        if (!windowed || !interactive_run) {
+          std::fprintf(stderr,
+                       "netplay: %d of %d parts are still missing; online multiplayer requires "
+                       "all boards and minigames to be compiled first. Start with a window or "
+                       "run MP7RecompPrepare --build-packs.\n",
+                       initial_pack_status.total - initial_pack_status.ready,
+                       initial_pack_status.total);
+          return kNativeCodeMissing;
+        }
+#ifdef GP7RUNTIME_WITH_GP7VIDEO
+        gp7::CompileScreenOptions c_opts;
+#ifdef MP7_RECOMP_VERSION
+        c_opts.version = MP7_RECOMP_VERSION;
+#endif
+        c_opts.netplay = true;
+        c_opts.initial_status = initial_pack_status;
+        c_opts.log_path = user_path / "Logs" / "pack_build.log";
+        const gp7::CompileResult c_res = gp7::RunCompileScreen(*pack_manager, c_opts);
+        if (c_res == gp7::CompileResult::Quit) {
+          pack_manager->Stop();
+          return gp7::kExitOk;
+        }
+        if (c_res == gp7::CompileResult::Error) {
+          pack_manager->Stop();
+          return kCouldNotStart;
+        }
+#else
+        std::fprintf(stderr,
+                     "netplay: %d of %d parts are still missing; compile all parts first.\n",
+                     initial_pack_status.total - initial_pack_status.ready,
+                     initial_pack_status.total);
+        return kNativeCodeMissing;
+#endif
+      } else if (interactive_run && ui_settings.compile_mode == "first") {
+#ifdef GP7RUNTIME_WITH_GP7VIDEO
+        gp7::CompileScreenOptions c_opts;
+#ifdef MP7_RECOMP_VERSION
+        c_opts.version = MP7_RECOMP_VERSION;
+#endif
+        c_opts.netplay = false;
+        c_opts.initial_status = initial_pack_status;
+        c_opts.log_path = user_path / "Logs" / "pack_build.log";
+        const gp7::CompileResult c_res = gp7::RunCompileScreen(*pack_manager, c_opts);
+        if (c_res == gp7::CompileResult::Quit) {
+          pack_manager->Stop();
+          return gp7::kExitOk;
+        }
+        if (c_res == gp7::CompileResult::StartNow) {
+          pack_manager->SetMode(gp7::PackManager::Mode::Background);
+          start_packs_in_background = true;
+        }
+#endif
+      } else if (interactive_run && ui_settings.compile_mode == "play") {
+        start_packs_in_background = true;
+      }
+    }
+  }
   // Resolve save root (folder holding GC/) and migrate old saves (copy-only) before mounting.
   const bool interactive_saves =
       windowed && !seconds_set && script.empty() && automation.empty() &&
@@ -1036,7 +1251,6 @@ int Run(int argc, char **argv) {
   if (cheats.Any())
     host.SetCheats(&cheats);
 
-  std::unique_ptr<gp7::Window> window;  // before the renderer, so it goes after it
   std::unique_ptr<gp7::Netplay> netplay;
   std::string fingerprint;
   gp7::Netplay::CardExchange card_exchange;
@@ -1283,9 +1497,78 @@ int Run(int argc, char **argv) {
   if (usa && !netplay_on)
     host.StartAchievements();
 
+  // Save states (.gp7state in {data}/StateSaves; off in netplay).
+  gp7::SaveStateManager::Config state_cfg;
+  state_cfg.core = &core;
+  state_cfg.devices = devices.get();
+  state_cfg.video = video.get();
+  state_cfg.host = &host;
+  state_cfg.state_dir = !user_path.empty() ? user_path / "StateSaves"
+                                           : (save_root.empty() ? fs::path() : save_root / "StateSaves");
+  state_cfg.region_id = region.id;
+  state_cfg.revision = static_cast<std::uint8_t>(region.revision);
+  state_cfg.widescreen_16_9 = (aspect == "16:9");
+  state_cfg.overlay_stamp = OverlayStamp(overlays);
+  state_cfg.netplay = netplay_on;
+#ifdef GP7RUNTIME_WITH_GP7VIDEO
+  if (!video_backend.empty() && video_backend != "none")
+    state_cfg.show_osd = [](const std::string &msg) { gp7video::ShowOsdMessage(msg, 3000); };
+#endif
+  gp7::SaveStateManager state_mgr(std::move(state_cfg));
+  core.SetStateHook([](void *ctx) { static_cast<gp7::SaveStateManager *>(ctx)->RunPending(); },
+                    &state_mgr);
+  host.SetStateSlotCallback([&state_mgr](int slot, bool save) {
+    if (save)
+      state_mgr.QueueSaveSlot(slot);
+    else
+      state_mgr.QueueLoadSlot(slot);
+  });
+  if (!scheduled_state_ops.empty() || stop_at_field > 0) {
+    host.SetFieldTrigger([&](gp7::u64 field) {
+      for (auto &op : scheduled_state_ops) {
+        if (!op.fired && field == op.field) {
+          op.fired = true;
+          if (op.save)
+            state_mgr.QueueSaveFile(op.path);
+          else
+            state_mgr.QueueLoadFile(op.path, {}, true);
+        }
+      }
+      if (stop_at_field > 0 && field >= stop_at_field)
+        core.RequestStop();
+    });
+  }
+  if (!load_state_path.empty()) {
+#ifdef _WIN32
+    if (const fs::path wide = WideOption(L"--load-state"); !wide.empty())
+      load_state_path = wide;
+#endif
+    if (!fs::is_regular_file(load_state_path, ec)) {
+      std::fprintf(stderr, "savestate not found: %s\n", gp7::PathToUtf8(load_state_path).c_str());
+      return kCouldNotStart;
+    }
+    state_mgr.QueueLoadFile(load_state_path, gp7::PathToUtf8(load_state_path.filename()), true);
+  }
+
   const auto started = std::chrono::steady_clock::now();
+  if (pack_manager && start_packs_in_background) {
+    pack_manager->SetMode(gp7::PackManager::Mode::Background);
+    pack_manager->Start();
+  }
+  game_running.store(true, std::memory_order_release);
   gp7::PlaceThisThread(gp7::ThreadRole::Guest);
   int result = core.Run(run);
+  game_running.store(false, std::memory_order_release);
+  mp7::hle::SetRelPrefetchCallback({});
+  if (pack_manager)
+    pack_manager->Stop();
+  if (result == 0 && state_mgr.LastFailed() && (!load_state_path.empty() || !scheduled_state_ops.empty()))
+    result = kCouldNotStart;
+  if (print_ram_hash) {
+    const std::uint64_t h = gp7::Netplay::HashRam(core.Ram(), core.RamSize());
+    std::fprintf(stderr, "[savestate] ram_hash=%s field=%llu\n", Hex(h).c_str(),
+                 static_cast<unsigned long long>(core.Fields()));
+  }
   host.FlushSram();
   host.ShutdownAchievements();
   if (result == gp7::kExitNativeMiss) {

@@ -29,6 +29,8 @@ add_executable(gp7-native
   src/video_null.cpp
   src/boot.cpp
   src/native_host.cpp
+  src/pack_manager.cpp
+  src/pack_status.cpp
   src/netplay.cpp
   src/netplay_protocol.cpp
   src/lobby_script.cpp
@@ -41,6 +43,8 @@ add_executable(gp7-native
   src/precise_sleep.cpp
   src/achievements.cpp
   src/save_paths.cpp
+  src/savestate_format.cpp
+  src/savestate.cpp
   src/video_options.cpp
   src/settings_config.cpp
   # Player Gecko / Action Replay codes; Dolphin's AR decrypter (Common only).
@@ -115,6 +119,14 @@ elseif(TARGET SDL3::SDL3-shared)
   target_link_libraries(gp7-native PRIVATE SDL3::SDL3-shared)
 endif()
 
+# The settings window's logo as a C++ array (logo_png.hpp), so the host needs no picture file.
+set(GP7RUNTIME_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/assets/settings_logo.png")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GP7RUNTIME_LOGO}")
+file(READ "${GP7RUNTIME_LOGO}" logo_hex HEX)
+string(REGEX REPLACE "(..)" "0x\\1," logo_bytes "${logo_hex}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/logo_png.hpp" CONTENT
+  "#pragma once\ninline constexpr unsigned char kLogoPng[] = {@logo_bytes@};\n" @ONLY)
+
 # The renderer of tools/gp7video instead of the null stand-in (--video <backend>).
 # Off by default: it builds all of VideoCommon.
 option(GP7RUNTIME_WITH_GP7VIDEO "Native host draws through tools/gp7video" OFF)
@@ -128,9 +140,12 @@ if(GP7RUNTIME_WITH_GP7VIDEO)
     src/controls_config.cpp
     src/local_addresses.cpp
     src/settings_ui.cpp
+    src/compile_ui.cpp
     third_party/imgui_backends/imgui_impl_sdl3.cpp
     third_party/imgui_backends/imgui_impl_sdlrenderer3.cpp)
-  target_include_directories(gp7-native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui_backends")
+  target_include_directories(gp7-native PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui_backends"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_definitions(gp7-native PRIVATE GP7RUNTIME_WITH_GP7VIDEO=1)
   target_link_libraries(gp7-native PRIVATE gp7video imgui)
 endif()
@@ -211,6 +226,7 @@ endif()
 add_executable(gp7-settings-config-test
   tests/settings_config_test.cpp
   src/settings_config.cpp
+  src/pack_status.cpp
   src/local_addresses.cpp)
 set_target_properties(gp7-settings-config-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -229,7 +245,10 @@ if(TARGET imgui AND (TARGET SDL3::SDL3 OR TARGET SDL3::SDL3-static OR TARGET SDL
     src/settings_config.cpp
     src/controls_config.cpp
     src/local_addresses.cpp
+    src/pack_manager.cpp
+    src/pack_status.cpp
     src/settings_ui.cpp
+    src/compile_ui.cpp
     third_party/imgui_backends/imgui_impl_sdl3.cpp
     third_party/imgui_backends/imgui_impl_sdlrenderer3.cpp)
   set_target_properties(gp7-settings-ui-demo PROPERTIES
@@ -241,6 +260,7 @@ if(TARGET imgui AND (TARGET SDL3::SDL3 OR TARGET SDL3::SDL3-static OR TARGET SDL
     JOB_POOL_LINK gp7runtime_jobs)
   target_include_directories(gp7-settings-ui-demo PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui_backends"
     "${GP7RUNTIME_DOLPHIN}/Source/Core")
   target_compile_definitions(gp7-settings-ui-demo PRIVATE
@@ -339,4 +359,18 @@ target_include_directories(gp7-save-paths-test PRIVATE "${CMAKE_CURRENT_SOURCE_D
 if(WIN32)
   target_compile_definitions(gp7-save-paths-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
   target_link_libraries(gp7-save-paths-test PRIVATE shell32 ole32)
+endif()
+
+# Test of save-state container format, header checks, truncation, corruption and stamps (tests/test_savestate_format.py).
+add_executable(gp7-savestate-test tests/savestate_format_test.cpp src/savestate_format.cpp)
+set_target_properties(gp7-savestate-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(gp7-savestate-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(WIN32)
+  target_compile_definitions(gp7-savestate-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 endif()

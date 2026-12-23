@@ -22,6 +22,17 @@ Context s_context;
 
 class NativeAudioHost final : public gp7audio::AudioHost {
 public:
+  NativeAudioHost() {
+    if (s_context.core) {
+      s_context.core->RegisterEventId(
+          event_id::kAudioAiBufferEnd, Fire,
+          &m_slots[static_cast<u32>(gp7audio::Event::AiBufferEnd)]);
+      s_context.core->RegisterEventId(
+          event_id::kAudioAramDone, Fire,
+          &m_slots[static_cast<u32>(gp7audio::Event::AramDone)]);
+      s_context.core->RegisterEventId(event_id::kAudioRaiseLater, RaiseLater, &m_raise);
+    }
+  }
   u64 Ticks() override { return s_context.core->Cycles(); }
   // One 32-byte block at 32,028 Hz: 108 MHz / 3,372 per stereo sample, 8 samples,
   // in 486 MHz CPU cycles (as the emulator's AI DMA period).

@@ -67,7 +67,7 @@ class ManifestTest(unittest.TestCase):
         source = (REPO_ROOT / "tools" / "mp7_prepare.cpp").read_text(encoding="utf-8")
         codes = dict(re.findall(r"constexpr int (kExit\w+) = (\d+);", source))
         self.assertEqual(codes, {"kExitNoCompiler": "6", "kExitCompileFailed": "7",
-                                 "kExitNoSpace": "8"})
+                                 "kExitNoSpace": "8", "kExitAlreadyRunning": "9"})
 
 
 @needs_game_sys
@@ -170,7 +170,7 @@ class RevisionTest(unittest.TestCase):
         for strict in ({}, {"MP7_STRICT_SETUP": "1"}):
             result = run([PREPARE, "--data", self.data, f"--game={self.game}"], **strict)
             self.assertEqual(result.returncode, 1)
-            self.assertIn("wrong-input game Expected USA Mario Party 7 (GP7E01) Rev 1, found Rev 0\n",
+            self.assertIn("wrong-input game Expected USA Mario Party 7 (GP7E01) Rev 1, found Rev 0. Supported discs: ",
                           result.stdout)
             self.assertFalse((self.data / "Game").exists())
             self.assertFalse((self.data / "setup.ok").exists())

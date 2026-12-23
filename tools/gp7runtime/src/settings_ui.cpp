@@ -1,4 +1,5 @@
 #include "settings_ui.hpp"
+#include "logo_png.hpp"
 
 #include "controls_config.hpp"
 #include "local_addresses.hpp"
@@ -14,13 +15,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace gp7 {
@@ -43,6 +47,11 @@ bool NavButton(const char *id, const ImVec2 &size) {
 struct ChoiceItem {
   const char *value;
   const char *label;
+};
+
+constexpr ChoiceItem kCompileModeChoices[] = {
+    {"play", "Play while compiling"},
+    {"first", "Compile everything first"},
 };
 
 #if defined(_WIN32)
@@ -341,7 +350,7 @@ bool DrawPillButton(const char *label, ImVec2 size, bool primary, const UiFonts 
 
 template <std::size_t N>
 bool DrawPillCombo(const char *id, const ChoiceItem (&choices)[N], std::string &current_value,
-                   const UiFonts &fonts, float scale) {
+                   const UiFonts &fonts, float scale, bool disabled = false) {
   const char *preview = choices[0].label;
   for (const ChoiceItem &c : choices) {
     if (current_value == c.value) {
@@ -364,20 +373,28 @@ bool DrawPillCombo(const char *id, const ChoiceItem (&choices)[N], std::string &
   const ImVec2 p1(p0.x + w, p0.y + h);
 
   ImGui::PushID(id);
-  const bool pressed = NavButton("##pill_combo_btn", ImVec2(w, h));
-  const bool hovered = ImGui::IsItemHovered();
-  const bool held = ImGui::IsItemActive();
-  const bool focused = ImGui::IsItemFocused();
+  const bool pressed = !disabled && NavButton("##pill_combo_btn", ImVec2(w, h));
+  if (disabled)
+    ImGui::Dummy(ImVec2(w, h));
+  const bool hovered = !disabled && ImGui::IsItemHovered();
+  const bool held = !disabled && ImGui::IsItemActive();
+  const bool focused = !disabled && ImGui::IsItemFocused();
 
   const char *popup_id = "##pill_combo_popup";
   if (pressed)
     ImGui::OpenPopup(popup_id);
-  const bool popup_open = ImGui::IsPopupOpen(popup_id);
+  const bool popup_open = !disabled && ImGui::IsPopupOpen(popup_id);
 
   ImDrawList *dl = ImGui::GetWindowDrawList();
   const float rounding = h * 0.5f;
-  const ImVec4 fill = (held || popup_open) ? kColBgActive : (hovered ? kColBgHover : kColBgCard);
-  const ImVec4 border = popup_open ? kColAccent : (hovered ? kColBorderHover : kColBorder);
+  const ImVec4 fill = disabled
+      ? ImVec4(kColBgCard.x, kColBgCard.y, kColBgCard.z, 0.55f)
+      : ((held || popup_open) ? kColBgActive : (hovered ? kColBgHover : kColBgCard));
+  const ImVec4 border = disabled
+      ? ImVec4(kColDivider.x, kColDivider.y, kColDivider.z, 0.75f)
+      : (popup_open ? kColAccent : (hovered ? kColBorderHover : kColBorder));
+  const ImVec4 text_col = disabled ? kColTextDim : kColText;
+  const ImVec4 caret_col = disabled ? kColTextDim : kColTextMuted;
 
   dl->AddRectFilled(p0, p1, ImGui::ColorConvertFloat4ToU32(fill), rounding);
   dl->AddRect(p0, p1, ImGui::ColorConvertFloat4ToU32(border), rounding, 0,
@@ -387,9 +404,9 @@ bool DrawPillCombo(const char *id, const ChoiceItem (&choices)[N], std::string &
 
   dl->AddText(font, font_size,
               ImVec2(p0.x + pad_l, p0.y + (h - text_sz.y) * 0.5f - 0.5f * scale),
-              ImGui::ColorConvertFloat4ToU32(kColText), preview);
+              ImGui::ColorConvertFloat4ToU32(text_col), preview);
   DrawCaretDown(dl, ImVec2(p1.x - pad_r - caret_w * 0.5f, p0.y + h * 0.5f + 0.5f * scale),
-                3.4f * scale, ImGui::ColorConvertFloat4ToU32(kColTextMuted));
+                3.4f * scale, ImGui::ColorConvertFloat4ToU32(caret_col));
 
   bool changed = false;
   float popup_w = w;
@@ -559,6 +576,109 @@ void DrawHorizontalDivider(float width, ImU32 color) {
   const ImVec2 p = ImGui::GetCursorScreenPos();
   dl->AddLine(ImVec2(p.x, p.y), ImVec2(p.x + width, p.y), color, 1.0f);
   ImGui::Dummy(ImVec2(0.0f, 1.0f));
+}
+
+// Round "(i)" info button, navigable by mouse, keyboard Enter, and gamepad A.
+bool DrawInfoButton(const char *id, const UiFonts &fonts, float scale) {
+  const float d = 20.0f * scale;
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  const ImVec2 center(p0.x + d * 0.5f, p0.y + d * 0.5f);
+
+  ImGui::PushID(id);
+  const bool pressed = NavButton("##info_btn", ImVec2(d, d));
+  const bool hovered = ImGui::IsItemHovered();
+  const bool held = ImGui::IsItemActive();
+  const bool focused = ImGui::IsItemFocused();
+  ImGui::PopID();
+
+  ImDrawList *dl = ImGui::GetWindowDrawList();
+  const ImVec4 fill = held ? kColBgActive : (hovered ? kColBgHover : kColBgCard);
+  const ImVec4 border = hovered ? kColAccentHover : kColBorder;
+  dl->AddCircleFilled(center, d * 0.5f, ImGui::ColorConvertFloat4ToU32(fill), 24);
+  dl->AddCircle(center, d * 0.5f, ImGui::ColorConvertFloat4ToU32(border), 24, 1.0f);
+  if (focused && ImGui::GetIO().NavVisible)
+    DrawFocusRing(dl, p0, ImVec2(p0.x + d, p0.y + d), d * 0.5f, scale);
+
+  const float fsz = fonts.small_semi->LegacySize;
+  const ImVec2 tsz = CalcTextSize(fonts.small_semi, fsz, "i");
+  dl->AddText(fonts.small_semi, fsz,
+              ImVec2(center.x - tsz.x * 0.5f, center.y - tsz.y * 0.5f - 0.5f * scale),
+              ImGui::ColorConvertFloat4ToU32(hovered ? kColText : kColTextMuted), "i");
+  return pressed;
+}
+
+std::string FormatCompileStatusLine(const PackStatus &status, const std::string &compile_mode) {
+  if (!status.valid)
+    return "Choose whether remaining boards and minigames compile while you play or before starting.";
+  if (status.AllReady())
+    return "Everything is compiled";
+  const int eta = (compile_mode == "first") ? status.eta_full : status.eta_background;
+  std::string line = std::to_string(status.ready) + " of " + std::to_string(status.total) + " parts ready";
+  if (eta >= 0)
+    line += ", " + FormatApproxTime(eta) + " left";
+  else
+    line += ", time not measured yet";
+  return line;
+}
+
+// First row of the Display tab: Game Compilation dropdown, round (i) button, and status line.
+// Returns true when the (i) button was activated.
+bool DrawCompileModeRow(std::string &compile_mode, const PackStatus &status,
+                        const UiFonts &fonts, float scale, float row_pad_y, bool show_divider) {
+  const float avail_w = ImGui::GetContentRegionAvail().x;
+  const ImVec2 row_pos = ImGui::GetCursorScreenPos();
+  const bool disabled = status.AllReady();
+
+  const char *preview = kCompileModeChoices[0].label;
+  for (const ChoiceItem &c : kCompileModeChoices) {
+    if (compile_mode == c.value) {
+      preview = c.label;
+      break;
+    }
+  }
+  const float pill_font_size = ImGui::GetFontSize() * 0.92f;
+  const float pill_w = CalcTextSize(fonts.semibold, pill_font_size, preview).x +
+                       (16.0f + 10.0f + 8.0f + 14.0f) * scale;
+  const float pill_h = 32.0f * scale;
+  const float left_max_w = std::max(140.0f * scale, avail_w - pill_w - 28.0f * scale);
+
+  const char *label = "Game Compilation";
+  const std::string status_line = FormatCompileStatusLine(status, compile_mode);
+
+  ImDrawList *dl = ImGui::GetWindowDrawList();
+  const float title_sz = ImGui::GetFontSize();
+  const float help_sz = ImGui::GetFontSize() * 0.88f;
+  const ImVec2 title_rect = CalcTextSize(fonts.semibold, title_sz, label);
+  const ImVec2 help_rect =
+      fonts.regular->CalcTextSizeA(help_sz, left_max_w, left_max_w, status_line.c_str());
+  const float text_gap = 4.0f * scale;
+  const float text_block_h = title_sz + text_gap + help_rect.y;
+  const float inner_h = std::max(text_block_h, pill_h);
+  const float row_h = inner_h + row_pad_y * 2.0f;
+
+  const float text_top = row_pos.y + (row_h - text_block_h) * 0.5f;
+  dl->AddText(fonts.semibold, title_sz, ImVec2(row_pos.x, text_top),
+              ImGui::ColorConvertFloat4ToU32(kColText), label);
+
+  const float info_d = 20.0f * scale;
+  ImGui::SetCursorScreenPos(ImVec2(row_pos.x + title_rect.x + 8.0f * scale,
+                                   text_top + (title_sz - info_d) * 0.5f));
+  const bool info_clicked = DrawInfoButton("compile_info", fonts, scale);
+
+  const ImVec4 status_col = status.AllReady() ? kColGreen : kColTextMuted;
+  dl->AddText(fonts.regular, help_sz, ImVec2(row_pos.x, text_top + title_sz + text_gap),
+              ImGui::ColorConvertFloat4ToU32(status_col), status_line.c_str(), nullptr, left_max_w);
+
+  ImGui::SetCursorScreenPos(ImVec2(row_pos.x + avail_w - pill_w,
+                                   row_pos.y + (row_h - pill_h) * 0.5f));
+  DrawPillCombo("compile_mode", kCompileModeChoices, compile_mode, fonts, scale, disabled);
+
+  ImGui::SetCursorScreenPos(ImVec2(row_pos.x, row_pos.y + row_h));
+  if (show_divider)
+    DrawHorizontalDivider(avail_w, ImGui::ColorConvertFloat4ToU32(kColDivider));
+  else
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+  return info_clicked;
 }
 
 template <std::size_t N>
@@ -1423,6 +1543,24 @@ int DrawMultiplayerTab(SettingsValues &settings, NetplayUi &ui, const std::strin
   return request;
 }
 
+// The project logo, `width` pixels wide. Halving first keeps the small size smooth. Null when
+// the picture can't be used: the sidebar then shows the title as text.
+SDL_Texture *LoadLogo(SDL_Renderer *renderer, int width) {
+  SDL_Surface *surface = SDL_LoadPNG_IO(SDL_IOFromConstMem(kLogoPng, sizeof(kLogoPng)), true);
+  while (surface && surface->w != width) {
+    const int w = surface->w >= width * 2 ? surface->w / 2 : width;
+    const int h = std::max(1, (surface->h * w + surface->w / 2) / surface->w);
+    SDL_Surface *scaled = SDL_ScaleSurface(surface, w, h, SDL_SCALEMODE_LINEAR);
+    SDL_DestroySurface(surface);
+    surface = scaled;
+  }
+  SDL_Texture *texture = surface ? SDL_CreateTextureFromSurface(renderer, surface) : nullptr;
+  SDL_DestroySurface(surface);
+  if (!texture)
+    std::fprintf(stderr, "[settings] logo: %s\n", SDL_GetError());
+  return texture;
+}
+
 bool SaveRendererScreenshot(SDL_Renderer *renderer, const std::filesystem::path &path) {
   SDL_Surface *surface = SDL_RenderReadPixels(renderer, nullptr);
   if (!surface) {
@@ -1497,7 +1635,21 @@ bool PillInput(const char *id, char *buffer, std::size_t size, float width, cons
 bool SaveScreenshot(SDL_Renderer *renderer, const std::filesystem::path &path) {
   return SaveRendererScreenshot(renderer, path);
 }
+SDL_Texture *LoadLogo(SDL_Renderer *renderer, int width) {
+  return gp7::LoadLogo(renderer, width);
+}
+void DrawFocusRing(ImDrawList *dl, ImVec2 p0, ImVec2 p1, float rounding, float scale) {
+  gp7::DrawFocusRing(dl, p0, p1, rounding, scale);
+}
 }  // namespace ui
+
+// Leaves room for the title bar and the taskbar on small screens; the tab scrolls there.
+static int FitWindowHeight(int wanted) {
+  SDL_Rect area{};
+  if (!SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &area))
+    return wanted;
+  return std::min(wanted, std::max(520, area.h - 48));
+}
 
 SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
                                  const SettingsScreenOptions &options) {
@@ -1511,13 +1663,13 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
     display_scale = 1.0f;
 
   constexpr int kBaseWidth = 1200;
-  constexpr int kBaseHeight = 760;
+  constexpr int kBaseHeight = 830;  // the whole Display tab without scrolling
   const int win_w = (options.window_width > 0)
       ? options.window_width
       : static_cast<int>(kBaseWidth * display_scale);
   const int win_h = (options.window_height > 0)
       ? options.window_height
-      : static_cast<int>(kBaseHeight * display_scale);
+      : FitWindowHeight(static_cast<int>(kBaseHeight * display_scale));
 
   SDL_Window *window = SDL_CreateWindow(
       "Mario Party 7 Recompiled — Settings", win_w, win_h,
@@ -1539,6 +1691,7 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
     return SettingsResult::Error;
   }
   SDL_SetRenderVSync(renderer, 1);
+  SDL_Texture *logo = LoadLogo(renderer, static_cast<int>(188.0f * display_scale));
 
   std::vector<SDL_Gamepad *> pads;
   {
@@ -1600,8 +1753,35 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
   bool running = true;
   bool request_play = false;
   int request_net = 0;  // 1 = Host, 2 = Join
+  int pending_net_compile = 0;  // 1 = Host, 2 = Join waiting for "Compile now" confirmation
+  bool net_compile_confirmed = false;
+  bool request_compile_info = options.demo_info_open;
+  bool request_mp_compile_modal = options.demo_multiplayer_modal;
   bool request_quit_modal = false;
   std::string save_error;
+
+  // Query pack status asynchronously so the settings window never waits for MP7RecompPrepare.
+  PackStatus pack_status;
+  std::mutex pack_status_mutex;
+  std::atomic<bool> pack_status_ready{false};
+  std::thread pack_status_thread;
+  if (options.demo_pack_status.has_value()) {
+    pack_status = *options.demo_pack_status;
+  } else if (!options.prepare_exe.empty() && !options.data_dir.empty()) {
+    const std::filesystem::path prep = options.prepare_exe;
+    const std::filesystem::path data = options.data_dir;
+    const int jobs = options.max_pack_jobs;
+    pack_status_thread = std::thread([prep, data, jobs, &pack_status, &pack_status_mutex,
+                                      &pack_status_ready] {
+      const PackStatus queried = QueryPackStatus(prep, data, jobs);
+      {
+        std::lock_guard lock(pack_status_mutex);
+        pack_status = queried;
+      }
+      pack_status_ready.store(true, std::memory_order_release);
+    });
+  }
+  PackStatus current_pack_status = pack_status;
 
   const bool auto_shots = !options.screenshot_dir.empty();
   const std::optional<Tab> single_shot_tab =
@@ -1739,6 +1919,11 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
       }
     }
 
+    if (pack_status_ready.exchange(false, std::memory_order_acq_rel)) {
+      std::lock_guard lock(pack_status_mutex);
+      current_pack_status = pack_status;
+    }
+
     if (auto_shots)
       current_tab = static_cast<Tab>(auto_tab_index);
 
@@ -1804,17 +1989,26 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
                   ImVec2(win_pos.x + sidebar_w - 1.0f, win_pos.y + body_h),
                   ImGui::ColorConvertFloat4ToU32(kColDivider), 1.0f);
 
-      const float brand_size = fonts.brand->LegacySize;
-      dl->AddText(fonts.brand, brand_size, top,
-                  ImGui::ColorConvertFloat4ToU32(kColText), "MARIO PARTY 7");
-      const float rec_size = fonts.small_reg->LegacySize;
-      DrawTrackedText(dl, fonts.small_reg, rec_size,
-                      ImVec2(top.x, top.y + brand_size + 3.0f * s),
-                      ImGui::ColorConvertFloat4ToU32(kColTextMuted), "RECOMPILED", 1.8f * s);
+      float brand_h;
+      if (logo) {
+        const ImVec2 p0(std::floor(win_pos.x + (sidebar_w - logo->w) * 0.5f), std::floor(win_pos.y + 16.0f * s));
+        dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(logo)), p0,
+                     ImVec2(p0.x + logo->w, p0.y + logo->h));
+        brand_h = p0.y + logo->h - top.y - 8.0f * s;
+      } else {
+        const float brand_size = fonts.brand->LegacySize;
+        dl->AddText(fonts.brand, brand_size, top,
+                    ImGui::ColorConvertFloat4ToU32(kColText), "MARIO PARTY 7");
+        const float rec_size = fonts.small_reg->LegacySize;
+        DrawTrackedText(dl, fonts.small_reg, rec_size,
+                        ImVec2(top.x, top.y + brand_size + 3.0f * s),
+                        ImGui::ColorConvertFloat4ToU32(kColTextMuted), "RECOMPILED", 1.8f * s);
+        brand_h = brand_size + rec_size;
+      }
 
-      ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + brand_size + rec_size + 22.0f * s));
+      ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + brand_h + 22.0f * s));
       DrawHorizontalDivider(sidebar_w - 36.0f * s, ImGui::ColorConvertFloat4ToU32(kColDivider));
-      float nav_y = top.y + brand_size + rec_size + 40.0f * s;
+      float nav_y = top.y + brand_h + 40.0f * s;
 
       for (int t = 0; t < kTabCount; ++t) {
         const Tab tab = static_cast<Tab>(t);
@@ -1887,6 +2081,8 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
         DrawSectionHeader("Display", TabEyebrow(Tab::Display),
                           "Graphics backend, resolution, windowing, and frame pacing.",
                           fonts, s);
+        if (DrawCompileModeRow(settings.compile_mode, current_pack_status, fonts, s, row_pad_y, true))
+          request_compile_info = true;
         if (options.show_language)
           DrawChoiceRow("Language",
                         "The European game's language without a save. After that, change it under LANGUAGE on the title screen.",
@@ -2028,6 +2224,139 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
 
+    // Game Compilation (i) info modal
+    if (request_compile_info) {
+      ImGui::OpenPopup("Game Compilation##info_modal");
+      request_compile_info = false;
+    }
+    const float info_modal_w = std::min(560.0f * s, vp->Size.x - 48.0f * s);
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(info_modal_w, 0.0f), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24.0f * s, 20.0f * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.0f * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kColBgPopup);
+    ImGui::PushStyleColor(ImGuiCol_Border, kColBorder);
+    if (ImGui::BeginPopupModal("Game Compilation##info_modal", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+      if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))
+        ImGui::CloseCurrentPopup();
+      const float wrap_w = info_modal_w - 48.0f * s;
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap_w);
+
+      std::string play_desc = "Start now. The rest compiles in the background while you play";
+      if (current_pack_status.valid) {
+        play_desc += " (" +
+                     (current_pack_status.eta_background >= 0
+                          ? FormatApproxTime(current_pack_status.eta_background)
+                          : std::string("time not measured yet")) +
+                     ")";
+      }
+      play_desc += ". If you reach a minigame that isn't ready, the game waits for it";
+      if (current_pack_status.valid) {
+        if (current_pack_status.eta_median_minigame >= 0)
+          play_desc += ", " + FormatApproxTime(current_pack_status.eta_median_minigame) + " on this PC.";
+        else
+          play_desc += " (time not measured yet).";
+      } else {
+        play_desc += ".";
+      }
+
+      std::string first_desc = "The game starts when everything is ready";
+      if (current_pack_status.valid) {
+        if (current_pack_status.eta_full >= 0)
+          first_desc += ", " + FormatApproxTime(current_pack_status.eta_full) + " on this PC.";
+        else
+          first_desc += " (time not measured yet).";
+      } else {
+        first_desc += ".";
+      }
+      first_desc += " No waiting in the game afterwards.";
+
+      ImGui::PushFont(fonts.semibold);
+      ImGui::TextUnformatted("Play while compiling");
+      ImGui::PopFont();
+      ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
+      ImGui::TextWrapped("%s", play_desc.c_str());
+      ImGui::PopStyleColor();
+
+      ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+      ImGui::PushFont(fonts.semibold);
+      ImGui::TextUnformatted("Compile everything first");
+      ImGui::PopFont();
+      ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
+      ImGui::TextWrapped("%s", first_desc.c_str());
+      ImGui::PopStyleColor();
+
+      ImGui::Dummy(ImVec2(0.0f, 12.0f * s));
+      DrawHorizontalDivider(wrap_w, ImGui::ColorConvertFloat4ToU32(kColDivider));
+      ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+      ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
+      ImGui::TextWrapped(
+          "This happens only once, and again after some updates. Closing the game keeps finished "
+          "parts. Online multiplayer needs everything compiled first.");
+      ImGui::PopStyleColor();
+
+      ImGui::PopTextWrapPos();
+      ImGui::Dummy(ImVec2(0.0f, 16.0f * s));
+      if (DrawPillButton("Close", ImVec2(104.0f * s, 34.0f * s), true, fonts, s))
+        ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+
+    // Multiplayer compile-first modal (Host / Join while packs are missing)
+    if (request_mp_compile_modal) {
+      ImGui::OpenPopup("Compile Before Multiplayer##mp_compile_modal");
+      request_mp_compile_modal = false;
+    }
+    const float mp_modal_w = std::min(500.0f * s, vp->Size.x - 48.0f * s);
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(mp_modal_w, 0.0f), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24.0f * s, 20.0f * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.0f * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kColBgPopup);
+    ImGui::PushStyleColor(ImGuiCol_Border, kColBorder);
+    if (ImGui::BeginPopupModal("Compile Before Multiplayer##mp_compile_modal", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+      if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight)) {
+        pending_net_compile = 0;
+        ImGui::CloseCurrentPopup();
+      }
+      const float wrap_w = mp_modal_w - 48.0f * s;
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap_w);
+      ImGui::TextWrapped(
+          "Online multiplayer needs everything compiled first so all PCs keep the same pace.");
+      if (current_pack_status.HasMissing()) {
+        ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+        std::string progress_line = std::to_string(current_pack_status.ready) + " of " +
+                                    std::to_string(current_pack_status.total) + " parts ready";
+        if (current_pack_status.eta_full >= 0)
+          progress_line += ", " + FormatApproxTime(current_pack_status.eta_full) + " left on this PC.";
+        else
+          progress_line += ".";
+        ImGui::PushStyleColor(ImGuiCol_Text, kColTextMuted);
+        ImGui::TextWrapped("%s", progress_line.c_str());
+        ImGui::PopStyleColor();
+      }
+      ImGui::PopTextWrapPos();
+      ImGui::Dummy(ImVec2(0.0f, 16.0f * s));
+      if (DrawPillButton("Cancel", ImVec2(104.0f * s, 34.0f * s), false, fonts, s)) {
+        pending_net_compile = 0;
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::SameLine(0.0f, 10.0f * s);
+      if (DrawPillButton("Compile now", ImVec2(132.0f * s, 34.0f * s), true, fonts, s)) {
+        request_net = pending_net_compile != 0 ? pending_net_compile : 1;
+        pending_net_compile = 0;
+        net_compile_confirmed = true;
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+
     // Quit confirmation modal (from Esc / Gamepad B)
     if (request_quit_modal) {
       ImGui::OpenPopup("Quit Mario Party 7?");
@@ -2106,7 +2435,13 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
         if (!ok)
           current_tab = Tab::Multiplayer;
       }
+      if (ok && net != 0 && current_pack_status.HasMissing() && !net_compile_confirmed) {
+        pending_net_compile = net;
+        request_mp_compile_modal = true;
+        ok = false;
+      }
       if (ok) {
+        net_compile_confirmed = false;
         std::string err;
         if (!SaveSettingsToUserDir(user_dir, settings, &err)) {
           save_error = "Could not save config.ini: " + err;
@@ -2145,10 +2480,15 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
     SDL_RenderPresent(renderer);
   }
 
+  if (pack_status_thread.joinable())
+    pack_status_thread.join();
+
   ImGui_ImplSDLRenderer3_Shutdown();
   ImGui_ImplSDL3_Shutdown();
   ImGui::DestroyContext();
 
+  if (logo)
+    SDL_DestroyTexture(logo);
   for (SDL_Gamepad *pad : pads)
     SDL_CloseGamepad(pad);
   SDL_DestroyRenderer(renderer);

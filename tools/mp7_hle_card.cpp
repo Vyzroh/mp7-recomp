@@ -530,4 +530,58 @@ void AddCard(Functions *functions) {
                                        {s_card.card_set_status, Handler<SetStatus>, "CARDSetStatus"}});
 }
 
+void CardOnStateLoad(Host &host, CPUState *cpu) {
+  // Never overwrite or roll back real .gci files on disk.
+  // If Slot A is mounted in the loaded state:
+  // - When the disk's own-game saves still match the loaded WorkArea directory
+  //   (same files & modification times, e.g. fresh-process --load-state or
+  //   deterministic reload), repopulate s_files without touching guest RAM.
+  // - When the disk changed since the state was saved (e.g. player saved in-game
+  //   after taking the state and then loaded the older state), re-sync both
+  //   s_files and WorkArea from disk so real saves are never damaged or duplicated.
+  if (!host.SlotAIsGciFolder()) {
+    s_files.fill({});
+    return;
+  }
+  WorkArea *card = Mounted(cpu);
+  if (!card) {
+    s_files.fill({});
+    return;
+  }
+
+  const std::string folder = Folder(host);
+  std::vector<Memcard::GCIFile> disk_own;
+  for (const std::string &name : Common::DoFileSearch(folder, ".gci")) {
+    Memcard::GCIFile save;
+    save.m_filename = name;
+    if (save.LoadHeader() && IsOwn(cpu, save.m_gci_header) && save.LoadSaveBlocks())
+      disk_own.push_back(std::move(save));
+  }
+
+  std::array<Memcard::GCIFile, Memcard::DIRLEN> matched{};
+  bool all_matched = true;
+  const auto &entries = card->directory[0].m_dir_entries;
+  for (std::size_t i = 0; i < Memcard::DIRLEN; ++i) {
+    const DEntry &entry = entries[i];
+    if (!IsUsed(entry) || !IsOwn(cpu, entry))
+      continue;
+    auto it = std::find_if(disk_own.begin(), disk_own.end(), [&](const Memcard::GCIFile &g) {
+      return Memcard::HasSameIdentity(g.m_gci_header, entry) &&
+             g.m_gci_header.m_block_count == entry.m_block_count &&
+             g.m_gci_header.m_modification_time == entry.m_modification_time;
+    });
+    if (it == disk_own.end()) {
+      all_matched = false;
+      break;
+    }
+    matched[i] = std::move(*it);
+    disk_own.erase(it);
+  }
+  if (all_matched && disk_own.empty()) {
+    s_files = std::move(matched);
+    return;
+  }
+  Load(host, cpu, card);
+}
+
 } // namespace mp7::hle

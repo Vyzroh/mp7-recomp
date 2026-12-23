@@ -20,10 +20,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -39,11 +42,19 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/file.h>
 #include <sys/resource.h>
+#include <unistd.h>
+#endif
+#if defined(__linux__)
+#include <sys/prctl.h>
 #endif
 
 #if defined(_WIN32)
@@ -114,6 +125,7 @@ void EmitProgress(double fraction, std::string_view message)
 constexpr int kExitNoCompiler = 6;     // no usable compiler or recompiler next to setup
 constexpr int kExitCompileFailed = 7;  // recompiling, compiling or linking failed
 constexpr int kExitNoSpace = 8;        // the data folder is full or can't be written
+constexpr int kExitAlreadyRunning = 9;
 
 bool StrictSetup()
 {
@@ -496,7 +508,9 @@ bool UseRegionOf(const std::string& disc_id, std::optional<int> revision)
   }
   EmitWrongInput(std::string("Expected ") + region->name + " Mario Party 7 (" + region->id + ") Rev " +
                  std::to_string(region->revision) +
-                 ", found " + (revision ? "Rev " + std::to_string(*revision) : std::string("an unknown revision")));
+                 ", found " + (revision ? "Rev " + std::to_string(*revision) : std::string("an unknown revision")) +
+                 ". Supported discs: " + SupportedDiscs() +
+                 ". Your saves and settings are kept.");
   return false;
 }
 
@@ -985,6 +999,10 @@ bool GenerateModuleTables(const fs::path& generated_h, const fs::path& smc_txt,
   return true;
 }
 
+// Linux and macOS: a program can lower its priority but not raise it again, so only the
+// compilers of a background build get the lowest one.
+std::atomic<bool> g_background_compile{false};
+
 bool RunLoggedCommand(const std::string& cmd_line, const fs::path& work_dir,
                       const fs::path& log_file, bool append_log)
 {
@@ -1021,7 +1039,8 @@ bool RunLoggedCommand(const std::string& cmd_line, const fs::path& work_dir,
   return exit_code == 0;
 #else
   const std::string redir = append_log ? " >> " : " > ";
-  const std::string full = "cd \"" + work_dir.string() + "\" && " + cmd_line + redir + "\"" +
+  const std::string full = "cd \"" + work_dir.string() + "\" && " + (g_background_compile ? "nice -n 14 " : "") +
+                           cmd_line + redir + "\"" +
                            log_file.string() + "\" 2>&1";
   return std::system(full.c_str()) == 0;
 #endif
@@ -1177,10 +1196,41 @@ std::optional<fs::path> EnsurePortableZig(const fs::path& exe_dir, const fs::pat
   return cached_zig;
 }
 
+// Below-normal priority for this program and everything it starts (the compilers inherit it):
+// other programs go first. The game isn't started from here.
+void LowerPriority()
+{
+#if defined(_WIN32)
+  SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+#else
+  setpriority(PRIO_PROCESS, 0, 5);
+#endif
+}
+
+void SetBackgroundPriority(bool background)
+{
+#if defined(_WIN32)
+  SetPriorityClass(GetCurrentProcess(),
+                   background ? IDLE_PRIORITY_CLASS : BELOW_NORMAL_PRIORITY_CLASS);
+#else
+  g_background_compile = background;
+#endif
+}
+
+std::size_t BackgroundWorkerCount(std::size_t max_jobs)
+{
+  const unsigned int hw = std::thread::hardware_concurrency();
+  std::size_t workers = std::max<std::size_t>(1, hw / 4);
+  if (max_jobs > 0)
+    workers = std::min(workers, max_jobs);
+  return workers;
+}
+
 std::size_t ComputeSafeWorkerCount()
 {
   const unsigned int hw = std::thread::hardware_concurrency();
-  std::size_t workers = std::clamp<std::size_t>(hw ? hw : 4, 1, 16);
+  // A quarter of the threads stay free, so the PC remains usable during the long compile.
+  std::size_t workers = std::clamp<std::size_t>(hw ? hw - hw / 4 : 3, 1, 16);
   std::uint64_t total_mb = 0;
   std::uint64_t avail_mb = 0;
 
@@ -1294,7 +1344,8 @@ bool RemoveFolder(const fs::path& folder)
   return false;
 }
 
-// Ends the compilers too when a cancelled setup only ends this program.
+// Ends the compilers too when a cancelled setup only ends this program, and
+// ends this process when its parent dies on Linux.
 void KillChildrenWithThisProcess()
 {
 #if defined(_WIN32)
@@ -1306,7 +1357,186 @@ void KillChildrenWithThisProcess()
   limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
   if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
     AssignProcessToJobObject(job, GetCurrentProcess());
+#elif defined(__linux__)
+  prctl(PR_SET_PDEATHSIG, SIGTERM);
 #endif
+}
+
+// Exclusive per-data-folder lock so only one pack builder runs at a time.
+class DataFolderLock
+{
+public:
+  ~DataFolderLock() { Release(); }
+
+  bool Acquire(const fs::path& data_dir)
+  {
+    std::error_code ec;
+    const fs::path lock_path = data_dir / "Cache" / "build-packs.lock";
+    fs::create_directories(lock_path.parent_path(), ec);
+#if defined(_WIN32)
+    m_handle = CreateFileW(lock_path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    return m_handle != INVALID_HANDLE_VALUE;
+#else
+    m_fd = open(lock_path.c_str(), O_CREAT | O_RDWR, 0644);
+    if (m_fd < 0)
+      return false;
+    if (flock(m_fd, LOCK_EX | LOCK_NB) != 0)
+    {
+      close(m_fd);
+      m_fd = -1;
+      return false;
+    }
+    return true;
+#endif
+  }
+
+  void Release()
+  {
+#if defined(_WIN32)
+    if (m_handle != INVALID_HANDLE_VALUE)
+    {
+      CloseHandle(m_handle);
+      m_handle = INVALID_HANDLE_VALUE;
+    }
+#else
+    if (m_fd >= 0)
+    {
+      flock(m_fd, LOCK_UN);
+      close(m_fd);
+      m_fd = -1;
+    }
+#endif
+  }
+
+private:
+#if defined(_WIN32)
+  HANDLE m_handle = INVALID_HANDLE_VALUE;
+#else
+  int m_fd = -1;
+#endif
+};
+
+// Measured compile throughput saved under {data}/Cache/compile_rate.txt.
+struct CompileRate
+{
+  std::uint64_t main_bytes = 0;       // C source bytes compiled for main.dol
+  std::uint64_t main_code_bytes = 0;  // PPC .text bytes of main.dol
+  double main_seconds = 0.0;
+  std::uint64_t main_workers = 0;
+
+  std::uint64_t pack_bytes = 0;       // C source bytes compiled across finished packs
+  std::uint64_t pack_code_bytes = 0;  // PPC .text bytes across finished packs
+  double pack_worker_seconds = 0.0;   // sum(elapsed * effective_workers)
+  double pack_seconds = 0.0;          // sum(elapsed)
+  std::uint64_t pack_count = 0;
+
+  // Estimated PPC .text bytes compiled per worker-second.
+  double CodeBytesPerWorkerSecond() const
+  {
+    // Prefer measured pack throughput once packs have been compiled, blended with main.dol.
+    if (pack_code_bytes > 0 && pack_worker_seconds > 0.0)
+    {
+      const double pack_rate = static_cast<double>(pack_code_bytes) / pack_worker_seconds;
+      if (pack_count >= 4 || main_code_bytes == 0 || main_seconds <= 0.0 || main_workers == 0)
+        return pack_rate;
+      const double main_rate =
+          static_cast<double>(main_code_bytes) / (main_seconds * static_cast<double>(main_workers));
+      const double w = static_cast<double>(pack_count) / 4.0;
+      return pack_rate * w + main_rate * (1.0 - w);
+    }
+    if (main_code_bytes > 0 && main_seconds > 0.0 && main_workers > 0)
+      return static_cast<double>(main_code_bytes) /
+             (main_seconds * static_cast<double>(main_workers));
+    // Conservative fallback before any compile has been measured (~2500 PPC bytes / worker-s).
+    return 2500.0;
+  }
+
+  double EstimatePackSeconds(const mp7::RelInfo& rel, std::size_t workers) const
+  {
+    const std::uint64_t code_bytes = rel.text_size + rel.patched_text_size;
+    const std::size_t jobs =
+        static_cast<std::size_t>(rel.num_chunks) * (rel.has_patched ? 2u : 1u) + 7u;
+    const std::size_t eff_workers = std::max<std::size_t>(1, std::min(workers, jobs));
+    const double rate = std::max(1.0, CodeBytesPerWorkerSecond());
+    // Add ~0.35 s per pack for DolRecomp + linking overhead.
+    return static_cast<double>(code_bytes) / (rate * static_cast<double>(eff_workers)) + 0.35;
+  }
+};
+
+fs::path CompileRateFile(const fs::path& data_dir)
+{
+  return data_dir / "Cache" / "compile_rate.txt";
+}
+
+CompileRate ReadCompileRate(const fs::path& data_dir)
+{
+  CompileRate rate;
+  std::ifstream in(CompileRateFile(data_dir));
+  std::string line;
+  while (std::getline(in, line))
+  {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    const std::size_t eq = line.find('=');
+    if (eq == std::string::npos)
+      continue;
+    const std::string key = line.substr(0, eq);
+    const std::string val = line.substr(eq + 1);
+    try
+    {
+      if (key == "main_bytes")
+        rate.main_bytes = std::stoull(val);
+      else if (key == "main_code_bytes")
+        rate.main_code_bytes = std::stoull(val);
+      else if (key == "main_seconds")
+        rate.main_seconds = std::stod(val);
+      else if (key == "main_workers")
+        rate.main_workers = std::stoull(val);
+      else if (key == "pack_bytes")
+        rate.pack_bytes = std::stoull(val);
+      else if (key == "pack_code_bytes")
+        rate.pack_code_bytes = std::stoull(val);
+      else if (key == "pack_worker_seconds")
+        rate.pack_worker_seconds = std::stod(val);
+      else if (key == "pack_seconds")
+        rate.pack_seconds = std::stod(val);
+      else if (key == "pack_count")
+        rate.pack_count = std::stoull(val);
+    }
+    catch (...)
+    {
+    }
+  }
+  return rate;
+}
+
+void WriteCompileRate(const fs::path& data_dir, const CompileRate& rate)
+{
+  std::error_code ec;
+  const fs::path file = CompileRateFile(data_dir);
+  fs::create_directories(file.parent_path(), ec);
+  const fs::path tmp = fs::path(file).concat(".building");
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out)
+      return;
+    out << "format=1\n"
+        << "main_bytes=" << rate.main_bytes << "\n"
+        << "main_code_bytes=" << rate.main_code_bytes << "\n"
+        << "main_seconds=" << std::fixed << std::setprecision(3) << rate.main_seconds << "\n"
+        << "main_workers=" << rate.main_workers << "\n"
+        << "pack_bytes=" << rate.pack_bytes << "\n"
+        << "pack_code_bytes=" << rate.pack_code_bytes << "\n"
+        << "pack_worker_seconds=" << std::fixed << std::setprecision(3) << rate.pack_worker_seconds
+        << "\n"
+        << "pack_seconds=" << std::fixed << std::setprecision(3) << rate.pack_seconds << "\n"
+        << "pack_count=" << rate.pack_count << "\n";
+    out.close();
+    if (!out)
+      return;
+  }
+  fs::rename(tmp, file, ec);
 }
 
 std::string ReadStamp(const fs::path& file)
@@ -1320,7 +1550,7 @@ std::string ReadStamp(const fs::path& file)
 }
 
 // Puts a finished library in place in one step, so that a half-written one can never
-// be loaded. The stamp is written last.
+// be loaded. The stamp is written last and renamed into place.
 bool InstallLibrary(const fs::path& built, const fs::path& dest, const fs::path& stamp_file,
                     const std::string& stamp, const fs::path& log_file)
 {
@@ -1333,10 +1563,16 @@ bool InstallLibrary(const fs::path& built, const fs::path& dest, const fs::path&
     AppendLogLine(log_file, "can't replace " + dest.string() + ": " + ec.message());
     return false;
   }
-  std::ofstream out(stamp_file, std::ios::trunc);
-  out << stamp << '\n';
-  out.close();
-  return static_cast<bool>(out);
+  const fs::path stamp_tmp = fs::path(stamp_file).concat(".building");
+  {
+    std::ofstream out(stamp_tmp, std::ios::binary | std::ios::trunc);
+    out << stamp << '\n';
+    out.close();
+    if (!out)
+      return false;
+  }
+  fs::rename(stamp_tmp, stamp_file, ec);
+  return !ec;
 }
 
 // For developers who try other compiler options: added to the flags and to the stamps,
@@ -1399,16 +1635,20 @@ struct LibraryBuild
   fs::path zig;
   std::string flags;
   std::vector<fs::path> sources;
+  std::vector<fs::path> extra_objects;  // pre-compiled .o files linked directly
   std::string link_options;
   std::string label;  // "Compiling Mario Party 7 natively"
   fs::path build_dir;
   fs::path output;
   fs::path log_file;
   std::size_t workers;
+  bool emit_progress = true;
+  std::atomic<bool>* cancel = nullptr;
+  std::uint64_t* out_source_bytes = nullptr;
 };
 
 // Compiles all sources in parallel and links them. Fills the progress stage from
-// compile_start to 0.97.
+// compile_start to 0.97 when emit_progress is true.
 bool BuildLibrary(LibraryBuild build, double compile_start)
 {
   std::error_code ec;
@@ -1424,6 +1664,8 @@ bool BuildLibrary(LibraryBuild build, double compile_start)
     jobs.emplace_back(ec ? 0 : size, source);
     total_size += jobs.back().first;
   }
+  if (build.out_source_bytes)
+    *build.out_source_bytes = static_cast<std::uint64_t>(total_size);
   std::sort(jobs.begin(), jobs.end(), [](const auto& a, const auto& b) {
     return a.first != b.first ? a.first > b.first : a.second < b.second;
   });
@@ -1438,21 +1680,28 @@ bool BuildLibrary(LibraryBuild build, double compile_start)
 
   const std::size_t total = jobs.size();
   const std::string zig = "\"" + build.zig.string() + "\"";
-  EmitProgress(compile_start, build.label + " (0/" + std::to_string(total) + ")...");
+  if (build.emit_progress)
+    EmitProgress(compile_start, build.label + " (0/" + std::to_string(total) + ")...");
 
   std::mutex retry_mutex;
   std::mutex done_mutex;
   std::size_t done = 0;
   std::uintmax_t done_size = 0;
   const bool compiled = mp7::ParallelFor(total, build.workers, [&](std::size_t index) {
+    if (build.cancel && build.cancel->load(std::memory_order_relaxed))
+      return false;
     const fs::path& source = jobs[index].second;
     const fs::path job_log = obj_dir / ("job_" + std::to_string(index) + ".log");
     const std::string cmd = zig + " cc " + build.flags + " -c \"" + source.generic_string() +
                             "\" -o \"" + object(index) + "\"";
     if (!RunLoggedCommand(cmd, build.build_dir, job_log, false))
     {
+      if (build.cancel && build.cancel->load(std::memory_order_relaxed))
+        return false;
       // Retry once, one at a time, so transient memory spikes on 12 GB APUs recover.
       const std::lock_guard lock(retry_mutex);
+      if (build.cancel && build.cancel->load(std::memory_order_relaxed))
+        return false;
       if (!RunLoggedCommand(cmd, build.build_dir, job_log, false))
       {
         AppendLogLine(build.log_file, "compile failed: " + source.string());
@@ -1470,21 +1719,24 @@ bool BuildLibrary(LibraryBuild build, double compile_start)
 
     const std::lock_guard lock(done_mutex);
     done_size += jobs[index].first;
-    if (++done % 20 == 0 || done == total)
+    if (build.emit_progress && (++done % 20 == 0 || done == total))
     {
-      const double part = static_cast<double>(done_size) / static_cast<double>(std::max<std::uintmax_t>(1, total_size));
+      const double part = static_cast<double>(done_size) /
+                          static_cast<double>(std::max<std::uintmax_t>(1, total_size));
       EmitProgress(compile_start + (0.94 - compile_start) * part,
                    build.label + " (" + std::to_string(done) + "/" + std::to_string(total) + ")...");
     }
     return true;
   });
-  if (!compiled)
+  if (!compiled || (build.cancel && build.cancel->load(std::memory_order_relaxed)))
     return false;
 
   {
     std::ofstream rsp(build.build_dir / "objects.rsp", std::ios::trunc);
     for (std::size_t i = 0; i < total; ++i)
       rsp << '"' << object(i) << "\"\n";
+    for (const fs::path& obj : build.extra_objects)
+      rsp << '"' << obj.generic_string() << "\"\n";
     rsp.close();
     if (!rsp)
     {
@@ -1493,7 +1745,8 @@ bool BuildLibrary(LibraryBuild build, double compile_start)
     }
   }
 
-  EmitProgress(0.95, "Linking " + build.output.filename().string() + "...");
+  if (build.emit_progress)
+    EmitProgress(0.95, "Linking " + build.output.filename().string() + "...");
   const std::string link_cmd = zig + " cc -shared -O2 @objects.rsp -o \"" +
                                build.output.filename().string() + "\"" + build.link_options;
   if (!RunLoggedCommand(link_cmd, build.build_dir, build.log_file, true) ||
@@ -1502,7 +1755,8 @@ bool BuildLibrary(LibraryBuild build, double compile_start)
     AppendLogLine(build.log_file, "linking failed");
     return false;
   }
-  EmitProgress(0.97, "Linked " + build.output.filename().string());
+  if (build.emit_progress)
+    EmitProgress(0.97, "Linked " + build.output.filename().string());
   return true;
 }
 
@@ -1650,14 +1904,62 @@ bool BuildMainModule(const fs::path& exe_dir, const fs::path& data_dir, const fs
 #elif defined(__APPLE__)
   link_options = " -lm";
 #endif
-  if (!BuildLibrary({*zig_exe, flags, sources, link_options, "Compiling Mario Party 7 natively",
-                     build_dir, mod_name, log_file, num_workers},
-                    0.05))
+  const auto compile_t0 = std::chrono::steady_clock::now();
+  std::uint64_t compiled_bytes = 0;
+  LibraryBuild lib_build{*zig_exe, flags, sources, {}, link_options, "Compiling Mario Party 7 natively",
+                         build_dir, mod_name, log_file, num_workers};
+  lib_build.out_source_bytes = &compiled_bytes;
+  if (!BuildLibrary(std::move(lib_build), 0.05))
     return false;
+  const double compile_seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - compile_t0).count();
   if (!InstallLibrary(build_dir / mod_name, dest_mod, stamp_file, stamp, log_file))
     return false;
+  {
+    CompileRate rate = ReadCompileRate(data_dir);
+    rate.main_bytes = compiled_bytes;
+    rate.main_code_bytes = mp7::DolCodeBytes(game_dir / "sys" / "main.dol");
+    rate.main_seconds = std::max(0.01, compile_seconds);
+    rate.main_workers = num_workers;
+    WriteCompileRate(data_dir, rate);
+  }
   EmitProgress(1.0, "Native static-recomp module ready");
   return true;
+}
+
+std::string LibraryExtension()
+{
+  return fs::path(ModuleLibraryName()).extension().string();
+}
+
+std::string OverlayIndexLibraryName()
+{
+  return RegionFile("_overlays_index") + LibraryExtension();
+}
+
+std::string OverlayIndexStampName()
+{
+  return RegionFile("_overlays_index.version");
+}
+
+fs::path PacksDir(const fs::path& data_dir)
+{
+  return data_dir / "StaticRecompModules" / RegionFile("_packs");
+}
+
+std::string PackStamp(const std::string& tool_stamp, const std::string& patches_hash,
+                      const fs::path& rel_path)
+{
+  return "mp7-pack-v1 zig-0.14.0-O2-native-nomemdep " + tool_stamp + " patches=" + patches_hash +
+         " rel=" + mp7::Sha1OfFile(rel_path);
+}
+
+bool IsPackReady(const fs::path& packs_dir, const mp7::RelInfo& rel, const std::string& stamp)
+{
+  std::error_code ec;
+  const fs::path lib = packs_dir / (rel.stem_lower + LibraryExtension());
+  const fs::path stamp_file = packs_dir / (rel.stem_lower + ".version");
+  return fs::is_regular_file(lib, ec) && ReadStamp(stamp_file) == stamp;
 }
 
 mp7::RecompileFn OverlayRecompiler(const Toolkit& kit, const fs::path& log_dir,
@@ -1678,60 +1980,282 @@ mp7::RecompileFn OverlayRecompiler(const Toolkit& kit, const fs::path& log_dir,
   };
 }
 
-// Recompiles the overlays into the second library. Returns whether an up-to-date one is
-// in place; without it the runner uses the JIT for the overlays. why_not says what is
-// missing, or is empty when the overlays are to be built.
+// Compiles the 6 GXRuntime C files once per data folder (stamped by tool_stamp + flags)
+// so every REL pack links them directly without recompiling them 129 times.
+std::vector<fs::path> EnsureRuntimeObjects(const Toolkit& kit, const fs::path& zig_exe,
+                                           const fs::path& data_dir, const std::string& tool_stamp,
+                                           std::size_t workers, const fs::path& log_file)
+{
+  std::error_code ec;
+  const fs::path obj_dir = data_dir / "Cache" / "runtime_obj";
+  const fs::path stamp_file = obj_dir / "runtime.version";
+  const std::string flags = CompilerFlags({kit.gx_dir / "include", kit.abi_dir});
+  const std::string expected_stamp = "rt-v1 " + std::string(mp7::ActiveRegion().id) + " " +
+                                     tool_stamp + " extra=[" + ExtraCompilerFlags() + "]";
+  const std::vector<fs::path> sources = RuntimeSources(kit.gx_dir);
+  std::vector<fs::path> objects;
+  objects.reserve(sources.size());
+  bool all_exist = ReadStamp(stamp_file) == expected_stamp;
+  for (std::size_t i = 0; i < sources.size(); ++i)
+  {
+    const fs::path obj = obj_dir / ("rt_" + std::to_string(i) + ".o");
+    objects.push_back(obj);
+    if (all_exist && !fs::is_regular_file(obj, ec))
+      all_exist = false;
+  }
+  if (all_exist)
+    return objects;
+
+  RemoveFolder(obj_dir);
+  fs::create_directories(obj_dir, ec);
+  const std::string zig = "\"" + zig_exe.string() + "\"";
+  const bool ok = mp7::ParallelFor(sources.size(), workers, [&](std::size_t i) {
+    const fs::path job_log = obj_dir / ("rt_" + std::to_string(i) + ".log");
+    const std::string cmd = zig + " cc " + flags + " -c \"" + sources[i].generic_string() +
+                            "\" -o \"" + objects[i].generic_string() + "\"";
+    if (!RunLoggedCommand(cmd, obj_dir, job_log, false))
+    {
+      AppendLogLine(log_file, "runtime compile failed: " + sources[i].string());
+      return false;
+    }
+    std::error_code jec;
+    fs::remove(job_log, jec);
+    return true;
+  });
+  if (!ok)
+    return {};
+  const fs::path stamp_tmp = fs::path(stamp_file).concat(".building");
+  {
+    std::ofstream out(stamp_tmp, std::ios::binary | std::ios::trunc);
+    out << expected_stamp << '\n';
+  }
+  fs::rename(stamp_tmp, stamp_file, ec);
+  return objects;
+}
+
+// Builds one REL's pack in an isolated temp folder, verifies it, installs it atomically,
+// deletes all temporary C and object files, and refines compile_rate.txt.
+// Returns 0 on success, 1 on failure, 2 if cancelled/preempted.
+int BuildSinglePack(const Toolkit& kit, const fs::path& zig_exe, const fs::path& data_dir,
+                    const fs::path& game_dir, const mp7::RelInfo& rel, const std::string& stamp,
+                    const std::vector<fs::path>& runtime_objs, std::size_t workers,
+                    const fs::path& log_file, std::atomic<bool>* cancel, CompileRate* rate,
+                    std::string* reason_out)
+{
+  std::error_code ec;
+  const fs::path packs_dir = PacksDir(data_dir);
+  const fs::path pack_tmp = BuildingDir(data_dir) / ("pack_" + rel.stem_lower);
+  const auto cleanup = [&] { RemoveFolder(pack_tmp); };
+
+  try
+  {
+    if (cancel && cancel->load(std::memory_order_relaxed))
+      return 2;
+    RemoveFolder(pack_tmp);
+    const fs::path log_dir = pack_tmp / "log";
+    const fs::path build_dir = pack_tmp / "build";
+    fs::create_directories(log_dir);
+    fs::create_directories(build_dir);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<fs::path> sources = mp7::GenerateOverlayPackCode(
+        game_dir, kit.patch_table, rel.name, pack_tmp, OverlayRecompiler(kit, log_dir, log_file),
+        kChunkInstructions);
+    if (cancel && cancel->load(std::memory_order_relaxed))
+    {
+      cleanup();
+      return 2;
+    }
+    if (runtime_objs.empty())
+    {
+      for (const fs::path& source : RuntimeSources(kit.gx_dir))
+        sources.push_back(source);
+    }
+
+    const std::string lib_name = rel.stem_lower + LibraryExtension();
+    std::string link_options;
+#if !defined(_WIN32)
+    link_options = " -lm";
+#endif
+    std::uint64_t source_bytes = 0;
+    LibraryBuild lib_build{zig_exe,
+                           CompilerFlags({kit.gx_dir / "include", kit.abi_dir}),
+                           std::move(sources),
+                           runtime_objs,
+                           link_options,
+                           "Compiling " + rel.name,
+                           build_dir,
+                           lib_name,
+                           log_file,
+                           workers};
+    lib_build.emit_progress = false;
+    lib_build.cancel = cancel;
+    lib_build.out_source_bytes = &source_bytes;
+
+    if (!BuildLibrary(std::move(lib_build), 0.0))
+    {
+      const bool cancelled = cancel && cancel->load(std::memory_order_relaxed);
+      cleanup();
+      if (cancelled)
+        return 2;
+      if (reason_out)
+        *reason_out = "compile or link failed";
+      return 1;
+    }
+
+    if (const std::string problem =
+            mp7::CheckOverlayPack(build_dir / lib_name, game_dir, rel.name, rel.has_patched);
+        !problem.empty())
+    {
+      cleanup();
+      if (reason_out)
+        *reason_out = "built pack is unusable: " + problem;
+      return 1;
+    }
+
+    const fs::path dest = packs_dir / lib_name;
+    const fs::path stamp_file = packs_dir / (rel.stem_lower + ".version");
+    if (!InstallLibrary(build_dir / lib_name, dest, stamp_file, stamp, log_file))
+    {
+      cleanup();
+      if (reason_out)
+        *reason_out = "can't install pack";
+      return 1;
+    }
+
+    const double elapsed =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    cleanup();
+
+    if (rate)
+    {
+      const std::size_t jobs =
+          static_cast<std::size_t>(rel.num_chunks) * (rel.has_patched ? 2u : 1u) + 7u;
+      const std::size_t eff_workers = std::max<std::size_t>(1, std::min(workers, jobs));
+      // Older packs count less and less, so that a time when the PC was busy is soon forgotten.
+      constexpr double kKeep = 0.85;
+      rate->pack_code_bytes = static_cast<std::uint64_t>(rate->pack_code_bytes * kKeep);
+      rate->pack_worker_seconds *= kKeep;
+      rate->pack_bytes += source_bytes;
+      rate->pack_code_bytes += static_cast<std::uint64_t>(rel.text_size + rel.patched_text_size);
+      rate->pack_seconds += elapsed;
+      rate->pack_worker_seconds += elapsed * static_cast<double>(eff_workers);
+      rate->pack_count += 1;
+      WriteCompileRate(data_dir, *rate);
+    }
+    return 0;
+  }
+  catch (const std::exception& error)
+  {
+    cleanup();
+    if (reason_out)
+      *reason_out = error.what();
+    AppendLogLine(log_file, rel.name + ": " + error.what());
+    return 1;
+  }
+}
+
+// Removes any pack in g<ID>_packs/ whose .version stamp doesn't match the current build.
+void PruneStalePacks(const fs::path& packs_dir, const std::vector<mp7::RelInfo>& rels,
+                     const std::string& tool_stamp, const std::string& patches_hash)
+{
+  std::error_code ec;
+  if (!fs::is_directory(packs_dir, ec))
+    return;
+  std::unordered_map<std::string, std::string> expected;
+  for (const mp7::RelInfo& rel : rels)
+    expected.emplace(rel.stem_lower, PackStamp(tool_stamp, patches_hash, rel.path));
+
+  const std::string ext = LibraryExtension();
+  for (const auto& entry : fs::directory_iterator(packs_dir, ec))
+  {
+    if (!entry.is_regular_file(ec))
+      continue;
+    const fs::path p = entry.path();
+    if (p.extension() == ".building")
+    {
+      fs::remove(p, ec);
+      continue;
+    }
+    if (p.extension() != ext)
+      continue;
+    const std::string stem = p.stem().string();
+    const auto it = expected.find(stem);
+    const fs::path stamp_file = packs_dir / (stem + ".version");
+    if (it == expected.end() || ReadStamp(stamp_file) != it->second)
+    {
+      fs::remove(stamp_file, ec);
+      fs::remove(p, ec);
+    }
+  }
+}
+
+// Recompiles the overlay index and menu packs for short setup. Boards and minigames
+// are built by --build-packs (either in the background while playing or before start).
 bool BuildOverlays(const fs::path& exe_dir, const fs::path& data_dir, const fs::path& game_dir,
                    const std::string& tool_stamp, std::string why_not, std::size_t num_workers)
 {
   std::error_code ec;
   const fs::path dest_dir = data_dir / "StaticRecompModules";
-  const std::string name = RegionFile("_overlays") + fs::path(ModuleLibraryName()).extension().string();
-  const fs::path dest = dest_dir / name;
-  const fs::path stamp_file = dest_dir / RegionFile("_overlays.version");
+  const std::string index_name = OverlayIndexLibraryName();
+  const fs::path index_dest = dest_dir / index_name;
+  const fs::path index_stamp_file = dest_dir / OverlayIndexStampName();
+  const fs::path packs_dir = PacksDir(data_dir);
   const fs::path log_file = data_dir / "Logs" / "overlay_build.log";
-  const fs::path work_dir = BuildingDir(data_dir) / "overlays";
   const Toolkit kit(exe_dir);
 
   try
   {
-    std::string stamp;
+    std::string patches_hash;
+    std::string index_stamp;
     if (fs::is_regular_file(kit.patch_table, ec))
-      stamp = std::string("mp7-overlays-v2 zig-0.14.0-O2-native-nomemdep ") + tool_stamp +
-              " patches=" + mp7::Sha1OfTextFile(kit.patch_table) +
-              " game=" + mp7::Sha1OfGameCode(game_dir);
+    {
+      patches_hash = mp7::Sha1OfTextFile(kit.patch_table);
+      index_stamp = std::string("mp7-overlays-v3 zig-0.14.0-O2-native-nomemdep ") + tool_stamp +
+                    " patches=" + patches_hash + " game=" + mp7::Sha1OfGameCode(game_dir);
+    }
     else if (why_not.empty())
     {
-      why_not = "recomp-sdk/" + fs::relative(kit.patch_table, exe_dir / "recomp-sdk", ec).generic_string() +
+      why_not = "recomp-sdk/" +
+                fs::relative(kit.patch_table, exe_dir / "recomp-sdk", ec).generic_string() +
                 " is missing";
       g_no_compiler = true;
     }
-    if (!stamp.empty() && fs::is_regular_file(dest, ec) && ReadStamp(stamp_file) == stamp)
-      return true;
 
-    // The runner must not find a library that doesn't fit the module or the game.
+    const std::vector<mp7::RelInfo> all_rels =
+        mp7::InspectOverlays(game_dir, kit.patch_table, kChunkInstructions);
+    std::vector<mp7::RelInfo> menu_rels;
+    for (const mp7::RelInfo& rel : all_rels)
+    {
+      if (rel.kind == mp7::RelKind::Menu)
+        menu_rels.push_back(rel);
+    }
+
+    const bool index_current = !index_stamp.empty() && fs::is_regular_file(index_dest, ec) &&
+                               ReadStamp(index_stamp_file) == index_stamp;
+    bool menus_current = index_current;
+    if (menus_current)
+    {
+      for (const mp7::RelInfo& rel : menu_rels)
+      {
+        if (!IsPackReady(packs_dir, rel, PackStamp(tool_stamp, patches_hash, rel.path)))
+        {
+          menus_current = false;
+          break;
+        }
+      }
+    }
+    if (index_current && menus_current)
+    {
+      // Clean up any leftover old monolithic overlay library from an earlier version.
+      fs::remove(dest_dir / (RegionFile("_overlays") + LibraryExtension()), ec);
+      fs::remove(dest_dir / RegionFile("_overlays.version"), ec);
+      return true;
+    }
+
     std::ofstream(log_file, std::ios::trunc);
-    fs::remove(stamp_file, ec);
-    fs::remove(dest, ec);
-    if (ec)
-      throw std::runtime_error("can't delete the old library: " + ec.message());
     if (!why_not.empty())
       throw std::runtime_error(why_not);
-    if (!RemoveFolder(BuildingDir(data_dir)))
-      throw std::runtime_error("can't empty " + BuildingDir(data_dir).string());
-    const fs::path log_dir = work_dir / "log";
-    fs::create_directories(log_dir);
-
-    EmitProgress(0.0, "Recompiling boards, minigames and menus...");
-    std::vector<fs::path> sources = mp7::GenerateOverlayCode(
-        game_dir, kit.patch_table, work_dir, num_workers,
-        OverlayRecompiler(kit, log_dir, log_file),
-        [](std::size_t done, std::size_t total) {
-          if (done % 20 == 0 || done == total)
-            EmitProgress(0.03 * static_cast<double>(done) / static_cast<double>(total),
-                         "Recompiling boards, minigames and menus (" + std::to_string(done) + "/" +
-                             std::to_string(total) + ")...");
-        });
 
     const auto zig_exe = EnsurePortableZig(exe_dir, data_dir, log_file);
     if (!zig_exe)
@@ -1740,25 +2264,97 @@ bool BuildOverlays(const fs::path& exe_dir, const fs::path& data_dir, const fs::
       throw std::runtime_error("no C compiler");
     }
     SetZigCaches(data_dir);
-    for (const fs::path& source : RuntimeSources(kit.gx_dir))
-      sources.push_back(source);
-    const fs::path build_dir = work_dir / "build";
-    fs::create_directories(build_dir);
+
+    const std::vector<fs::path> runtime_objs =
+        EnsureRuntimeObjects(kit, *zig_exe, data_dir, tool_stamp, num_workers, log_file);
     std::string link_options;
 #if !defined(_WIN32)
     link_options = " -lm";
 #endif
-    if (!BuildLibrary({*zig_exe, CompilerFlags({kit.gx_dir / "include", kit.abi_dir}), sources,
-                       link_options, "Compiling boards, minigames and menus", build_dir, name,
-                       log_file, num_workers},
-                      0.03))
-      throw std::runtime_error("the compiler failed");
-    if (const std::string problem = mp7::CheckOverlayLibrary(build_dir / name, game_dir);
-        !problem.empty())
-      throw std::runtime_error("the new library is unusable: " + problem);
-    if (!InstallLibrary(build_dir / name, dest, stamp_file, stamp, log_file))
-      throw std::runtime_error("can't install the new library");
-    EmitProgress(1.0, "Boards, minigames and menus ready");
+
+    // 1. Build the small index library if needed.
+    if (!index_current)
+    {
+      fs::remove(index_stamp_file, ec);
+      fs::remove(index_dest, ec);
+      const fs::path index_tmp = BuildingDir(data_dir) / "index";
+      RemoveFolder(index_tmp);
+      const fs::path log_dir = index_tmp / "log";
+      const fs::path build_dir = index_tmp / "build";
+      fs::create_directories(log_dir);
+      fs::create_directories(build_dir);
+
+      EmitProgress(0.0, "Building overlay index...");
+      std::vector<fs::path> sources = mp7::GenerateOverlayIndexCode(
+          game_dir, kit.patch_table, index_tmp, num_workers,
+          OverlayRecompiler(kit, log_dir, log_file), {}, kChunkInstructions);
+      if (runtime_objs.empty())
+      {
+        for (const fs::path& source : RuntimeSources(kit.gx_dir))
+          sources.push_back(source);
+      }
+
+      LibraryBuild lib_build{*zig_exe,
+                             CompilerFlags({kit.gx_dir / "include", kit.abi_dir}),
+                             std::move(sources),
+                             runtime_objs,
+                             link_options,
+                             "Compiling overlay index",
+                             build_dir,
+                             index_name,
+                             log_file,
+                             num_workers};
+      lib_build.emit_progress = false;
+      if (!BuildLibrary(std::move(lib_build), 0.0))
+      {
+        RemoveFolder(index_tmp);
+        throw std::runtime_error("compiling the overlay index failed");
+      }
+      if (const std::string problem = mp7::CheckOverlayLibrary(build_dir / index_name, game_dir);
+          !problem.empty())
+      {
+        RemoveFolder(index_tmp);
+        throw std::runtime_error("the new index library is unusable: " + problem);
+      }
+      if (!InstallLibrary(build_dir / index_name, index_dest, index_stamp_file, index_stamp,
+                          log_file))
+      {
+        RemoveFolder(index_tmp);
+        throw std::runtime_error("can't install the new index library");
+      }
+      RemoveFolder(index_tmp);
+    }
+
+    // Delete the old single g<ID>_overlays library and its stamp once the new index is in place.
+    fs::remove(dest_dir / (RegionFile("_overlays") + LibraryExtension()), ec);
+    fs::remove(dest_dir / RegionFile("_overlays.version"), ec);
+
+    // Prune any packs whose stamp no longer matches (keeps valid packs for resume).
+    PruneStalePacks(packs_dir, all_rels, tool_stamp, patches_hash);
+
+    // 2. Build menu & core packs (resuming where a cancelled setup stopped).
+    CompileRate rate = ReadCompileRate(data_dir);
+    const std::size_t total_menus = menu_rels.size();
+    std::size_t done_menus = 0;
+    EmitProgress(0.05, "Compiling menus (0/" + std::to_string(total_menus) + ")...");
+    for (const mp7::RelInfo& rel : menu_rels)
+    {
+      const std::string pstamp = PackStamp(tool_stamp, patches_hash, rel.path);
+      if (!IsPackReady(packs_dir, rel, pstamp))
+      {
+        std::string reason;
+        if (BuildSinglePack(kit, *zig_exe, data_dir, game_dir, rel, pstamp, runtime_objs,
+                            num_workers, log_file, nullptr, &rate, &reason) != 0)
+          throw std::runtime_error(rel.name + ": " + reason);
+      }
+      ++done_menus;
+      const double frac =
+          0.05 + 0.95 * (static_cast<double>(done_menus) / static_cast<double>(total_menus));
+      EmitProgress(frac, "Compiling menus (" + std::to_string(done_menus) + "/" +
+                             std::to_string(total_menus) + ")...");
+    }
+
+    EmitProgress(1.0, "Menus ready");
     return true;
   }
   catch (const std::exception& error)
@@ -1922,7 +2518,7 @@ std::string ModuleStampText(const fs::path& exe_dir, const fs::path& data_dir)
          " generator=" MP7_GENERATOR_HASH " patches=" +
          (fs::is_regular_file(kit.patch_table, ec) ? mp7::Sha1OfTextFile(kit.patch_table) : "none") +
          "\nmodule: " + ReadStamp(modules / RegionFile("_recomp.version")) +
-         "\noverlays: " + ReadStamp(modules / RegionFile("_overlays.version")) + "\n";
+         "\noverlays: " + ReadStamp(modules / OverlayIndexStampName()) + "\n";
 }
 
 // Written next to the libraries and renamed into place, so it is never half-written.
@@ -2075,27 +2671,501 @@ int WriteOverlayCode(const fs::path& exe_dir, const fs::path& game_dir, const fs
   }
 }
 
+std::string HashPatchTable(const fs::path& patch_table)
+{
+  std::error_code ec;
+  return fs::is_regular_file(patch_table, ec) ? mp7::Sha1OfTextFile(patch_table) : "none";
+}
+
+// Fast (<1s), no-compile status and time estimates for Part B's settings window.
+int RunPackStatus(const fs::path& exe_dir, const fs::path& data_dir, std::size_t max_jobs)
+{
+  std::error_code ec;
+  const fs::path game_dir = data_dir / "Game";
+  if (!fs::is_regular_file(game_dir / "sys" / "main.dol", ec) ||
+      !fs::is_regular_file(game_dir / "sys" / "boot.bin", ec) || !UseRegionOf(game_dir))
+  {
+    std::cerr << "no valid extracted game in " << game_dir.string() << '\n';
+    return 1;
+  }
+  try
+  {
+    const Toolkit kit(exe_dir);
+    const std::string tool_stamp = ToolStamp(kit);
+    const std::string patches_hash = HashPatchTable(kit.patch_table);
+    const fs::path packs_dir = PacksDir(data_dir);
+    const std::string ext = LibraryExtension();
+    const std::vector<mp7::RelInfo> rels =
+        mp7::InspectOverlays(game_dir, kit.patch_table, kChunkInstructions);
+    const CompileRate rate = ReadCompileRate(data_dir);
+
+    std::size_t full_workers = ComputeSafeWorkerCount();
+    if (max_jobs > 0)
+      full_workers = std::min(full_workers, max_jobs);
+    const std::size_t bg_workers = BackgroundWorkerCount(max_jobs);
+
+    std::size_t ready = 0;
+    std::size_t missing_boards = 0;
+    std::size_t missing_minigames = 0;
+    double eta_full = 0.0;
+    double eta_bg = 0.0;
+    std::vector<double> minigame_times;
+
+    for (const mp7::RelInfo& rel : rels)
+    {
+      if (rel.kind == mp7::RelKind::Minigame)
+        minigame_times.push_back(rate.EstimatePackSeconds(rel, full_workers));
+      const fs::path lib = packs_dir / (rel.stem_lower + ext);
+      const fs::path stamp_file = packs_dir / (rel.stem_lower + ".version");
+      const bool pack_ready =
+          fs::is_regular_file(lib, ec) && fs::is_regular_file(stamp_file, ec) &&
+          ReadStamp(stamp_file) == PackStamp(tool_stamp, patches_hash, rel.path);
+      if (pack_ready)
+      {
+        ++ready;
+      }
+      else
+      {
+        if (rel.kind == mp7::RelKind::Board)
+          ++missing_boards;
+        else if (rel.kind == mp7::RelKind::Minigame)
+          ++missing_minigames;
+        eta_full += rate.EstimatePackSeconds(rel, full_workers);
+        eta_bg += rate.EstimatePackSeconds(rel, bg_workers);
+      }
+    }
+
+    double median_mg = 0.0;
+    double largest_mg = 0.0;
+    if (!minigame_times.empty())
+    {
+      std::sort(minigame_times.begin(), minigame_times.end());
+      median_mg = minigame_times[minigame_times.size() / 2];
+      largest_mg = minigame_times.back();
+    }
+
+    std::cout << "ready " << ready << '\n'
+              << "total " << rels.size() << '\n'
+              << "missing_boards " << missing_boards << '\n'
+              << "missing_minigames " << missing_minigames << '\n'
+              << "eta_full " << static_cast<std::uint64_t>(std::ceil(eta_full)) << '\n'
+              << "eta_background " << static_cast<std::uint64_t>(std::ceil(eta_bg)) << '\n'
+              << "eta_median_minigame " << static_cast<std::uint64_t>(std::ceil(median_mg)) << '\n'
+              << "eta_largest_minigame " << static_cast<std::uint64_t>(std::ceil(largest_mg))
+              << '\n'
+              << std::flush;
+    return 0;
+  }
+  catch (const std::exception& error)
+  {
+    std::cerr << "error: " << error.what() << '\n';
+    return 1;
+  }
+}
+
+// Builds missing packs (boards first, then minigames), accepting stdin commands
+// (need <rel>, background, full, quit) and emitting flushed stdout lines.
+int RunBuildPacks(const fs::path& exe_dir, const fs::path& data_dir, bool start_background,
+                  std::size_t max_jobs, const std::string& first_need)
+{
+  EnsureDataDirectories(data_dir);
+  KillChildrenWithThisProcess();
+
+  DataFolderLock folder_lock;
+  if (!folder_lock.Acquire(data_dir))
+  {
+    std::cerr << "another MP7RecompPrepare --build-packs is already running for "
+              << data_dir.string() << '\n';
+    return kExitAlreadyRunning;
+  }
+
+  const fs::path game_dir = data_dir / "Game";
+  if (!IsValidExtractedMp7(game_dir) || !UseRegionOf(game_dir))
+  {
+    std::cerr << "no valid extracted game in " << game_dir.string() << '\n';
+    return 1;
+  }
+
+  const fs::path log_file = data_dir / "Logs" / "pack_build.log";
+  const Toolkit kit(exe_dir);
+  if (!kit.Complete())
+  {
+    std::cerr << "dolrecomp or recomp-sdk is missing next to this program\n";
+    return kExitNoCompiler;
+  }
+  const auto zig_exe = EnsurePortableZig(exe_dir, data_dir, log_file);
+  if (!zig_exe)
+  {
+    std::cerr << "no C compiler found\n";
+    return kExitNoCompiler;
+  }
+  SetZigCaches(data_dir);
+
+  const std::string tool_stamp = ToolStamp(kit);
+  const std::string patches_hash = HashPatchTable(kit.patch_table);
+  const fs::path packs_dir = PacksDir(data_dir);
+
+  std::vector<mp7::RelInfo> all_rels;
+  try
+  {
+    all_rels = mp7::InspectOverlays(game_dir, kit.patch_table, kChunkInstructions);
+  }
+  catch (const std::exception& error)
+  {
+    std::cerr << "error: " << error.what() << '\n';
+    return 1;
+  }
+
+  // Index by lowercase stem and compute each pack's expected stamp once.
+  std::unordered_map<std::string, std::size_t> by_stem;
+  std::vector<std::string> stamps(all_rels.size());
+  std::vector<bool> done_flags(all_rels.size(), false);
+  std::size_t done_count = 0;
+  for (std::size_t i = 0; i < all_rels.size(); ++i)
+  {
+    by_stem.emplace(all_rels[i].stem_lower, i);
+    stamps[i] = PackStamp(tool_stamp, patches_hash, all_rels[i].path);
+    if (IsPackReady(packs_dir, all_rels[i], stamps[i]))
+    {
+      done_flags[i] = true;
+      ++done_count;
+    }
+  }
+
+  // Default queue order: any missing menus, then boards, then minigames.
+  std::deque<std::size_t> normal_queue;
+  for (mp7::RelKind kind : {mp7::RelKind::Menu, mp7::RelKind::Board, mp7::RelKind::Minigame})
+  {
+    for (std::size_t i = 0; i < all_rels.size(); ++i)
+    {
+      if (!done_flags[i] && all_rels[i].kind == kind)
+        normal_queue.push_back(i);
+    }
+  }
+
+  std::size_t full_workers = ComputeSafeWorkerCount();
+  if (max_jobs > 0)
+    full_workers = std::min(full_workers, max_jobs);
+  const std::size_t bg_workers = BackgroundWorkerCount(max_jobs);
+  const std::vector<fs::path> runtime_objs =
+      EnsureRuntimeObjects(kit, *zig_exe, data_dir, tool_stamp,
+                           start_background ? bg_workers : full_workers, log_file);
+
+  std::mutex out_mutex;
+  const auto emit = [&](const std::string& line) {
+    const std::lock_guard lock(out_mutex);
+    std::cout << line << '\n' << std::flush;
+  };
+
+  std::mutex state_mutex;
+  std::deque<std::size_t> need_queue;
+  // Known before the first build, unlike a "need" line, which can arrive after packs-ready.
+  if (const auto it = by_stem.find(mp7::LowerStem(first_need)); it != by_stem.end())
+  {
+    const std::size_t idx = it->second;
+    const fs::path lib = packs_dir / (all_rels[idx].stem_lower + LibraryExtension());
+    if (done_flags[idx] &&
+        !mp7::CheckOverlayPack(lib, game_dir, all_rels[idx].name, all_rels[idx].has_patched).empty())
+    {
+      done_flags[idx] = false;
+      --done_count;
+    }
+    if (done_flags[idx])
+      emit("pack " + std::to_string(done_count) + " " + std::to_string(all_rels.size()) + " " +
+           all_rels[idx].name);
+    else
+      need_queue.push_back(idx);
+  }
+  std::unordered_set<std::size_t> failed_set;
+  std::atomic<bool> quit_requested{false};
+  std::atomic<bool> preempt_current{false};
+  std::atomic<bool> building_urgent{false};
+  bool background_mode = start_background;
+  SetBackgroundPriority(background_mode);
+
+  CompileRate rate = ReadCompileRate(data_dir);
+  const auto compute_eta = [&](bool bg) -> std::uint64_t {
+    const std::size_t w = bg ? bg_workers : full_workers;
+    double total_sec = 0.0;
+    for (std::size_t i = 0; i < all_rels.size(); ++i)
+    {
+      if (!done_flags[i] && !failed_set.contains(i))
+        total_sec += rate.EstimatePackSeconds(all_rels[i], w);
+    }
+    return static_cast<std::uint64_t>(std::ceil(total_sec));
+  };
+
+  // Stdin reader thread: handles need <rel>, background, full, quit, and EOF.
+  std::thread stdin_thread([&] {
+    std::string line;
+    while (std::getline(std::cin, line))
+    {
+      if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+      std::istringstream in(line);
+      std::string cmd;
+      if (!(in >> cmd))
+        continue;
+      if (cmd == "quit")
+      {
+        quit_requested.store(true);
+        preempt_current.store(true);
+        break;
+      }
+      else if (cmd == "background")
+      {
+        std::uint64_t eta = 0;
+        {
+          const std::lock_guard lock(state_mutex);
+          background_mode = true;
+          if (!building_urgent.load())
+            SetBackgroundPriority(true);
+          eta = compute_eta(true);
+        }
+        emit("eta " + std::to_string(eta));
+      }
+      else if (cmd == "full")
+      {
+        std::uint64_t eta = 0;
+        {
+          const std::lock_guard lock(state_mutex);
+          background_mode = false;
+          SetBackgroundPriority(false);
+          eta = compute_eta(false);
+        }
+        emit("eta " + std::to_string(eta));
+      }
+      else if (cmd == "need")
+      {
+        std::string rel_arg;
+        in >> rel_arg;
+        const std::string key = mp7::LowerStem(rel_arg);
+        const auto it = by_stem.find(key);
+        if (it == by_stem.end())
+        {
+          emit("pack-failed " + rel_arg + " unknown overlay");
+          continue;
+        }
+        const std::size_t idx = it->second;
+        bool already_valid = false;
+        std::size_t cur_done = 0;
+        {
+          const std::lock_guard lock(state_mutex);
+          if (done_flags[idx])
+          {
+            // Verify on-disk pack is not damaged when explicitly requested.
+            const fs::path lib = packs_dir / (all_rels[idx].stem_lower + LibraryExtension());
+            if (mp7::CheckOverlayPack(lib, game_dir, all_rels[idx].name, all_rels[idx].has_patched)
+                    .empty())
+            {
+              already_valid = true;
+              cur_done = done_count;
+            }
+            else
+            {
+              done_flags[idx] = false;
+              if (done_count > 0)
+                --done_count;
+              failed_set.erase(idx);
+              need_queue.push_front(idx);
+              if (!building_urgent.load())
+                preempt_current.store(true);
+            }
+          }
+          else
+          {
+            failed_set.erase(idx);
+            if (std::find(need_queue.begin(), need_queue.end(), idx) == need_queue.end())
+              need_queue.push_front(idx);
+            if (!building_urgent.load())
+              preempt_current.store(true);
+          }
+        }
+        if (already_valid)
+          emit("pack " + std::to_string(cur_done) + " " + std::to_string(all_rels.size()) + " " +
+               all_rels[idx].name);
+      }
+    }
+    // EOF on stdin means quit (also handles parent process death).
+    quit_requested.store(true);
+    preempt_current.store(true);
+  });
+
+#if defined(__APPLE__)
+  // On macOS, also watch for parent exit in case stdin was not a pipe.
+  const pid_t parent_pid = getppid();
+  std::atomic<bool> watch_stop{false};
+  std::thread parent_watch([&] {
+    while (!watch_stop.load() && !quit_requested.load())
+    {
+      if (getppid() != parent_pid)
+      {
+        quit_requested.store(true);
+        preempt_current.store(true);
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+  });
+#endif
+
+  emit("eta " + std::to_string(compute_eta(background_mode)));
+
+  while (!quit_requested.load())
+  {
+    std::size_t idx = all_rels.size();
+    bool is_urgent = false;
+    bool bg = false;
+    {
+      const std::lock_guard lock(state_mutex);
+      while (!need_queue.empty())
+      {
+        const std::size_t cand = need_queue.front();
+        need_queue.pop_front();
+        if (!done_flags[cand])
+        {
+          idx = cand;
+          is_urgent = true;
+          break;
+        }
+      }
+      if (!is_urgent)
+      {
+        while (!normal_queue.empty())
+        {
+          const std::size_t cand = normal_queue.front();
+          normal_queue.pop_front();
+          if (!done_flags[cand] && !failed_set.contains(cand))
+          {
+            idx = cand;
+            break;
+          }
+        }
+      }
+      bg = background_mode;
+      building_urgent.store(is_urgent);
+      preempt_current.store(false);
+    }
+
+    if (idx >= all_rels.size())
+    {
+      emit("packs-ready");
+      RemoveFolder(BuildingDir(data_dir));  // the compiler's cache, hundreds of MB
+      break;
+    }
+
+    const std::size_t workers = is_urgent ? full_workers : (bg ? bg_workers : full_workers);
+    SetBackgroundPriority(!is_urgent && bg);
+
+    std::atomic<bool> pack_cancel{false};
+    // Monitor quit/preemption while BuildSinglePack runs.
+    std::atomic<bool> monitor_stop{false};
+    std::thread monitor([&] {
+      while (!monitor_stop.load())
+      {
+        if (quit_requested.load() || (!is_urgent && preempt_current.load()))
+        {
+          pack_cancel.store(true);
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      }
+    });
+
+    std::string reason;
+    const int rc = BuildSinglePack(kit, *zig_exe, data_dir, game_dir, all_rels[idx], stamps[idx],
+                                   runtime_objs, workers, log_file, &pack_cancel, &rate, &reason);
+    monitor_stop.store(true);
+    monitor.join();
+
+    if (rc == 2)
+    {
+      if (quit_requested.load())
+        break;
+      // Preempted by a `need <rel>`: put this pack back in the normal queue.
+      const std::lock_guard lock(state_mutex);
+      normal_queue.push_front(idx);
+      continue;
+    }
+    if (rc == 0)
+    {
+      std::size_t cur_done = 0;
+      std::uint64_t eta = 0;
+      {
+        const std::lock_guard lock(state_mutex);
+        if (!done_flags[idx])
+        {
+          done_flags[idx] = true;
+          ++done_count;
+        }
+        cur_done = done_count;
+        eta = compute_eta(background_mode);
+      }
+      emit("pack " + std::to_string(cur_done) + " " + std::to_string(all_rels.size()) + " " +
+           all_rels[idx].name);
+      emit("eta " + std::to_string(eta));
+    }
+    else
+    {
+      for (char& c : reason)
+      {
+        if (c == '\n' || c == '\r')
+          c = ' ';
+      }
+      {
+        const std::lock_guard lock(state_mutex);
+        failed_set.insert(idx);
+      }
+      emit("pack-failed " + all_rels[idx].name + " " + (reason.empty() ? "build failed" : reason));
+    }
+  }
+
+#if defined(__APPLE__)
+  watch_stop.store(true);
+  parent_watch.join();
+#endif
+  if (quit_requested.load())
+  {
+    stdin_thread.join();
+    return 0;
+  }
+  // All packs are ready and stdin may still be open: the reader can't be woken, and it uses
+  // this function's variables. Every file is closed by now; the system frees the lock.
+  std::fflush(nullptr);
+  std::_Exit(0);
+}
+
 void PrintUsage()
 {
   std::cerr << "usage: MP7RecompPrepare --data <recompdata-dir> [--game=<disc-or-folder>] [--force] [--skip-recomp]\n"
                "       [--skip-overlays]  don't recompile the overlays (only with MP7_STRICT_SETUP=0)\n"
                "       [--jobs <n>]       compile this many files at once\n"
+               "       MP7RecompPrepare --data <recompdata-dir> --build-packs [--background] [--need <rel>] [--jobs <n>]\n"
+               "                          build missing board and minigame packs (stdin: need/background/full/quit)\n"
+               "       MP7RecompPrepare --data <recompdata-dir> --pack-status [--jobs <n>]\n"
+               "                          print ready/total pack counts and time estimates without compiling\n"
                "       MP7RecompPrepare --game=<extracted folder> --write-overlay-code <empty folder>\n"
                "                          only write the overlays' C code, for tests\n"
                "       Strict by default (no JIT fallback): setup.ok and StaticRecompModules/module.ok\n"
                "       only when everything is native; exit 6 = no compiler, 7 = compile failed,\n"
-               "       8 = no space; Logs/setup.log. MP7_STRICT_SETUP=0: the old JIT fallback (development)\n";
+               "       8 = no space, 9 = pack builder already running; Logs/setup.log.\n"
+               "       MP7_STRICT_SETUP=0: the old JIT fallback (development)\n";
 }
 }  // namespace
 
 int RunSetup(int argc, char** argv)
 {
+  LowerPriority();
   const fs::path exe_dir = ExecutableDirectory(argv[0]);
   fs::path data_dir;
   fs::path source_path;
   bool force = false;
   bool skip_recomp = false;
   bool skip_overlays = false;
+  bool build_packs = false;
+  bool pack_status = false;
+  bool background = false;
+  std::string first_need;
   std::size_t jobs = 0;
   fs::path code_dir;
 
@@ -2119,6 +3189,14 @@ int RunSetup(int argc, char** argv)
       skip_recomp = true;
     else if (arg == "--skip-overlays")
       skip_overlays = true;
+    else if (arg == "--build-packs")
+      build_packs = true;
+    else if (arg == "--pack-status")
+      pack_status = true;
+    else if (arg == "--background")
+      background = true;
+    else if (arg == "--need" && i + 1 < argc)
+      first_need = argv[++i];
     else if (arg == "--jobs" && i + 1 < argc)
       jobs = static_cast<std::size_t>(std::clamp(std::atoi(argv[++i]), 1, 256));
     else if (arg == "--write-overlay-code" && i + 1 < argc)
@@ -2149,6 +3227,10 @@ int RunSetup(int argc, char** argv)
   if (const fs::path abs_data = fs::absolute(data_dir, ec); !ec)
     data_dir = abs_data;
   ec.clear();
+  if (pack_status)
+    return RunPackStatus(exe_dir, data_dir, jobs);
+  if (build_packs)
+    return RunBuildPacks(exe_dir, data_dir, background, jobs, first_need);
   if (!source_path.empty())
   {
     if (const fs::path abs_src = fs::absolute(source_path, ec); !ec)
@@ -2175,6 +3257,15 @@ int RunSetup(int argc, char** argv)
     }
   }
 
+  // The game's pack builder uses the same folders.
+  DataFolderLock folder_lock;
+  if (!folder_lock.Acquire(data_dir))
+  {
+    std::cerr << "Mario Party 7 is still compiling or running with this data folder. Close it and try again.\n";
+    SetupLog("refused: another build uses the data folder");
+    return kExitAlreadyRunning;
+  }
+
   // Clean up any partial extraction left behind by a previously cancelled run.
   const fs::path game_dir = data_dir / "Game";
   const fs::path staging_dir = data_dir / "Game.extracting";
@@ -2183,6 +3274,15 @@ int RunSetup(int argc, char** argv)
   // The same for a build. Older versions used Cache/recomp.
   RemoveFolder(data_dir / "Cache" / "recomp");
   RemoveFolder(BuildingDir(data_dir));
+  // Before 0.3.7 setup downloaded its compiler (330 MB) to Cache/zig; now it is in the release.
+#if defined(_WIN32)
+  const fs::path bundled_zig = exe_dir / "zig" / "zig.exe";
+#else
+  const fs::path bundled_zig = exe_dir / "zig" / "zig";
+#endif
+  if (fs::is_regular_file(bundled_zig, ec))
+    RemoveFolder(data_dir / "Cache" / "zig");
+  ec.clear();
   KillChildrenWithThisProcess();
 
   const auto finish = [&](std::string_view message) {

@@ -61,8 +61,13 @@ public:
 
   void Stop(Host &host) {
     host.CloseMic();
+    const std::lock_guard lock(m_mutex);
     m_samples.clear();
     m_wav.clear();
+  }
+  void ResetTiming(u64 ticks) {
+    m_start_ticks = ticks;
+    m_taken = 0;
   }
 
   // Whole transfer units. The rate is the one of the host's device. Silence comes
@@ -330,6 +335,11 @@ void AddMic(Functions *functions) {
                                        {s_mic.mic_get_current_top, UpdateRing, "MICGetCurrentTop"},
                                        {s_mic.mic_get_samples_left, UpdateRing, "MICGetSamplesLeft"},
                                        {s_mic.mic_get_samples, UpdateRing, "MICGetSamples"}});
+}
+
+void MicOnStateLoad(Host &host) {
+  GetCapture().Stop(host);
+  GetCapture().ResetTiming(host.Ticks());
 }
 
 } // namespace mp7::hle

@@ -227,6 +227,8 @@ EventType* CoreTimingManager::RegisterEvent(const std::string& name, TimedCallba
     if (entry->name == name)
     {
       entry->type.callback = std::move(callback);
+      if (auto* host = Host())
+        host->RegisterEventName(name.c_str(), &RunEvent, &entry->type);
       return &entry->type;
     }
   }
@@ -234,8 +236,11 @@ EventType* CoreTimingManager::RegisterEvent(const std::string& name, TimedCallba
   entry->name = name;
   entry->type.callback = std::move(callback);
   entry->type.name = &entry->name;
+  EventType* type = &entry->type;
   m_events.push_back(std::move(entry));
-  return &m_events.back()->type;
+  if (auto* host = Host())
+    host->RegisterEventName(name.c_str(), &RunEvent, type);
+  return type;
 }
 
 void CoreTimingManager::ScheduleEvent(s64 cycles_into_future, EventType* event_type, u64 userdata,

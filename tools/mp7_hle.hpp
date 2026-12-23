@@ -11,6 +11,7 @@
 #include "mp7_host.hpp"
 
 #include <cstring>
+#include <functional>
 #include <vector>
 
 namespace mp7::hle {
@@ -19,10 +20,23 @@ using host::Host;
 using Functions = std::vector<host::Function>;
 void AddRestart(Functions *functions);  // mp7_hle_restart.cpp
 void AddDisc(Functions *functions);     // mp7_hle_disc.cpp
+// Non-blocking callback invoked when the guest reads a .rel file from disc, so a
+// background pack builder can prioritize it before OSLink.
+void SetRelPrefetchCallback(std::function<void(const char *rel_name)> callback);
 void AddCard(Functions *functions);     // mp7_hle_card.cpp (needs the emulator's card classes)
 void AddPad(Functions *functions);      // mp7_hle_pad.cpp
 void AddMic(Functions *functions);      // mp7_hle_mic.cpp
 void AddTime(Functions *functions);     // mp7_hle_time.cpp
+
+// Save-state hooks for HLE subsystems with host-side state.
+void SaveDiscState(std::vector<u8> &out);
+bool ValidateDiscState(const u8 *data, std::size_t size, std::string *error);
+bool LoadDiscState(Host &host, const u8 *data, std::size_t size, std::string *error);
+void CardOnStateLoad(Host &host, CPUState *cpu);
+void SavePadState(std::vector<u8> &out);
+bool ValidatePadState(const u8 *data, std::size_t size, std::string *error);
+bool LoadPadState(Host &host, const u8 *data, std::size_t size, std::string *error);
+void MicOnStateLoad(Host &host);
 
 // Big-endian values in host memory.
 inline u16 Load16(const u8 *p) { return static_cast<u16>(p[0] << 8 | p[1]); }

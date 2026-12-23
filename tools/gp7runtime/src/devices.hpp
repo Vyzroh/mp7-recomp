@@ -5,8 +5,10 @@
 #pragma once
 
 #include <memory>
+#include <string>
 
 #include "core.hpp"
+#include "gp7runtime/state_io.hpp"
 
 namespace gp7 {
 
@@ -35,5 +37,11 @@ double ViFieldSeconds(const Devices &devices);
 // Big-endian access to a byte array of registers, for the simple windows.
 u64 LoadBig(const u8 *p, u32 size);
 void StoreBig(u8 *p, u64 value, u32 size);
+
+// Save/validate/load all device registers (except ARAM, which is its own 16 MB section).
+void SaveDevicesState(const Devices &devices, StateWriter &out);
+bool ValidateDevicesState(const u8 *data, std::size_t size, std::string *error);
+bool LoadDevicesState(Devices &devices, const u8 *data, std::size_t size, std::string *error);
+u32 DspAramSize(const Devices &devices);
 
 } // namespace gp7

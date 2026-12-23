@@ -6,6 +6,8 @@
 #pragma once
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "gp7runtime/machine.hpp"
 
@@ -33,6 +35,34 @@ public:
   // A VI field shows the frame buffer at `xfb` (guest address).
   virtual void OutputXfb(u32 xfb, u32 width, u32 stride, u32 height) = 0;
   virtual void EndOfField() = 0;
+
+  // Save-state hooks.
+  // FlushGpu waits until any GPU thread has caught up and posted its events.
+  virtual void FlushGpu() {}
+  // 0 = video_null stand-in, 1 = gp7video Null backend, 2 = gp7video GPU backend.
+  virtual u8 StateVideoKind() const { return 0; }
+  // ABI tag for VideoCommon_DoState (0 for video_null).
+  virtual u32 StateAbiTag() const { return 0; }
+  virtual bool SaveState(std::vector<u8> &out, std::string *error) {
+    (void)out;
+    if (error)
+      *error = "video backend does not support save states";
+    return false;
+  }
+  virtual bool ValidateState(const u8 *data, std::size_t size, std::string *error) const {
+    (void)data;
+    (void)size;
+    if (error)
+      *error = "video backend does not support save states";
+    return false;
+  }
+  virtual bool LoadState(const u8 *data, std::size_t size, std::string *error) {
+    (void)data;
+    (void)size;
+    if (error)
+      *error = "video backend does not support save states";
+    return false;
+  }
 };
 
 std::unique_ptr<VideoPort> MakeNullVideo(Machine &machine);

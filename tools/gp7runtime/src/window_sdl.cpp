@@ -93,6 +93,12 @@ public:
           m_screenshot = true;
         } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F10) {
           m_overlay_toggle = true;
+        } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_ESCAPE) {
+          m_escape = true;
+        } else if (!event.key.repeat && event.key.scancode >= SDL_SCANCODE_F1 &&
+                   event.key.scancode <= SDL_SCANCODE_F8) {
+          m_state_slot.slot = static_cast<int>(event.key.scancode - SDL_SCANCODE_F1) + 1;
+          m_state_slot.save = (event.key.mod & SDL_KMOD_SHIFT) != 0;
         }
         break;
       case SDL_EVENT_WINDOW_FOCUS_LOST:
@@ -146,6 +152,13 @@ public:
   bool TakeScreenshotRequest() override { return std::exchange(m_screenshot, false); }
   bool TakeOverlayToggle() override { return std::exchange(m_overlay_toggle, false); }
   bool TakeResized() override { return std::exchange(m_resized, false); }
+  bool TakeEscapePressed() override { return std::exchange(m_escape, false); }
+  void ShowErrorMessage(const std::string &title, const std::string &message) override {
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), message.c_str(), m_window);
+  }
+  StateSlotRequest TakeStateSlotRequest() override {
+    return std::exchange(m_state_slot, StateSlotRequest{});
+  }
 
   GCPadStatus Pad(int port) override {
     GCPadStatus status{};
@@ -187,6 +200,8 @@ private:
   bool m_screenshot = false;
   bool m_overlay_toggle = false;
   bool m_resized = false;
+  bool m_escape = false;
+  StateSlotRequest m_state_slot{};
   std::array<SDL_Gamepad *, 4> m_pads{};  // by GameCube port; null: no pad there
   ControlBindings m_controls;
 };

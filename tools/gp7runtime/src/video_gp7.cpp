@@ -39,6 +39,17 @@ public:
     else
       m_core.Schedule(cycles, callback, context, userdata);
   }
+  void RegisterEventName(const char *name, EventCallback callback, void *context) override {
+    if (!name)
+      return;
+    const std::string_view sv(name);
+    if (sv == "CPInterrupt")
+      m_core.RegisterEventId(event_id::kVideoCpInterrupt, callback, context);
+    else if (sv == "SyncGPUCallback")
+      m_core.RegisterEventId(event_id::kVideoSyncGpu, callback, context);
+    else if (sv == "SetTokenFinish")
+      m_core.RegisterEventId(event_id::kVideoSetTokenFinish, callback, context);
+  }
   void ForceSafePoint() override {}  // the machine checks events after every dispatch
   std::uint64_t GuestTicks() override { return m_core.Cycles(); }
   std::uint32_t TicksPerSecond() override { return Machine::kCyclesPerSecond; }
@@ -139,9 +150,11 @@ public:
       return Core::VideoCounts{counts.swaps, counts.presented, static_cast<std::uint64_t>(counts.shaders)};
     });
     if (gpu_thread) {  // lets the GPU thread sleep when idle, and syncs on idle skip
+      m_core.RegisterEventId(event_id::kSkip, AllowSleep, &m_core);
       m_core.Schedule(Machine::kCyclesPerSecond / 1000, AllowSleep, &m_core, 0);
       m_core.SetIdleHook(SyncOnIdle, nullptr);
     }
+    m_is_null_backend = (backend == "Null");
     return true;
   }
 
@@ -169,6 +182,18 @@ public:
     }
   }
   void EndOfField() override { gp7video::EndOfField(); }
+  void FlushGpu() override { gp7video::FlushGpu(); }
+  u8 StateVideoKind() const override { return m_is_null_backend ? 1 : 2; }
+  u32 StateAbiTag() const override { return gp7video::StateAbiTag(); }
+  bool SaveState(std::vector<u8> &out, std::string *error) override {
+    return gp7video::SaveVideoState(out, error);
+  }
+  bool ValidateState(const u8 *data, std::size_t size, std::string *error) const override {
+    return gp7video::ValidateVideoState(data, size, error);
+  }
+  bool LoadState(const u8 *data, std::size_t size, std::string *error) override {
+    return gp7video::LoadVideoState(data, size, error);
+  }
 
 private:
   static void SyncOnIdle(void *) { gp7video::FlushGpu(); }
@@ -179,6 +204,7 @@ private:
   }
   Core &m_core;
   Gp7VideoHost m_host;
+  bool m_is_null_backend = false;
 };
 
 // The renderer's host for a precompile run: no guest runs, so nothing is scheduled or drawn.

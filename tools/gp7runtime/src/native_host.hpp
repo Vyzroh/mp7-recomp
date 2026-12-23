@@ -86,6 +86,22 @@ public:
     m_core.SetFieldHook(OnField, this);
   }
   void ShutdownAchievements() { m_achievements.Shutdown(); }
+  void MarkCasual(const char *reason) { m_achievements.MarkCasual(reason); }
+
+  // Save-state helpers.
+  void RestoreSram(const std::array<u8, 64> &sram) {
+    m_sram = sram;
+    m_sram_dirty = false;
+  }
+  void OnStateLoaded();
+  void ShowStatusMessage(const std::string &message);
+  void SetStateSlotCallback(std::function<void(int slot, bool save)> cb) {
+    m_state_slot_cb = std::move(cb);
+  }
+  void SetFieldTrigger(std::function<void(u64 field)> cb) {
+    m_field_trigger = std::move(cb);
+    m_core.SetFieldHook(OnField, this);
+  }
 
   u8 *Ram() override { return m_core.Ram(); }
   u32 RamSize() override { return m_core.RamSize(); }
@@ -161,6 +177,7 @@ private:
     EventCallback callback;
   };
   static void OnEvent(void *context, u64, s64);
+  static void OnResetRelease(void *context, u64, s64);
 
   Core &m_core;
   std::deque<Event> m_events;  // stable addresses: each is its own context
@@ -196,6 +213,9 @@ private:
   void (*m_toggle_overlay)() = nullptr;
   std::chrono::steady_clock::time_point m_fps_start;
   u64 m_fps_field = 0;
+  std::chrono::steady_clock::time_point m_status_until{};
+  std::function<void(int slot, bool save)> m_state_slot_cb;
+  std::function<void(u64 field)> m_field_trigger;
   void WindowExtras(u64 field);
   void Automate(u64 field);
   std::unique_ptr<mp7::StartAtCore> m_start_at;

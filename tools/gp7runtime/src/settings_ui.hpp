@@ -1,7 +1,10 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
+
+#include "pack_status.hpp"
 
 namespace gp7 {
 
@@ -39,6 +42,15 @@ struct SettingsScreenOptions {
   std::string shot_name;
   // Demo/screenshot helper: show the "Copied!" state on the Multiplayer tab's Copy invite button.
   bool demo_copied = false;
+  // Optional: path to MP7RecompPrepare (or test fake builder) and data dir for async --pack-status.
+  std::filesystem::path prepare_exe;
+  std::filesystem::path data_dir;
+  int max_pack_jobs = 0;
+  // Demo/screenshot helpers: fixed pack status (skips spawning prepare_exe), open (i) popup,
+  // or open the Multiplayer "compile before multiplayer" modal.
+  std::optional<PackStatus> demo_pack_status;
+  bool demo_info_open = false;
+  bool demo_multiplayer_modal = false;
 };
 
 // Opens a standalone SDL3 + Dear ImGui settings window, lets the player edit

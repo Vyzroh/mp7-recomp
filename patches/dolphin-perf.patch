@@ -1,5 +1,5 @@
 diff --git a/GXRuntime/include/core/cpu.h b/GXRuntime/include/core/cpu.h
-index e242b00259cae86c82cf30cdf93b01122f6fb217..91b9a8be359fe333639a4615ea8c2c862978fb4b 100644
+index e242b00..91b9a8b 100644
 --- a/GXRuntime/include/core/cpu.h
 +++ b/GXRuntime/include/core/cpu.h
 @@ -34,6 +34,12 @@ extern "C" {
@@ -193,7 +193,7 @@ index e242b00259cae86c82cf30cdf93b01122f6fb217..91b9a8be359fe333639a4615ea8c2c86
  void ppc_ecowx(CPUState* cpu, u32 ea, u32 value, u32 cia);
  void ppc_tlbie(CPUState* cpu, u32 ea, u32 cia);
 diff --git a/GXRuntime/include/core/types.h b/GXRuntime/include/core/types.h
-index e3fe16ab80b642ac831a59b2fcd2e1de0bab53f5..cd15212659a12bd5a5297be344222c9d51ce530b 100644
+index e3fe16a..cd15212 100644
 --- a/GXRuntime/include/core/types.h
 +++ b/GXRuntime/include/core/types.h
 @@ -10,6 +10,31 @@
@@ -312,7 +312,7 @@ index e3fe16ab80b642ac831a59b2fcd2e1de0bab53f5..cd15212659a12bd5a5297be344222c9d
      if (exp > 896 || (x & ~0x8000000000000000ull) == 0)
          return (u32)(((x >> 32) & 0xC0000000u) | ((x >> 29) & 0x3FFFFFFFu));
 diff --git a/GXRuntime/src/core/cpu.c b/GXRuntime/src/core/cpu.c
-index 345b9602dd02a9f93d5957ff0a9fbb1a4b4f1598..fca005568ccaf6e684fe76fc6fbc25c3035dbc0d 100644
+index 345b960..fca0055 100644
 --- a/GXRuntime/src/core/cpu.c
 +++ b/GXRuntime/src/core/cpu.c
 @@ -24,7 +24,7 @@
@@ -373,7 +373,7 @@ index 345b9602dd02a9f93d5957ff0a9fbb1a4b4f1598..fca005568ccaf6e684fe76fc6fbc25c3
  unsigned dolrecomp_call_depth = 0;
  
 diff --git a/GXRuntime/src/core/cpu_interpreter_float.c b/GXRuntime/src/core/cpu_interpreter_float.c
-index a73f961a0332c14e5970dbbb8f1028f179433304..972d4c53c3dfe16b9663a3e3b80d19ec2ae5c664 100644
+index a73f961..972d4c5 100644
 --- a/GXRuntime/src/core/cpu_interpreter_float.c
 +++ b/GXRuntime/src/core/cpu_interpreter_float.c
 @@ -1,6 +1,73 @@
@@ -929,7 +929,7 @@ index a73f961a0332c14e5970dbbb8f1028f179433304..972d4c53c3dfe16b9663a3e3b80d19ec
  
  void ppc_ps_sum0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
 diff --git a/Source/Core/Common/DynamicLibrary.cpp b/Source/Core/Common/DynamicLibrary.cpp
-index ca6c17be6dd93d13fccc5389191e2ee41c177ca7..3094fff875b045cd1b7a44d42ccfcf097e7b4faf 100644
+index ca6c17b..3094fff 100644
 --- a/Source/Core/Common/DynamicLibrary.cpp
 +++ b/Source/Core/Common/DynamicLibrary.cpp
 @@ -6,6 +6,7 @@
@@ -952,7 +952,7 @@ index ca6c17be6dd93d13fccc5389191e2ee41c177ca7..3094fff875b045cd1b7a44d42ccfcf09
    m_handle = dlopen(filename, RTLD_NOW);
  #endif
 diff --git a/Source/Core/Core/CMakeLists.txt b/Source/Core/Core/CMakeLists.txt
-index f30654ce5d07c00a821e7e9481b8aad218f2bfd0..59211e46bb1a6bb0389e99e1b053c6be88622a28 100644
+index f30654c..59211e4 100644
 --- a/Source/Core/Core/CMakeLists.txt
 +++ b/Source/Core/Core/CMakeLists.txt
 @@ -615,7 +615,14 @@ add_library(core
@@ -971,7 +971,7 @@ index f30654ce5d07c00a821e7e9481b8aad218f2bfd0..59211e46bb1a6bb0389e99e1b053c6be
    PowerPC/StaticRecomp/StaticRecompLockstep.h
    PowerPC/StaticRecomp/StaticRecompLockstep_Trampolines.cpp
 diff --git a/Source/Core/Core/Config/GraphicsSettings.cpp b/Source/Core/Core/Config/GraphicsSettings.cpp
-index fb7f6a872b8c959d49ba4816ba85f527376d9eae..17ca5d9c0fe9afdccca93bb321b632817b5b0311 100644
+index fb7f6a8..17ca5d9 100644
 --- a/Source/Core/Core/Config/GraphicsSettings.cpp
 +++ b/Source/Core/Core/Config/GraphicsSettings.cpp
 @@ -212,6 +212,8 @@ const Info<u32> GFX_HACK_MISSING_COLOR_VALUE{{System::GFX, "Hacks", "MissingColo
@@ -984,7 +984,7 @@ index fb7f6a872b8c959d49ba4816ba85f527376d9eae..17ca5d9c0fe9afdccca93bb321b63281
  const Info<bool> GFX_HACK_NO_MIPMAPPING{{System::GFX, "Hacks", "NoMipmapping"}, false};
  #endif
 diff --git a/Source/Core/Core/Config/GraphicsSettings.h b/Source/Core/Core/Config/GraphicsSettings.h
-index 831e04422b8db25c6e2dd6d0b27493c358f9cf5f..c25da5ce537b50b1fcb8fa80ce4d1ba461d199b1 100644
+index 831e044..c25da5c 100644
 --- a/Source/Core/Core/Config/GraphicsSettings.h
 +++ b/Source/Core/Core/Config/GraphicsSettings.h
 @@ -183,6 +183,7 @@ extern const Info<bool> GFX_HACK_VERTEX_ROUNDING;
@@ -996,7 +996,7 @@ index 831e04422b8db25c6e2dd6d0b27493c358f9cf5f..c25da5ce537b50b1fcb8fa80ce4d1ba4
  extern const Info<bool> GFX_HACK_NO_MIPMAPPING;
  #endif
 diff --git a/Source/Core/Core/HW/EXI/EXI.cpp b/Source/Core/Core/HW/EXI/EXI.cpp
-index ba3e88f80d24e46125a6609f3f06d2d962ba3c58..1d8bd6cc72bdb691ed88d32f48a7e705e6a869bf 100644
+index ba3e88f..1d8bd6c 100644
 --- a/Source/Core/Core/HW/EXI/EXI.cpp
 +++ b/Source/Core/Core/HW/EXI/EXI.cpp
 @@ -130,7 +130,9 @@ void ExpansionInterfaceManager::Init(const Sram* override_sram)
@@ -1011,7 +1011,7 @@ index ba3e88f80d24e46125a6609f3f06d2d962ba3c58..1d8bd6cc72bdb691ed88d32f48a7e705
      for (u32 i = 0; i < MAX_EXI_CHANNELS; i++)
      {
 diff --git a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp
-index 7bb21ca7b706a9f77314f6f7b046805e7ce6295f..e2074bbe3f76b0c5b72093b1a07d335f3dfc962c 100644
+index 7bb21ca..e2074bb 100644
 --- a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp
 +++ b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.cpp
 @@ -398,6 +398,18 @@ void CEXIIPL::TransferByte(u8& data)
@@ -1046,7 +1046,7 @@ index 7bb21ca7b706a9f77314f6f7b046805e7ce6295f..e2074bbe3f76b0c5b72093b1a07d335f
    {
      ASSERT(!Core::WantsDeterminism());
 diff --git a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h
-index 998362129399f341c27f8bf3be614357a8cbfa99..5cb53d7b03ca59e85f00c1c45977ca1152c9f663 100644
+index 9983621..5cb53d7 100644
 --- a/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h
 +++ b/Source/Core/Core/HW/EXI/EXI_DeviceIPL.h
 @@ -27,6 +27,11 @@ public:
@@ -1062,7 +1062,7 @@ index 998362129399f341c27f8bf3be614357a8cbfa99..5cb53d7b03ca59e85f00c1c45977ca11
  
    static void Descrambler(u8* data, u32 size);
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
-index e3581cc9386ed6e9485993b7f7231f65a0cd239b..326840703d7a28208ca685a3999c69bbd84c7c97 100644
+index e3581cc..3268407 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
 @@ -4,10 +4,12 @@
@@ -1241,7 +1241,7 @@ index e3581cc9386ed6e9485993b7f7231f65a0cd239b..326840703d7a28208ca685a3999c69bb
    if (!m_module)
      return;
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
-index d084fea634a662590dda61faed30b0a1523771bb..ade6856d6733227dd39d5547e2bdf9ec6c6d57b0 100644
+index d084fea..ade6856 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
 @@ -10,10 +10,13 @@
@@ -1335,7 +1335,7 @@ index d084fea634a662590dda61faed30b0a1523771bb..ade6856d6733227dd39d5547e2bdf9ec
    std::unordered_map<u32, u64> m_dispatch_samples;
    u64 m_bursts = 0;          // SyncIn..SyncOut native runs (diagnostic)
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
-index 7b3d845cee6f7173d7a722b9a0232506ef76dd14..7b5a95da3f50feb73558000cb889ca0abd05af24 100644
+index 7b3d845..7b5a95d 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
 @@ -325,9 +325,54 @@ void StaticRecompCore::HookSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia)
@@ -1482,7 +1482,7 @@ index 7b3d845cee6f7173d7a722b9a0232506ef76dd14..7b5a95da3f50feb73558000cb889ca0a
    // behind, so this must execute exactly the instruction at cia via
    // Dolphin's interpreter and hand the register state back.
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
-index d91ec2dc1985c9aaa7e29ff2b99e01120caf4b7e..5cfa4a7a8add30b558706a447c151dbaa103e27d 100644
+index d91ec2d..5cfa4a7 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
 @@ -79,12 +79,19 @@ void StaticRecompCore::Run()
@@ -1559,7 +1559,7 @@ index d91ec2dc1985c9aaa7e29ff2b99e01120caf4b7e..5cfa4a7a8add30b558706a447c151dba
              ++m_fallback_steps;
            } while (!(m_module_active && DispatchableAt(ppc.pc)) &&
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
-index 491c57ef3a471a5d3640334b479b38a43947f045..f122521d748d4d7a75e75591e55f9a713b3eba6e 100644
+index 491c57e..f122521 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
 @@ -220,7 +220,10 @@ bool StaticRecompCore::FastDispatchableAt(u32 address)
@@ -1607,7 +1607,7 @@ index 491c57ef3a471a5d3640334b479b38a43947f045..f122521d748d4d7a75e75591e55f9a71
    {
      m_fallback_jit->GetBlockCache()->InvalidateICache(address, length, false);
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
-index e8d0287008a1e55dd48e408891260573c7fa9808..ddd9fb1b7308bfc6c92093d09d8a10f1064fe215 100644
+index e8d0287..ddd9fb1 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Sync.cpp
 @@ -44,6 +44,16 @@ void StaticRecompCore::AdvanceGuestTimebase(u64 cpu_cycles)
@@ -1659,558 +1659,9 @@ index e8d0287008a1e55dd48e408891260573c7fa9808..ddd9fb1b7308bfc6c92093d09d8a10f1
  }
  
  void StaticRecompCore::PropagateGuestMSR()
-diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
-index 2bed07c23177d38623e2deccc1a79be4db5f8c25..d43d9a01f328fd3713ca40930c88531bcb5282e6 100644
---- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
-+++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
-@@ -64,6 +64,11 @@ void StaticRecompLockstepVerifier::Init()
-                          "lockstep DISABLED (rebuild the module).\n");
-     return;
-   }
-+  if (m_core.m_overlays.IsLoaded())
-+  {
-+    m_set_overlay_journal = reinterpret_cast<SetMemJournalFn>(
-+        m_core.m_overlays.GetSymbol("ppc_set_mem_write_journal"));
-+  }
- 
-   m_lockstep = true;
-   if (const char* s = std::getenv("STATICRECOMP_LOCKSTEP_START"))
-@@ -132,6 +137,8 @@ void StaticRecompLockstepVerifier::Prepare(const CPUState& guest)
-   m_ls_fallback_seen = false;
-   m_ls_journaling = true;
-   m_set_mem_journal(&StaticRecompLockstepVerifier::LsJournalTrampoline, this);
-+  if (m_set_overlay_journal)
-+    m_set_overlay_journal(&StaticRecompLockstepVerifier::LsJournalTrampoline, this);
-   StaticRecompLockstep::g_ram_write_journal = &StaticRecompLockstepVerifier::LsJournalTrampoline;
-   StaticRecompLockstep::g_ram_write_journal_user = this;
-   StaticRecompLockstep::g_lc_write_journal = &StaticRecompLockstepVerifier::LsNativeLcJournalTrampoline;
-@@ -144,6 +151,8 @@ void StaticRecompLockstepVerifier::Verify(const CPUState& guest)
- {
-   m_ls_journaling = false;
-   m_set_mem_journal(nullptr, nullptr);
-+  if (m_set_overlay_journal)
-+    m_set_overlay_journal(nullptr, nullptr);
-   StaticRecompLockstep::g_ram_write_journal = nullptr;
-   StaticRecompLockstep::g_ram_write_journal_user = nullptr;
-   StaticRecompLockstep::g_lc_write_journal = nullptr;
-diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
-index fb544803895b67fc13617fadea993967d0d5e662..4074bc6930bb6e10c4cfe12f615f9f83e30e2d1c 100644
---- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
-+++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
-@@ -157,6 +157,7 @@ private:
-   u64 m_ls_undercharges = 0;      // blocks regs-exact but native undercharged downcount (D3)
-   s64 m_ls_max_undercharge = 0;   // worst per-block cycle deficit observed
-   SetMemJournalFn m_set_mem_journal = nullptr;  // resolved from the module
-+  SetMemJournalFn m_set_overlay_journal = nullptr;  // same, for the overlay library
-   std::unordered_set<u32> m_ls_checked;    // entry PCs already checked (dedupe)
-   std::unordered_set<u32> m_ls_whitelist;  // entry PCs never reported (known-benign)
-   u32 m_ls_trace_pc = 0;  // STATICRECOMP_LOCKSTEP_TRACE: per-instr shadow dump for one entry PC
-diff --git a/Source/Core/DolphinNoGUI/PlatformWin32.cpp b/Source/Core/DolphinNoGUI/PlatformWin32.cpp
-index 3402fdae951b7ae8cde8ef4aab26ec2bb9108c5e..e50ed0df12b05d5fb0dcf684a998db49e3ebbe9e 100644
---- a/Source/Core/DolphinNoGUI/PlatformWin32.cpp
-+++ b/Source/Core/DolphinNoGUI/PlatformWin32.cpp
-@@ -248,6 +248,7 @@ void PlatformWin32::ToggleFullscreen()
-                  monitor.rcMonitor.bottom - monitor.rcMonitor.top,
-                  SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-     m_fullscreen = true;
-+    m_window_fullscreen = true;
-     return;
-   }
- 
-@@ -258,6 +259,7 @@ void PlatformWin32::ToggleFullscreen()
-                m_windowed_rect.bottom - m_windowed_rect.top,
-                SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOZORDER);
-   m_fullscreen = false;
-+  m_window_fullscreen = false;
- }
- 
- bool PlatformWin32::Init()
-@@ -265,9 +267,9 @@ bool PlatformWin32::Init()
-   if (!RegisterRenderWindowClass() || !CreateRenderWindow() || !CreateMenus())
-     return false;
- 
--  // TODO: Enter fullscreen if enabled.
-   if (Config::Get(Config::MAIN_FULLSCREEN))
-   {
-+    ToggleFullscreen();
-     ProcessEvents();
-   }
- 
-@@ -292,8 +294,7 @@ void PlatformWin32::MainLoop()
-     ProcessEvents();
-     UpdateWindowPosition();
- 
--    // TODO: Is this sleep appropriate?
--    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-+    MsgWaitForMultipleObjects(0, nullptr, FALSE, 16, QS_ALLINPUT);
-   }
- }
- 
-diff --git a/Source/Core/VideoCommon/PixelShaderGen.cpp b/Source/Core/VideoCommon/PixelShaderGen.cpp
-index 5ce120e9ff58c164e3dfc5468d9df3680e07ee9a..04a052c5351145fa9813cd533a6d6e834521968a 100644
---- a/Source/Core/VideoCommon/PixelShaderGen.cpp
-+++ b/Source/Core/VideoCommon/PixelShaderGen.cpp
-@@ -544,6 +544,40 @@ uint WrapCoord(int coord, uint wrap, int size) {{
-     }
-   }
- 
-+  // Indirect texture lookups go through sampleIndTexture. With indirect_texel_center the fast
-+  // path samples a point-sampled indirect map at the centre of the fixed-point cell: uv / size
-+  // alone can land a hair below an exact texel boundary for non-power-of-2 sizes, and nearest
-+  // sampling then picks the previous texel, which the hardware (integer coordinates) never does.
-+  // Linear-filtered lookups keep the plain coordinate.
-+  if (host_config.indirect_texel_center && !host_config.manual_texture_sampling)
-+  {
-+    out.Write("\nint4 sampleIndTexture(uint texmap, in sampler2DArray tex, int2 uv, int layer) {{\n"
-+              "  uint texmode0 = samp_texmode0(texmap);\n"
-+              "  float centre = ({} == 0u && {} == 0u) ? 0.5 : 0.0;\n"
-+              "  float size_s = float(" I_TEXDIMS "[texmap].x * 128);\n"
-+              "  float size_t = float(" I_TEXDIMS "[texmap].y * 128);\n"
-+              "  float3 coords = float3((float(uv.x) + centre) / size_s, (float(uv.y) + centre) / "
-+              "size_t, layer);\n",
-+              BitfieldExtract<&SamplerState::TM0::min_filter>("texmode0"),
-+              BitfieldExtract<&SamplerState::TM0::mag_filter>("texmode0"));
-+    if (!host_config.backend_sampler_lod_bias)
-+    {
-+      out.Write("  float lod_bias = float({}) / 256.0f;\n"
-+                "  return iround(255.0 * texture(tex, coords, lod_bias));\n",
-+                BitfieldExtract<&SamplerState::TM0::lod_bias>("texmode0"));
-+    }
-+    else
-+    {
-+      out.Write("  return iround(255.0 * texture(tex, coords));\n");
-+    }
-+    out.Write("}}\n");
-+  }
-+  else
-+  {
-+    out.Write("\n#define sampleIndTexture(texmap, tex, uv, layer) sampleTexture(texmap, tex, uv, "
-+              "layer)\n");
-+  }
-+
-   out.Write("\nint4 sampleTexture(uint texmap, in sampler2DArray tex, int2 uv, int layer) {{\n");
- 
-   if (!host_config.manual_texture_sampling)
-@@ -768,6 +802,8 @@ ShaderCode GeneratePixelShaderCode(APIType api_type, const ShaderHostConfig& hos
- 
-   out.Write("\n#define sampleTextureWrapper(texmap, uv, layer) "
-             "sampleTexture(texmap, samp[texmap], uv, layer)\n");
-+  out.Write("#define sampleIndTextureWrapper(texmap, uv, layer) "
-+            "sampleIndTexture(texmap, samp[texmap], uv, layer)\n");
- 
-   if (uid_data->ztest == EmulatedZ::ForcedEarly)
-   {
-@@ -1990,7 +2026,7 @@ void WriteFragmentBody(APIType api_type, const ShaderHostConfig& host_config,
-       out.Write("\ttempcoord = fixpoint_uv{} >> " I_INDTEXSCALE "[{}].{};\n", texcoord, i / 2,
-                 (i & 1) ? "zw" : "xy");
- 
--      out.Write("\tint3 iindtex{0} = sampleTextureWrapper({1}u, tempcoord, layer).abg;\n", i,
-+      out.Write("\tint3 iindtex{0} = sampleIndTextureWrapper({1}u, tempcoord, layer).abg;\n", i,
-                 texmap);
-     }
-   }
-diff --git a/Source/Core/VideoCommon/ShaderCache.cpp b/Source/Core/VideoCommon/ShaderCache.cpp
-index 565e4f42f8d641858b755cda66e3a0633c0d7c9a..ec00aa62ad756c47e5fbbc50d88dec27ace5baed 100644
---- a/Source/Core/VideoCommon/ShaderCache.cpp
-+++ b/Source/Core/VideoCommon/ShaderCache.cpp
-@@ -3,6 +3,10 @@
- 
- #include "VideoCommon/ShaderCache.h"
- 
-+#include <chrono>
-+#include <cstdio>
-+#include <cstdlib>
-+#include <functional>
- #include <utility>
- 
- #include <fmt/format.h>
-@@ -31,6 +35,53 @@ std::unique_ptr<VideoCommon::ShaderCache> g_shader_cache;
- 
- namespace VideoCommon
- {
-+namespace
-+{
-+// GP7_SHADER_TIMING=1: prints every synchronous shader/pipeline creation on the video thread that
-+// takes 1 ms or more (label, ms). Off: one cached getenv check per call.
-+struct SyncCreateTimer
-+{
-+  explicit SyncCreateTimer(const char* label_) : label(label_)
-+  {
-+    if (Enabled())
-+      start = std::chrono::steady_clock::now();
-+  }
-+  ~SyncCreateTimer()
-+  {
-+    if (!Enabled())
-+      return;
-+    const double ms =
-+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-+    if (ms >= 1.0)
-+      std::fprintf(stderr, "[shader-sync] %s %.1f ms\n", label, ms);
-+  }
-+  static bool Enabled()
-+  {
-+    static const bool on = [] {
-+      const char* v = std::getenv("GP7_SHADER_TIMING");
-+      return v && *v && *v != '0';
-+    }();
-+    return on;
-+  }
-+  const char* label;
-+  std::chrono::steady_clock::time_point start{};
-+};
-+}  // namespace
-+
-+// gp7: progress of WaitForAsyncCompiler for a precompile run without a window (completed, total).
-+// When set, it replaces the ImGui "Compiling shaders" screen. Set by tools/gp7video.
-+std::function<void(size_t, size_t)> g_gp7_shader_progress;
-+
-+// gp7: the list of uber pipelines the game used ({GameID}.uberuidcache next to the .uidcache).
-+// Dolphin precompiles uber pipelines only for a dummy vertex format and fixed render states, so
-+// every real one is created on the video thread at its first draw; with a cold driver cache that
-+// takes 100-200 ms each (a visible stall at scene changes). The list is GPU independent like the
-+// .uidcache, is loaded at start and compiled with the other known pipelines.
-+namespace
-+{
-+constexpr u32 UBER_UID_CACHE_MAGIC = 0x44495555;  // UUID
-+File::IOFile s_uber_uid_cache_file;
-+}  // namespace
- ShaderCache::ShaderCache() : m_api_type{APIType::Nothing}
- {
- }
-@@ -63,6 +114,8 @@ void ShaderCache::InitializeShaderCache()
-   {
-     LoadCaches();
-     LoadPipelineUIDCache();
-+    if (g_ActiveConfig.UsingUberShaders())
-+      LoadUberPipelineUIDCache();
-   }
- 
-   // Queue ubershader precompiling if required.
-@@ -71,6 +124,41 @@ void ShaderCache::InitializeShaderCache()
- 
-   // Compile all known UIDs.
-   CompileMissingPipelines();
-+
-+  // gp7: the GPU texture decoders are compiled from source at their first use (they have no
-+  // disk cache), 2-10 ms each on the video thread, several at once when a scene loads; make
-+  // them all here, while the async compiler works on the pipelines.
-+  if (g_ActiveConfig.UseGPUTextureDecoding())
-+  {
-+    const auto start = std::chrono::steady_clock::now();
-+    size_t count = 0;
-+    for (const TextureFormat format :
-+         {TextureFormat::I4, TextureFormat::I8, TextureFormat::IA4, TextureFormat::IA8,
-+          TextureFormat::RGB565, TextureFormat::RGB5A3, TextureFormat::RGBA8, TextureFormat::C4,
-+          TextureFormat::C8, TextureFormat::C14X2, TextureFormat::CMPR})
-+    {
-+      const auto* info = TextureConversionShaderTiled::GetDecodingShaderInfo(format);
-+      if (!info)
-+        continue;
-+      if (info->palette_size == 0)
-+      {
-+        count += GetTextureDecodingShader(format, std::nullopt) != nullptr;
-+        continue;
-+      }
-+      for (const TLUTFormat palette : {TLUTFormat::IA8, TLUTFormat::RGB565, TLUTFormat::RGB5A3})
-+        count += GetTextureDecodingShader(format, palette) != nullptr;
-+    }
-+    INFO_LOG_FMT(VIDEO, "Compiled {} texture decoding shaders in {} ms", count,
-+                 std::chrono::duration_cast<std::chrono::milliseconds>(
-+                     std::chrono::steady_clock::now() - start)
-+                     .count());
-+    if (SyncCreateTimer::Enabled())
-+      std::fprintf(stderr, "[shader-sync] startup: %zu texture decoding shaders %.1f ms\n", count,
-+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
-+                                                             start)
-+                       .count());
-+  }
-+
-   if (g_ActiveConfig.bWaitForShadersBeforeStarting)
-     WaitForAsyncCompiler();
- 
-@@ -125,6 +213,7 @@ const AbstractPipeline* ShaderCache::GetPipelineForUid(const GXPipelineUid& uid)
-   auto it = m_gx_pipeline_cache.find(uid);
-   if (it != m_gx_pipeline_cache.end() && !it->second.second)
-     return it->second.first.get();
-+  SyncCreateTimer sync_timer("specialized pipeline (sync)");
- 
-   const bool exists_in_cache = it != m_gx_pipeline_cache.end();
-   std::unique_ptr<AbstractPipeline> pipeline;
-@@ -158,11 +247,14 @@ const AbstractPipeline* ShaderCache::GetUberPipelineForUid(const GXUberPipelineU
-   auto it = m_gx_uber_pipeline_cache.find(uid);
-   if (it != m_gx_uber_pipeline_cache.end() && !it->second.second)
-     return it->second.first.get();
--
-+  SyncCreateTimer sync_timer("uber pipeline (sync)");
-+  const bool exists_in_cache = it != m_gx_uber_pipeline_cache.end();
-   std::unique_ptr<AbstractPipeline> pipeline;
-   std::optional<AbstractPipelineConfig> pipeline_config = GetGXPipelineConfig(uid);
-   if (pipeline_config)
-     pipeline = g_gfx->CreatePipeline(*pipeline_config);
-+  if (g_ActiveConfig.bShaderCache && !exists_in_cache)
-+    AppendGXUberPipelineUID(uid);
-   return InsertGXUberPipeline(uid, std::move(pipeline));
- }
- 
-@@ -193,16 +285,21 @@ void ShaderCache::WaitForAsyncCompiler()
-     g_presenter->Present();
-   };
- 
-+  const bool headless_progress = static_cast<bool>(g_gp7_shader_progress);
-   while (running &&
-          (m_async_shader_compiler->HasPendingWork() || m_async_shader_compiler->HasCompletedWork()))
-   {
--    running = m_async_shader_compiler->WaitUntilCompletion(update_ui_progress);
-+    if (headless_progress)
-+      running = m_async_shader_compiler->WaitUntilCompletion(g_gp7_shader_progress);
-+    else
-+      running = m_async_shader_compiler->WaitUntilCompletion(update_ui_progress);
- 
-     m_async_shader_compiler->RetrieveWorkItems();
-   }
- 
-   // An extra Present to clear the screen
--  g_presenter->Present();
-+  if (!headless_progress)
-+    g_presenter->Present();
- }
- 
- template <typename SerializedUidType, typename UidType>
-@@ -869,6 +966,65 @@ void ShaderCache::ClosePipelineUIDCache()
- {
-   // This is left as a method in case we need to append extra data to the file in the future.
-   m_gx_pipeline_uid_cache_file.Close();
-+  s_uber_uid_cache_file.Close();
-+}
-+
-+void ShaderCache::LoadUberPipelineUIDCache()
-+{
-+  constexpr size_t header_size = sizeof(u32) + sizeof(u32);
-+  const std::string filename =
-+      File::GetUserPath(D_CACHE_IDX) + SConfig::GetInstance().GetGameID() + ".uberuidcache";
-+  size_t loaded = 0;
-+  s_uber_uid_cache_file.Close();
-+  if (s_uber_uid_cache_file.Open(filename, "rb+"))
-+  {
-+    u32 magic = 0, version = 0;
-+    bool valid = s_uber_uid_cache_file.ReadBytes(&magic, sizeof(magic)) &&
-+                 s_uber_uid_cache_file.ReadBytes(&version, sizeof(version)) &&
-+                 magic == UBER_UID_CACHE_MAGIC && version == GX_PIPELINE_UID_VERSION;
-+    const u64 size = valid ? s_uber_uid_cache_file.GetSize() : 0;
-+    const size_t count = valid ? static_cast<size_t>(size - header_size) /
-+                                     sizeof(SerializedGXUberPipelineUid) :
-+                                 0;
-+    // A torn last record (the program stopped while writing) is dropped by the seek below.
-+    for (size_t i = 0; valid && i < count; i++)
-+    {
-+      SerializedGXUberPipelineUid serialized;
-+      if (!s_uber_uid_cache_file.ReadBytes(&serialized, sizeof(serialized)))
-+      {
-+        valid = false;
-+        break;
-+      }
-+      GXUberPipelineUid uid;
-+      UnserializePipelineUid(serialized, uid);
-+      if (!m_gx_uber_pipeline_cache.contains(uid))
-+      {
-+        m_gx_uber_pipeline_cache[uid].second = false;  // compiled by CompileMissingPipelines
-+        loaded++;
-+      }
-+    }
-+    if (valid)
-+      valid = s_uber_uid_cache_file.Seek(header_size + count * sizeof(SerializedGXUberPipelineUid),
-+                                         File::SeekOrigin::Begin);
-+    if (!valid)
-+      s_uber_uid_cache_file.Close();
-+  }
-+  if (!s_uber_uid_cache_file.IsOpen() && s_uber_uid_cache_file.Open(filename, "wb"))
-+  {
-+    s_uber_uid_cache_file.WriteBytes(&UBER_UID_CACHE_MAGIC, sizeof(UBER_UID_CACHE_MAGIC));
-+    s_uber_uid_cache_file.WriteBytes(&GX_PIPELINE_UID_VERSION, sizeof(GX_PIPELINE_UID_VERSION));
-+  }
-+  INFO_LOG_FMT(VIDEO, "Read {} uber pipeline UIDs from {}", loaded, filename);
-+}
-+
-+void ShaderCache::AppendGXUberPipelineUID(const GXUberPipelineUid& config)
-+{
-+  if (!s_uber_uid_cache_file.IsOpen())
-+    return;
-+  SerializedGXUberPipelineUid disk_uid;
-+  SerializePipelineUid(config, disk_uid);
-+  if (!s_uber_uid_cache_file.WriteBytes(&disk_uid, sizeof(disk_uid)))
-+    s_uber_uid_cache_file.Close();
- }
- 
- void ShaderCache::AddSerializedGXPipelineUID(const SerializedGXPipelineUid& uid)
-@@ -1265,6 +1421,7 @@ ShaderCache::GetEFBCopyToVRAMPipeline(const TextureConversionShaderGen::TCShader
-   auto iter = m_efb_copy_to_vram_pipelines.find(uid);
-   if (iter != m_efb_copy_to_vram_pipelines.end())
-     return iter->second.get();
-+  SyncCreateTimer sync_timer("EFB copy to VRAM pipeline");
- 
-   auto shader_code = TextureConversionShaderGen::GeneratePixelShader(m_api_type, uid.GetUidData());
-   auto shader = g_gfx->CreateShaderFromSource(
-@@ -1296,6 +1453,7 @@ const AbstractPipeline* ShaderCache::GetEFBCopyToRAMPipeline(const EFBCopyParams
-   auto iter = m_efb_copy_to_ram_pipelines.find(uid);
-   if (iter != m_efb_copy_to_ram_pipelines.end())
-     return iter->second.get();
-+  SyncCreateTimer sync_timer("EFB copy to RAM pipeline");
- 
-   const std::string shader_code =
-       TextureConversionShaderTiled::GenerateEncodingShader(uid, m_api_type);
-@@ -1416,6 +1574,7 @@ const AbstractPipeline* ShaderCache::GetTextureReinterpretPipeline(TextureFormat
- 
-   if (!inserted)
-     return iter->second.get();
-+  SyncCreateTimer sync_timer("texture reinterpret pipeline");
- 
-   std::string shader_source =
-       FramebufferShaderGen::GenerateTextureReinterpretShader(from_format, to_format);
-@@ -1451,6 +1610,7 @@ ShaderCache::GetTextureDecodingShader(TextureFormat format,
-   const auto [iter, inserted] = m_texture_decoding_shaders.emplace(key, nullptr);
-   if (!inserted)
-     return iter->second.get();
-+  SyncCreateTimer sync_timer("texture decoding compute shader");
- 
-   const std::string shader_source =
-       TextureConversionShaderTiled::GenerateDecodingShader(format, palette_format, APIType::OpenGL);
-diff --git a/Source/Core/VideoCommon/ShaderCache.h b/Source/Core/VideoCommon/ShaderCache.h
-index c76f7dac16df3f136e72317f6c6450e99e13656d..294a39bc4c106b65236d4e4e9b22427633fcc5c7 100644
---- a/Source/Core/VideoCommon/ShaderCache.h
-+++ b/Source/Core/VideoCommon/ShaderCache.h
-@@ -122,6 +122,9 @@ private:
-   void ClearCaches();
-   void LoadPipelineUIDCache();
-   void ClosePipelineUIDCache();
-+  // gp7: the uber pipeline UID list ({GameID}.uberuidcache), see ShaderCache.cpp.
-+  void LoadUberPipelineUIDCache();
-+  void AppendGXUberPipelineUID(const GXUberPipelineUid& config);
-   void CompileMissingPipelines();
-   void QueueUberShaderPipelines();
-   bool CompileSharedPipelines();
-diff --git a/Source/Core/VideoCommon/ShaderGenCommon.cpp b/Source/Core/VideoCommon/ShaderGenCommon.cpp
-index 8ad1269d96438f91ed252a2acb441d492b724d5c..6aa3ec898ca57ea8e07b0e3ec4e81097711a495e 100644
---- a/Source/Core/VideoCommon/ShaderGenCommon.cpp
-+++ b/Source/Core/VideoCommon/ShaderGenCommon.cpp
-@@ -45,6 +45,7 @@ ShaderHostConfig ShaderHostConfig::GetCurrent()
-   bits.backend_dynamic_vertex_loader = g_backend_info.bSupportsDynamicVertexLoader;
-   bits.backend_vs_point_line_expand = g_ActiveConfig.UseVSForLinePointExpand();
-   bits.backend_gl_layer_in_fs = g_backend_info.bSupportsGLLayerInFS;
-+  bits.indirect_texel_center = g_ActiveConfig.bIndirectTexelCenter && g_ActiveConfig.bFastTextureSampling;
-   return bits;
- }
- 
-diff --git a/Source/Core/VideoCommon/ShaderGenCommon.h b/Source/Core/VideoCommon/ShaderGenCommon.h
-index 7d2c80f086378b93751a6fc32542fe91023a58e9..8bc2cfa313ae31c37e6466292b9fa33b33d54427 100644
---- a/Source/Core/VideoCommon/ShaderGenCommon.h
-+++ b/Source/Core/VideoCommon/ShaderGenCommon.h
-@@ -179,6 +179,7 @@ union ShaderHostConfig
-   BitField<27, 1, bool, u32> backend_dynamic_vertex_loader;
-   BitField<28, 1, bool, u32> backend_vs_point_line_expand;
-   BitField<29, 1, bool, u32> backend_gl_layer_in_fs;
-+  BitField<30, 1, bool, u32> indirect_texel_center;
- 
-   static ShaderHostConfig GetCurrent();
- };
-diff --git a/Source/Core/VideoCommon/UberShaderPixel.cpp b/Source/Core/VideoCommon/UberShaderPixel.cpp
-index 3370f878adc20f96b53a30ccaee3e152893d3408..fd7593979b50e2c2e66ed7981f96b385c382d306 100644
---- a/Source/Core/VideoCommon/UberShaderPixel.cpp
-+++ b/Source/Core/VideoCommon/UberShaderPixel.cpp
-@@ -307,6 +307,9 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
-     out.Write("int4 sampleTextureWrapper(uint texmap, int2 uv, int layer) {{\n");
-     out.Write("  return sampleTexture(texmap, samp[texmap], uv, layer);\n");
-     out.Write("}}\n\n");
-+    out.Write("int4 sampleIndTextureWrapper(uint texmap, int2 uv, int layer) {{\n");
-+    out.Write("  return sampleIndTexture(texmap, samp[texmap], uv, layer);\n");
-+    out.Write("}}\n\n");
-   }
-   else
-   {
-@@ -322,6 +325,14 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
-     }
-     out.Write("  }}\n"
-               "}}\n\n");
-+    out.Write("int4 sampleIndTextureWrapper(uint sampler_num, int2 uv, int layer) {{\n"
-+              "  switch(sampler_num) {{\n");
-+    for (int i = 0; i < 8; i++)
-+    {
-+      out.Write("  case {0}u: return sampleIndTexture({0}u, samp[{0}u], uv, layer);\n", i);
-+    }
-+    out.Write("  }}\n"
-+              "}}\n\n");
-   }
- 
-   // ======================
-@@ -373,7 +384,7 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
-               "  else\n"
-               "    fixedPoint_uv = fixedPoint_uv >> " I_INDTEXSCALE "[{} >> 1].zw;\n"
-               "\n"
--              "  {} = sampleTextureWrapper(texmap, fixedPoint_uv, layer).abg;\n"
-+              "  {} = sampleIndTextureWrapper(texmap, fixedPoint_uv, layer).abg;\n"
-               "}}\n",
-               in_index_name, in_index_name, in_index_name, in_index_name, out_var_name);
-   };
-diff --git a/Source/Core/VideoCommon/VideoConfig.cpp b/Source/Core/VideoCommon/VideoConfig.cpp
-index a6193853f646b5eb664af1d92369515002b8b43e..6e81eb8aa81cacfa5d6f1d052250379934a5e0b9 100644
---- a/Source/Core/VideoCommon/VideoConfig.cpp
-+++ b/Source/Core/VideoCommon/VideoConfig.cpp
-@@ -191,6 +191,7 @@ void VideoConfig::Refresh()
-   iEFBAccessTileSize = Config::Get(Config::GFX_HACK_EFB_ACCESS_TILE_SIZE);
-   iMissingColorValue = Config::Get(Config::GFX_HACK_MISSING_COLOR_VALUE);
-   bFastTextureSampling = Config::Get(Config::GFX_HACK_FAST_TEXTURE_SAMPLING);
-+  bIndirectTexelCenter = Config::Get(Config::GFX_HACK_INDIRECT_TEXEL_CENTER);
- #ifdef __APPLE__
-   bNoMipmapping = Config::Get(Config::GFX_HACK_NO_MIPMAPPING);
- #endif
-diff --git a/Source/Core/VideoCommon/VideoConfig.h b/Source/Core/VideoCommon/VideoConfig.h
-index ec06f4a606dc9db6c023622d4d790398b7f7f673..862dcf9a917f590c190609f83a0d7af0768aabc7 100644
---- a/Source/Core/VideoCommon/VideoConfig.h
-+++ b/Source/Core/VideoCommon/VideoConfig.h
-@@ -309,6 +309,10 @@ struct VideoConfig final
-   int iSaveTargetId = 0;  // TODO: Should be dropped
-   u32 iMissingColorValue = 0;
-   bool bFastTextureSampling = false;
-+  // Sample indirect textures at the centre of the 1/128-texel fixed-point cell instead of its
-+  // edge, so an integer coordinate on a texel boundary cannot round to the previous texel when
-+  // it is normalised by a non-power-of-2 size (fast texture sampling only).
-+  bool bIndirectTexelCenter = false;
- #ifdef __APPLE__
-   bool bNoMipmapping = false;  // Used by macOS fifoci to work around an M1 bug
- #endif
-diff --git a/module-template/CMakeLists.txt b/module-template/CMakeLists.txt
-index dac92e812dfb9b31a02fb524f045f4748c9107c4..dae9e46cbca049339978fbe09f84719f3bb3df50 100644
---- a/module-template/CMakeLists.txt
-+++ b/module-template/CMakeLists.txt
-@@ -172,3 +172,12 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
-   target_compile_options(${MODULE_NAME} PRIVATE
-     -O${RECOMPCORE_MODULE_OPT_LEVEL} -ffp-contract=off -fno-fast-math)
- endif()
-+
-+# Optional CPU target for the module, e.g. "native" (this PC; the module is then not portable
-+# to older CPUs). Guest results must not depend on it: -ffp-contract=off above stops the
-+# compiler from fusing multiply-adds, and only the explicit PowerPC fused-op helpers use FMA.
-+set(RECOMPCORE_MODULE_MARCH "" CACHE STRING
-+    "-march= value for the module's translation units (empty: baseline)")
-+if(RECOMPCORE_MODULE_MARCH AND NOT MSVC)
-+  target_compile_options(${MODULE_NAME} PRIVATE -march=${RECOMPCORE_MODULE_MARCH})
-+endif()
-diff --git a/module-template/module.exports b/module-template/module.exports
-index 6a4e9cad0513d03a116ae71c91090c2a0f7d0b2b..2d3e0ff17e9182d2d2b6f2e7c378b293cd6b379c 100644
---- a/module-template/module.exports
-+++ b/module-template/module.exports
-@@ -8,6 +8,8 @@
-        already (GXRuntime marks it visibility("default")); only this version
-        script was hiding it on Linux. */
-     ppc_set_mem_write_journal;
-+    ppc_set_hle_hook;
-+    ppc_set_gather_pipe;
-   local:
-     *;
- };
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..4ba2658d21e75e732da265be8cbaf4c7636ae441
+index 0000000..4ba2658
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.cpp
 @@ -0,0 +1,288 @@
@@ -2504,7 +1955,7 @@ index 0000000000000000000000000000000000000000..4ba2658d21e75e732da265be8cbaf4c7
 +}
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a87eaf0765aacde343afc24dfe6d60a9d005880
+index 0000000..5a87eaf
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCoverage.h
 @@ -0,0 +1,87 @@
@@ -2597,7 +2048,7 @@ index 0000000000000000000000000000000000000000..5a87eaf0765aacde343afc24dfe6d60a
 +};
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..e64514ba5402b15de9fd68cd2d9e05082aef6e34
+index 0000000..e64514b
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.cpp
 @@ -0,0 +1,36 @@
@@ -2639,7 +2090,7 @@ index 0000000000000000000000000000000000000000..e64514ba5402b15de9fd68cd2d9e0508
 +}
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..7405cb3ea37f8a7ec3db3008821032965d0ed9c9
+index 0000000..7405cb3
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompHle.h
 @@ -0,0 +1,38 @@
@@ -2681,12 +2132,58 @@ index 0000000000000000000000000000000000000000..7405cb3ea37f8a7ec3db300882103296
 +  static inline Hook s_hook = nullptr;
 +  static inline void (*s_print_stats)() = nullptr;
 +};
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
+index 2bed07c..d43d9a0 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
+@@ -64,6 +64,11 @@ void StaticRecompLockstepVerifier::Init()
+                          "lockstep DISABLED (rebuild the module).\n");
+     return;
+   }
++  if (m_core.m_overlays.IsLoaded())
++  {
++    m_set_overlay_journal = reinterpret_cast<SetMemJournalFn>(
++        m_core.m_overlays.GetSymbol("ppc_set_mem_write_journal"));
++  }
+ 
+   m_lockstep = true;
+   if (const char* s = std::getenv("STATICRECOMP_LOCKSTEP_START"))
+@@ -132,6 +137,8 @@ void StaticRecompLockstepVerifier::Prepare(const CPUState& guest)
+   m_ls_fallback_seen = false;
+   m_ls_journaling = true;
+   m_set_mem_journal(&StaticRecompLockstepVerifier::LsJournalTrampoline, this);
++  if (m_set_overlay_journal)
++    m_set_overlay_journal(&StaticRecompLockstepVerifier::LsJournalTrampoline, this);
+   StaticRecompLockstep::g_ram_write_journal = &StaticRecompLockstepVerifier::LsJournalTrampoline;
+   StaticRecompLockstep::g_ram_write_journal_user = this;
+   StaticRecompLockstep::g_lc_write_journal = &StaticRecompLockstepVerifier::LsNativeLcJournalTrampoline;
+@@ -144,6 +151,8 @@ void StaticRecompLockstepVerifier::Verify(const CPUState& guest)
+ {
+   m_ls_journaling = false;
+   m_set_mem_journal(nullptr, nullptr);
++  if (m_set_overlay_journal)
++    m_set_overlay_journal(nullptr, nullptr);
+   StaticRecompLockstep::g_ram_write_journal = nullptr;
+   StaticRecompLockstep::g_ram_write_journal_user = nullptr;
+   StaticRecompLockstep::g_lc_write_journal = nullptr;
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
+index fb54480..4074bc6 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.h
+@@ -157,6 +157,7 @@ private:
+   u64 m_ls_undercharges = 0;      // blocks regs-exact but native undercharged downcount (D3)
+   s64 m_ls_max_undercharge = 0;   // worst per-block cycle deficit observed
+   SetMemJournalFn m_set_mem_journal = nullptr;  // resolved from the module
++  SetMemJournalFn m_set_overlay_journal = nullptr;  // same, for the overlay library
+   std::unordered_set<u32> m_ls_checked;    // entry PCs already checked (dedupe)
+   std::unordered_set<u32> m_ls_whitelist;  // entry PCs never reported (known-benign)
+   u32 m_ls_trace_pc = 0;  // STATICRECOMP_LOCKSTEP_TRACE: per-instr shadow dump for one entry PC
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..57768cb5f3080a0f0a36b35d1384306f2de4ca28
+index 0000000..56db658
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlayABI.h
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,170 @@
 +// RecompCore: ABI of a library with recompiled REL modules (overlays).
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +//
@@ -2703,7 +2200,9 @@ index 0000000000000000000000000000000000000000..57768cb5f3080a0f0a36b35d1384306f
 +extern "C" {
 +#endif
 +
-+#define STATICRECOMP_OVERLAY_ABI_VERSION 1u
++#define STATICRECOMP_OVERLAY_ABI_VERSION 2u
++
++typedef void (*StaticRecompChunkFn)(CPUState* ctx);
 +
 +// One relocated field in the code section. target_section 0 means that addend
 +// is an address in the main executable.
@@ -2723,7 +2222,7 @@ index 0000000000000000000000000000000000000000..57768cb5f3080a0f0a36b35d1384306f
 +  u32 first_reloc;
 +  u32 num_relocs;
 +  u64 hash;  // FNV-1a 64 of the code, with the relocated bits cleared
-+  void (*function)(CPUState* ctx);
++  StaticRecompChunkFn function;  // NULL in an index library; supplied by the REL's pack
 +} StaticRecompOverlayChunk;
 +
 +typedef struct StaticRecompOverlay
@@ -2824,6 +2323,32 @@ index 0000000000000000000000000000000000000000..57768cb5f3080a0f0a36b35d1384306f
 +typedef const StaticRecompPatchSets* (*StaticRecompGetPatchSetsFn)(void);
 +#define STATICRECOMP_GET_PATCH_SETS_SYMBOL "staticrecomp_get_patch_sets"
 +
++// Per-REL pack library: holds the compiled functions and section table for one
++// REL (and, if it has one, its patched version). Loaded on demand when the REL
++// is linked and bound once to the index's StaticRecompOverlay entry.
++typedef struct StaticRecompOverlayPackEntry
++{
++  const char* name;                   // matches StaticRecompOverlay::name
++  u32 linked_text;                    // matches StaticRecompOverlay::linked_text
++  u32 num_sections;                   // matches StaticRecompOverlay::num_sections
++  u32* section_table;                 // num_sections entries, written by the chassis
++  const StaticRecompChunkFn* functions;  // num_chunks function pointers
++  u32 num_chunks;                     // matches StaticRecompOverlay::num_chunks
++} StaticRecompOverlayPackEntry;
++
++typedef struct StaticRecompOverlayPack
++{
++  u32 abi_version;      // STATICRECOMP_OVERLAY_ABI_VERSION
++  u32 cpu_abi_version;  // GXRUNTIME_CPU_ABI_VERSION
++  u32 cpu_state_size;   // sizeof(CPUState)
++  char game_id[8];
++  const StaticRecompOverlayPackEntry* entries;
++  u32 num_entries;
++} StaticRecompOverlayPack;
++
++typedef const StaticRecompOverlayPack* (*StaticRecompGetOverlayPackFn)(void);
++#define STATICRECOMP_GET_OVERLAY_PACK_SYMBOL "staticrecomp_get_overlay_pack"
++
 +#ifdef __cplusplus
 +}
 +#endif
@@ -2831,18 +2356,20 @@ index 0000000000000000000000000000000000000000..57768cb5f3080a0f0a36b35d1384306f
 +#endif  // STATICRECOMP_OVERLAY_ABI_H
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d9c23c1c2
+index 0000000..970150e
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
-@@ -0,0 +1,628 @@
+@@ -0,0 +1,809 @@
 +// RecompCore: recompiled REL modules for the StaticRecomp CPU core (opt-in).
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +#include "Core/PowerPC/StaticRecomp/StaticRecompOverlays.h"
 +
 +#include <algorithm>
++#include <cctype>
 +#include <cstdio>
 +#include <cstring>
++#include <filesystem>
 +
 +#include "Common/FileUtil.h"
 +
@@ -2931,6 +2458,25 @@ index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d
 +{
 +  return std::string(reinterpret_cast<const char*>(sizes), count * sizeof(u32));
 +}
++
++std::string BaseRelName(const char* overlay_name)
++{
++  std::string name = overlay_name ? overlay_name : "";
++  constexpr const char* kSuffix = " (patched)";
++  constexpr size_t kSuffixLen = 10;
++  if (name.size() > kSuffixLen &&
++      name.compare(name.size() - kSuffixLen, kSuffixLen, kSuffix) == 0)
++    name.resize(name.size() - kSuffixLen);
++  return name;
++}
++
++std::string PackKey(const std::string& rel_name)
++{
++  std::string stem = std::filesystem::path(rel_name).stem().string();
++  for (char& c : stem)
++    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++  return stem;
++}
 +}  // namespace
 +
 +void StaticRecompOverlays::Configure(std::string library_path)
@@ -2987,9 +2533,19 @@ index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d
 +  {
 +    const StaticRecompRealModeCode& entry = real_mode->entries[i];
 +    if (entry.overlay->num_sections != 3 || entry.overlay->text_section != 1 ||
-+        entry.overlay->num_chunks == 0 || entry.address >= 0x80000000u)
++        entry.overlay->num_chunks == 0 || !entry.overlay->section_table ||
++        !entry.overlay->chunks[0].function || entry.address >= 0x80000000u)
 +      return reject("malformed real-mode code");
 +    AddFixed(entry.overlay, entry.address, entry.value);
++  }
++  m_game_id = desc->game_id;
++  {
++    // Plain text, not std::filesystem: the path is UTF-8 and can hold any letter.
++    const size_t slash = s_library_path.find_last_of("/\\");
++    const size_t dot = s_library_path.find_last_of('.');
++    m_lib_ext = dot == std::string::npos ? "" : s_library_path.substr(dot);
++    m_pack_dir = (slash == std::string::npos ? "" : s_library_path.substr(0, slash + 1)) + "g" +
++                 m_game_id + "_packs";
 +  }
 +  m_library_desc = desc;
 +  Reset();
@@ -2998,10 +2554,139 @@ index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d
 +  return true;
 +}
 +
++void StaticRecompOverlays::ForEachLoadedLibrary(
++    const std::function<void(const Common::DynamicLibrary&, const char*)>& fn) const
++{
++  if (!m_library_desc || !fn)
++    return;
++  fn(m_library, "the overlay library");
++  for (const auto& [key, pack] : m_packs)
++  {
++    if (pack.library && pack.library->IsOpen())
++      fn(*pack.library, pack.rel_name.c_str());
++  }
++}
++
++bool StaticRecompOverlays::LoadPack(const std::string& rel_name, const std::string& key)
++{
++  const std::string path_str = m_pack_dir + "/" + key + m_lib_ext;
++  if (!File::Exists(path_str))
++    return false;
++  auto lib = std::make_unique<Common::DynamicLibrary>();
++  if (!lib->Open(path_str.c_str()))
++  {
++    std::fprintf(stderr, "[overlays] %s: can't open pack %s\n", rel_name.c_str(),
++                 path_str.c_str());
++    return false;
++  }
++  const auto get_pack = reinterpret_cast<StaticRecompGetOverlayPackFn>(
++      lib->GetSymbolAddress(STATICRECOMP_GET_OVERLAY_PACK_SYMBOL));
++  const StaticRecompOverlayPack* desc = get_pack ? get_pack() : nullptr;
++  const char* why = nullptr;
++  if (!desc)
++    why = "no pack table";
++  else if (desc->abi_version != STATICRECOMP_OVERLAY_ABI_VERSION ||
++           desc->cpu_abi_version != GXRUNTIME_CPU_ABI_VERSION ||
++           desc->cpu_state_size != sizeof(CPUState))
++    why = "built for another version";
++  else if (!std::memchr(desc->game_id, '\0', sizeof(desc->game_id)) ||
++           m_game_id != desc->game_id)
++    why = "built for another game";
++  else if (desc->num_entries == 0 || !desc->entries)
++    why = "empty pack";
++  else
++  {
++    for (u32 i = 0; i < desc->num_entries; ++i)
++    {
++      const StaticRecompOverlayPackEntry& e = desc->entries[i];
++      if (!e.name || !e.section_table || !e.functions || e.num_chunks == 0)
++      {
++        why = "malformed pack entry";
++        break;
++      }
++      for (u32 c = 0; c < e.num_chunks; ++c)
++      {
++        if (!e.functions[c])
++        {
++          why = "pack entry has null chunk function";
++          break;
++        }
++      }
++      if (why)
++        break;
++    }
++  }
++  if (why)
++  {
++    std::fprintf(stderr, "[overlays] %s: can't use pack %s: %s\n", rel_name.c_str(),
++                 path_str.c_str(), why);
++    return false;
++  }
++  if (m_on_pack_loaded)
++    m_on_pack_loaded(*lib, rel_name.c_str());
++  LoadedPack loaded;
++  loaded.rel_name = rel_name;
++  loaded.library = std::move(lib);
++  loaded.desc = desc;
++  m_packs.emplace(key, std::move(loaded));
++  ++m_packs_loaded;
++  return true;
++}
++
++bool StaticRecompOverlays::BindOverlay(const StaticRecompOverlay* overlay, u32** section_table,
++                                       const StaticRecompChunkFn** functions)
++{
++  if (overlay->section_table && overlay->chunks[0].function)
++  {
++    *section_table = overlay->section_table;
++    *functions = nullptr;
++    return true;
++  }
++  const std::string rel_name = BaseRelName(overlay->name);
++  const std::string key = PackKey(rel_name);
++  if (m_failed_packs.contains(key))
++    return false;
++  auto it = m_packs.find(key);
++  if (it == m_packs.end())
++  {
++    if (!LoadPack(rel_name, key))
++    {
++      if (m_ensure_pack && m_ensure_pack(rel_name.c_str()))
++        LoadPack(rel_name, key);
++    }
++    it = m_packs.find(key);
++    if (it == m_packs.end())
++    {
++      m_failed_packs.insert(key);
++      std::fprintf(stderr, "[overlays] %s: pack unavailable; not run natively\n",
++                   rel_name.c_str());
++      return false;
++    }
++  }
++  const StaticRecompOverlayPack* pack = it->second.desc;
++  for (u32 i = 0; i < pack->num_entries; ++i)
++  {
++    const StaticRecompOverlayPackEntry& e = pack->entries[i];
++    if (std::strcmp(e.name, overlay->name) == 0 && e.linked_text == overlay->linked_text &&
++        e.num_sections == overlay->num_sections && e.num_chunks == overlay->num_chunks)
++    {
++      *section_table = e.section_table;
++      *functions = e.functions;
++      return true;
++    }
++  }
++  m_failed_packs.insert(key);
++  std::fprintf(stderr, "[overlays] %s: pack does not match index entry \"%s\"\n",
++               rel_name.c_str(), overlay->name);
++  return false;
++}
++
 +void StaticRecompOverlays::AddFixed(const StaticRecompOverlay* overlay, u32 address, u32 value)
 +{
 +  Linked linked;
 +  linked.overlay = overlay;
++  linked.section_table = overlay->section_table;
++  linked.functions = nullptr;
 +  linked.sections = {0, address, value};
 +  linked.text_start = address;
 +  linked.text_end = address + overlay->section_sizes[1];
@@ -3037,7 +2722,12 @@ index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d
 +void StaticRecompOverlays::Unload()
 +{
 +  Reset();
++  m_packs.clear();
++  m_failed_packs.clear();
 +  m_library_desc = nullptr;
++  m_game_id.clear();
++  m_pack_dir.clear();
++  m_lib_ext.clear();
 +  m_by_signature.clear();
 +  m_fixed.clear();
 +  m_fixed_end = 0;
@@ -3049,9 +2739,11 @@ index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d
 +void StaticRecompOverlays::Reset()
 +{
 +  m_linked.clear();
++  m_failed_packs.clear();
 +  for (Linked& code : m_fixed)
 +    std::fill(code.chunk_state.begin(), code.chunk_state.end(), u8{CHUNK_UNVERIFIED});
 +  m_current = nullptr;
++  m_current_fn = nullptr;
 +  m_list_head = 0;
 +  m_text_changed = true;
 +  m_any_changed = true;
@@ -3137,7 +2829,11 @@ index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d
 +  }
 +  if (state != CHUNK_VERIFIED)
 +    return Lookup::Mismatch;
++  StaticRecompChunkFn fn = linked.functions ? linked.functions[index] : chunk->function;
++  if (!fn)
++    return Lookup::None;
 +  m_current = &linked;
++  m_current_fn = fn;
 +  m_current_chunk = index;
 +  m_current_start = linked.text_start + chunk->start;
 +  m_current_size = chunk->end - chunk->start;
@@ -3178,7 +2874,10 @@ index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d
 +        continue;
 +      std::fill(code.chunk_state.begin(), code.chunk_state.end(), u8{CHUNK_UNVERIFIED});
 +      if (m_current == &code)
++      {
 +        m_current = nullptr;
++        m_current_fn = nullptr;
++      }
 +    }
 +  }
 +  for (Linked& linked : m_linked)
@@ -3287,6 +2986,7 @@ index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d
 +  m_text_changed = false;
 +  m_any_changed = false;
 +  m_current = nullptr;
++  m_current_fn = nullptr;
 +  m_list_head = ReadBE32(ram + OS_MODULE_LIST_HEAD);
 +
 +  std::vector<Linked> found;
@@ -3337,10 +3037,14 @@ index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d
 +    if (previous != m_linked.end())
 +    {
 +      // Invalidated chunks are already marked as unverified.
++      linked.section_table = previous->section_table;
++      linked.functions = previous->functions;
 +      linked.chunk_state = std::move(previous->chunk_state);
 +    }
 +    else
 +    {
++      if (!BindOverlay(linked.overlay, &linked.section_table, &linked.functions))
++        continue;
 +      ++m_links;
 +      std::fprintf(stderr, "[overlays] %s linked at 0x%08X\n", linked.overlay->name,
 +                   linked.text_start);
@@ -3457,26 +3161,30 @@ index 0000000000000000000000000000000000000000..99b1ce03c8e4d06bc1ecf716ebcb892d
 +  if (!m_library_desc)
 +    return;
 +  std::fprintf(stderr,
-+               "[overlays] shutdown: native=%llu links=%llu mismatched_chunks=%llu patched=%llu\n",
++               "[overlays] shutdown: native=%llu links=%llu packs=%llu mismatched_chunks=%llu "
++               "patched=%llu\n",
 +               static_cast<unsigned long long>(m_dispatches),
 +               static_cast<unsigned long long>(m_links),
++               static_cast<unsigned long long>(m_packs_loaded),
 +               static_cast<unsigned long long>(m_mismatches),
 +               static_cast<unsigned long long>(m_patches));
 +}
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0cad2925f7
+index 0000000..3f909f9
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,178 @@
 +// RecompCore: recompiled REL modules for the StaticRecomp CPU core (opt-in).
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +#pragma once
 +
 +#include <functional>
++#include <memory>
 +#include <string>
 +#include <unordered_map>
++#include <unordered_set>
 +#include <vector>
 +
 +#include "Common/CommonTypes.h"
@@ -3496,6 +3204,10 @@ index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0c
 +    Mismatch,    // guest code differs from the library
 +  };
 +
++  using EnsurePackCallback = std::function<bool(const char* rel_name)>;
++  using PackLoadedCallback =
++      std::function<void(const Common::DynamicLibrary& library, const char* name)>;
++
 +  // Call before the core starts. An empty path turns the feature off.
 +  static void Configure(std::string library_path);
 +  // Turns on a patch set of the library, also before the core starts. Returns
@@ -3506,6 +3218,20 @@ index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0c
 +  void Unload();
 +  bool IsLoaded() const { return m_library_desc != nullptr; }
 +  void* GetSymbol(const char* name) const { return m_library.GetSymbolAddress(name); }
++  // Called when a linked REL's pack is missing or cannot be loaded. Blocks until
++  // the pack is ready (true) or cannot be built (false).
++  void SetEnsurePackCallback(EnsurePackCallback callback)
++  {
++    m_ensure_pack = std::move(callback);
++  }
++  // Called whenever a pack library is loaded, before any code in it runs.
++  void SetPackLoadedCallback(PackLoadedCallback callback)
++  {
++    m_on_pack_loaded = std::move(callback);
++  }
++  // Calls fn for the index library and every pack library currently loaded.
++  void ForEachLoadedLibrary(
++      const std::function<void(const Common::DynamicLibrary&, const char*)>& fn) const;
 +
 +  // msr has to be the current one: physical addresses count only with
 +  // translation off.
@@ -3519,7 +3245,7 @@ index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0c
 +    ++m_dispatches;
 +    if (m_current->fixed)
 +      FillSectionTable(*m_current);  // copies of a vector share one table
-+    m_current->overlay->chunks[m_current_chunk].function(ctx);
++    m_current_fn(ctx);
 +    return true;
 +  }
 +
@@ -3558,6 +3284,8 @@ index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0c
 +  struct Linked
 +  {
 +    const StaticRecompOverlay* overlay;
++    u32* section_table = nullptr;                 // bound once on link (inline or from pack)
++    const StaticRecompChunkFn* functions = nullptr;  // bound once on link (from pack; nullptr if inline)
 +    std::vector<u32> sections;  // runtime address per section
 +    u32 text_start;
 +    u32 text_end;
@@ -3567,13 +3295,23 @@ index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0c
 +    bool fixed = false;     // not from the guest's list: real-mode code and patches
 +  };
 +
++  struct LoadedPack
++  {
++    std::string rel_name;
++    std::unique_ptr<Common::DynamicLibrary> library;
++    const StaticRecompOverlayPack* desc = nullptr;
++  };
++
 +  static void FillSectionTable(const Linked& linked)
 +  {
-+    u32* const table = linked.overlay->section_table;
++    u32* const table = linked.section_table;
 +    for (size_t i = 1; i < linked.sections.size(); ++i)
 +      table[i] = linked.sections[i];
 +    table[0] = linked.text_start - linked.overlay->linked_text;
 +  }
++  bool LoadPack(const std::string& rel_name, const std::string& key);
++  bool BindOverlay(const StaticRecompOverlay* overlay, u32** section_table,
++                   const StaticRecompChunkFn** functions);
 +  Linked* FindLinked(u32 address);
 +  Lookup FindChunk(Linked& linked, u32 address, const u8* ram, u32 ram_size);
 +  Linked* FindFixed(u32 address, u32 msr);
@@ -3586,6 +3324,13 @@ index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0c
 +
 +  Common::DynamicLibrary m_library;
 +  const StaticRecompOverlayLibrary* m_library_desc = nullptr;
++  std::string m_game_id;
++  std::string m_pack_dir;
++  std::string m_lib_ext;
++  std::unordered_map<std::string, LoadedPack> m_packs;
++  std::unordered_set<std::string> m_failed_packs;
++  EnsurePackCallback m_ensure_pack;
++  PackLoadedCallback m_on_pack_loaded;
 +  std::unordered_map<std::string, const StaticRecompOverlay*> m_by_signature;
 +  std::vector<Linked> m_linked;
 +  // Never changes while the library is loaded, so pointers to it stay valid.
@@ -3595,6 +3340,7 @@ index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0c
 +  std::vector<u8> m_patch_refused;  // per group, so that it is reported once
 +  std::function<void(u32, u32)> m_on_write;
 +  Linked* m_current = nullptr;  // result of the last successful Find
++  StaticRecompChunkFn m_current_fn = nullptr;
 +  u32 m_current_chunk = 0;
 +  u32 m_current_start = 0;  // runtime address of that chunk
 +  u32 m_current_size = 0;
@@ -3605,4 +3351,508 @@ index 0000000000000000000000000000000000000000..e23f78073a25693ae1ccf760cf20ef0c
 +  u64 m_links = 0;
 +  u64 m_mismatches = 0;
 +  u64 m_patches = 0;
++  u64 m_packs_loaded = 0;
 +};
+diff --git a/Source/Core/DolphinNoGUI/PlatformWin32.cpp b/Source/Core/DolphinNoGUI/PlatformWin32.cpp
+index 3402fda..e50ed0d 100644
+--- a/Source/Core/DolphinNoGUI/PlatformWin32.cpp
++++ b/Source/Core/DolphinNoGUI/PlatformWin32.cpp
+@@ -248,6 +248,7 @@ void PlatformWin32::ToggleFullscreen()
+                  monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+                  SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+     m_fullscreen = true;
++    m_window_fullscreen = true;
+     return;
+   }
+ 
+@@ -258,6 +259,7 @@ void PlatformWin32::ToggleFullscreen()
+                m_windowed_rect.bottom - m_windowed_rect.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOZORDER);
+   m_fullscreen = false;
++  m_window_fullscreen = false;
+ }
+ 
+ bool PlatformWin32::Init()
+@@ -265,9 +267,9 @@ bool PlatformWin32::Init()
+   if (!RegisterRenderWindowClass() || !CreateRenderWindow() || !CreateMenus())
+     return false;
+ 
+-  // TODO: Enter fullscreen if enabled.
+   if (Config::Get(Config::MAIN_FULLSCREEN))
+   {
++    ToggleFullscreen();
+     ProcessEvents();
+   }
+ 
+@@ -292,8 +294,7 @@ void PlatformWin32::MainLoop()
+     ProcessEvents();
+     UpdateWindowPosition();
+ 
+-    // TODO: Is this sleep appropriate?
+-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
++    MsgWaitForMultipleObjects(0, nullptr, FALSE, 16, QS_ALLINPUT);
+   }
+ }
+ 
+diff --git a/Source/Core/VideoCommon/PixelShaderGen.cpp b/Source/Core/VideoCommon/PixelShaderGen.cpp
+index 5ce120e..04a052c 100644
+--- a/Source/Core/VideoCommon/PixelShaderGen.cpp
++++ b/Source/Core/VideoCommon/PixelShaderGen.cpp
+@@ -544,6 +544,40 @@ uint WrapCoord(int coord, uint wrap, int size) {{
+     }
+   }
+ 
++  // Indirect texture lookups go through sampleIndTexture. With indirect_texel_center the fast
++  // path samples a point-sampled indirect map at the centre of the fixed-point cell: uv / size
++  // alone can land a hair below an exact texel boundary for non-power-of-2 sizes, and nearest
++  // sampling then picks the previous texel, which the hardware (integer coordinates) never does.
++  // Linear-filtered lookups keep the plain coordinate.
++  if (host_config.indirect_texel_center && !host_config.manual_texture_sampling)
++  {
++    out.Write("\nint4 sampleIndTexture(uint texmap, in sampler2DArray tex, int2 uv, int layer) {{\n"
++              "  uint texmode0 = samp_texmode0(texmap);\n"
++              "  float centre = ({} == 0u && {} == 0u) ? 0.5 : 0.0;\n"
++              "  float size_s = float(" I_TEXDIMS "[texmap].x * 128);\n"
++              "  float size_t = float(" I_TEXDIMS "[texmap].y * 128);\n"
++              "  float3 coords = float3((float(uv.x) + centre) / size_s, (float(uv.y) + centre) / "
++              "size_t, layer);\n",
++              BitfieldExtract<&SamplerState::TM0::min_filter>("texmode0"),
++              BitfieldExtract<&SamplerState::TM0::mag_filter>("texmode0"));
++    if (!host_config.backend_sampler_lod_bias)
++    {
++      out.Write("  float lod_bias = float({}) / 256.0f;\n"
++                "  return iround(255.0 * texture(tex, coords, lod_bias));\n",
++                BitfieldExtract<&SamplerState::TM0::lod_bias>("texmode0"));
++    }
++    else
++    {
++      out.Write("  return iround(255.0 * texture(tex, coords));\n");
++    }
++    out.Write("}}\n");
++  }
++  else
++  {
++    out.Write("\n#define sampleIndTexture(texmap, tex, uv, layer) sampleTexture(texmap, tex, uv, "
++              "layer)\n");
++  }
++
+   out.Write("\nint4 sampleTexture(uint texmap, in sampler2DArray tex, int2 uv, int layer) {{\n");
+ 
+   if (!host_config.manual_texture_sampling)
+@@ -768,6 +802,8 @@ ShaderCode GeneratePixelShaderCode(APIType api_type, const ShaderHostConfig& hos
+ 
+   out.Write("\n#define sampleTextureWrapper(texmap, uv, layer) "
+             "sampleTexture(texmap, samp[texmap], uv, layer)\n");
++  out.Write("#define sampleIndTextureWrapper(texmap, uv, layer) "
++            "sampleIndTexture(texmap, samp[texmap], uv, layer)\n");
+ 
+   if (uid_data->ztest == EmulatedZ::ForcedEarly)
+   {
+@@ -1990,7 +2026,7 @@ void WriteFragmentBody(APIType api_type, const ShaderHostConfig& host_config,
+       out.Write("\ttempcoord = fixpoint_uv{} >> " I_INDTEXSCALE "[{}].{};\n", texcoord, i / 2,
+                 (i & 1) ? "zw" : "xy");
+ 
+-      out.Write("\tint3 iindtex{0} = sampleTextureWrapper({1}u, tempcoord, layer).abg;\n", i,
++      out.Write("\tint3 iindtex{0} = sampleIndTextureWrapper({1}u, tempcoord, layer).abg;\n", i,
+                 texmap);
+     }
+   }
+diff --git a/Source/Core/VideoCommon/ShaderCache.cpp b/Source/Core/VideoCommon/ShaderCache.cpp
+index 565e4f4..ec00aa6 100644
+--- a/Source/Core/VideoCommon/ShaderCache.cpp
++++ b/Source/Core/VideoCommon/ShaderCache.cpp
+@@ -3,6 +3,10 @@
+ 
+ #include "VideoCommon/ShaderCache.h"
+ 
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <functional>
+ #include <utility>
+ 
+ #include <fmt/format.h>
+@@ -31,6 +35,53 @@ std::unique_ptr<VideoCommon::ShaderCache> g_shader_cache;
+ 
+ namespace VideoCommon
+ {
++namespace
++{
++// GP7_SHADER_TIMING=1: prints every synchronous shader/pipeline creation on the video thread that
++// takes 1 ms or more (label, ms). Off: one cached getenv check per call.
++struct SyncCreateTimer
++{
++  explicit SyncCreateTimer(const char* label_) : label(label_)
++  {
++    if (Enabled())
++      start = std::chrono::steady_clock::now();
++  }
++  ~SyncCreateTimer()
++  {
++    if (!Enabled())
++      return;
++    const double ms =
++        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
++    if (ms >= 1.0)
++      std::fprintf(stderr, "[shader-sync] %s %.1f ms\n", label, ms);
++  }
++  static bool Enabled()
++  {
++    static const bool on = [] {
++      const char* v = std::getenv("GP7_SHADER_TIMING");
++      return v && *v && *v != '0';
++    }();
++    return on;
++  }
++  const char* label;
++  std::chrono::steady_clock::time_point start{};
++};
++}  // namespace
++
++// gp7: progress of WaitForAsyncCompiler for a precompile run without a window (completed, total).
++// When set, it replaces the ImGui "Compiling shaders" screen. Set by tools/gp7video.
++std::function<void(size_t, size_t)> g_gp7_shader_progress;
++
++// gp7: the list of uber pipelines the game used ({GameID}.uberuidcache next to the .uidcache).
++// Dolphin precompiles uber pipelines only for a dummy vertex format and fixed render states, so
++// every real one is created on the video thread at its first draw; with a cold driver cache that
++// takes 100-200 ms each (a visible stall at scene changes). The list is GPU independent like the
++// .uidcache, is loaded at start and compiled with the other known pipelines.
++namespace
++{
++constexpr u32 UBER_UID_CACHE_MAGIC = 0x44495555;  // UUID
++File::IOFile s_uber_uid_cache_file;
++}  // namespace
+ ShaderCache::ShaderCache() : m_api_type{APIType::Nothing}
+ {
+ }
+@@ -63,6 +114,8 @@ void ShaderCache::InitializeShaderCache()
+   {
+     LoadCaches();
+     LoadPipelineUIDCache();
++    if (g_ActiveConfig.UsingUberShaders())
++      LoadUberPipelineUIDCache();
+   }
+ 
+   // Queue ubershader precompiling if required.
+@@ -71,6 +124,41 @@ void ShaderCache::InitializeShaderCache()
+ 
+   // Compile all known UIDs.
+   CompileMissingPipelines();
++
++  // gp7: the GPU texture decoders are compiled from source at their first use (they have no
++  // disk cache), 2-10 ms each on the video thread, several at once when a scene loads; make
++  // them all here, while the async compiler works on the pipelines.
++  if (g_ActiveConfig.UseGPUTextureDecoding())
++  {
++    const auto start = std::chrono::steady_clock::now();
++    size_t count = 0;
++    for (const TextureFormat format :
++         {TextureFormat::I4, TextureFormat::I8, TextureFormat::IA4, TextureFormat::IA8,
++          TextureFormat::RGB565, TextureFormat::RGB5A3, TextureFormat::RGBA8, TextureFormat::C4,
++          TextureFormat::C8, TextureFormat::C14X2, TextureFormat::CMPR})
++    {
++      const auto* info = TextureConversionShaderTiled::GetDecodingShaderInfo(format);
++      if (!info)
++        continue;
++      if (info->palette_size == 0)
++      {
++        count += GetTextureDecodingShader(format, std::nullopt) != nullptr;
++        continue;
++      }
++      for (const TLUTFormat palette : {TLUTFormat::IA8, TLUTFormat::RGB565, TLUTFormat::RGB5A3})
++        count += GetTextureDecodingShader(format, palette) != nullptr;
++    }
++    INFO_LOG_FMT(VIDEO, "Compiled {} texture decoding shaders in {} ms", count,
++                 std::chrono::duration_cast<std::chrono::milliseconds>(
++                     std::chrono::steady_clock::now() - start)
++                     .count());
++    if (SyncCreateTimer::Enabled())
++      std::fprintf(stderr, "[shader-sync] startup: %zu texture decoding shaders %.1f ms\n", count,
++                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
++                                                             start)
++                       .count());
++  }
++
+   if (g_ActiveConfig.bWaitForShadersBeforeStarting)
+     WaitForAsyncCompiler();
+ 
+@@ -125,6 +213,7 @@ const AbstractPipeline* ShaderCache::GetPipelineForUid(const GXPipelineUid& uid)
+   auto it = m_gx_pipeline_cache.find(uid);
+   if (it != m_gx_pipeline_cache.end() && !it->second.second)
+     return it->second.first.get();
++  SyncCreateTimer sync_timer("specialized pipeline (sync)");
+ 
+   const bool exists_in_cache = it != m_gx_pipeline_cache.end();
+   std::unique_ptr<AbstractPipeline> pipeline;
+@@ -158,11 +247,14 @@ const AbstractPipeline* ShaderCache::GetUberPipelineForUid(const GXUberPipelineU
+   auto it = m_gx_uber_pipeline_cache.find(uid);
+   if (it != m_gx_uber_pipeline_cache.end() && !it->second.second)
+     return it->second.first.get();
+-
++  SyncCreateTimer sync_timer("uber pipeline (sync)");
++  const bool exists_in_cache = it != m_gx_uber_pipeline_cache.end();
+   std::unique_ptr<AbstractPipeline> pipeline;
+   std::optional<AbstractPipelineConfig> pipeline_config = GetGXPipelineConfig(uid);
+   if (pipeline_config)
+     pipeline = g_gfx->CreatePipeline(*pipeline_config);
++  if (g_ActiveConfig.bShaderCache && !exists_in_cache)
++    AppendGXUberPipelineUID(uid);
+   return InsertGXUberPipeline(uid, std::move(pipeline));
+ }
+ 
+@@ -193,16 +285,21 @@ void ShaderCache::WaitForAsyncCompiler()
+     g_presenter->Present();
+   };
+ 
++  const bool headless_progress = static_cast<bool>(g_gp7_shader_progress);
+   while (running &&
+          (m_async_shader_compiler->HasPendingWork() || m_async_shader_compiler->HasCompletedWork()))
+   {
+-    running = m_async_shader_compiler->WaitUntilCompletion(update_ui_progress);
++    if (headless_progress)
++      running = m_async_shader_compiler->WaitUntilCompletion(g_gp7_shader_progress);
++    else
++      running = m_async_shader_compiler->WaitUntilCompletion(update_ui_progress);
+ 
+     m_async_shader_compiler->RetrieveWorkItems();
+   }
+ 
+   // An extra Present to clear the screen
+-  g_presenter->Present();
++  if (!headless_progress)
++    g_presenter->Present();
+ }
+ 
+ template <typename SerializedUidType, typename UidType>
+@@ -869,6 +966,65 @@ void ShaderCache::ClosePipelineUIDCache()
+ {
+   // This is left as a method in case we need to append extra data to the file in the future.
+   m_gx_pipeline_uid_cache_file.Close();
++  s_uber_uid_cache_file.Close();
++}
++
++void ShaderCache::LoadUberPipelineUIDCache()
++{
++  constexpr size_t header_size = sizeof(u32) + sizeof(u32);
++  const std::string filename =
++      File::GetUserPath(D_CACHE_IDX) + SConfig::GetInstance().GetGameID() + ".uberuidcache";
++  size_t loaded = 0;
++  s_uber_uid_cache_file.Close();
++  if (s_uber_uid_cache_file.Open(filename, "rb+"))
++  {
++    u32 magic = 0, version = 0;
++    bool valid = s_uber_uid_cache_file.ReadBytes(&magic, sizeof(magic)) &&
++                 s_uber_uid_cache_file.ReadBytes(&version, sizeof(version)) &&
++                 magic == UBER_UID_CACHE_MAGIC && version == GX_PIPELINE_UID_VERSION;
++    const u64 size = valid ? s_uber_uid_cache_file.GetSize() : 0;
++    const size_t count = valid ? static_cast<size_t>(size - header_size) /
++                                     sizeof(SerializedGXUberPipelineUid) :
++                                 0;
++    // A torn last record (the program stopped while writing) is dropped by the seek below.
++    for (size_t i = 0; valid && i < count; i++)
++    {
++      SerializedGXUberPipelineUid serialized;
++      if (!s_uber_uid_cache_file.ReadBytes(&serialized, sizeof(serialized)))
++      {
++        valid = false;
++        break;
++      }
++      GXUberPipelineUid uid;
++      UnserializePipelineUid(serialized, uid);
++      if (!m_gx_uber_pipeline_cache.contains(uid))
++      {
++        m_gx_uber_pipeline_cache[uid].second = false;  // compiled by CompileMissingPipelines
++        loaded++;
++      }
++    }
++    if (valid)
++      valid = s_uber_uid_cache_file.Seek(header_size + count * sizeof(SerializedGXUberPipelineUid),
++                                         File::SeekOrigin::Begin);
++    if (!valid)
++      s_uber_uid_cache_file.Close();
++  }
++  if (!s_uber_uid_cache_file.IsOpen() && s_uber_uid_cache_file.Open(filename, "wb"))
++  {
++    s_uber_uid_cache_file.WriteBytes(&UBER_UID_CACHE_MAGIC, sizeof(UBER_UID_CACHE_MAGIC));
++    s_uber_uid_cache_file.WriteBytes(&GX_PIPELINE_UID_VERSION, sizeof(GX_PIPELINE_UID_VERSION));
++  }
++  INFO_LOG_FMT(VIDEO, "Read {} uber pipeline UIDs from {}", loaded, filename);
++}
++
++void ShaderCache::AppendGXUberPipelineUID(const GXUberPipelineUid& config)
++{
++  if (!s_uber_uid_cache_file.IsOpen())
++    return;
++  SerializedGXUberPipelineUid disk_uid;
++  SerializePipelineUid(config, disk_uid);
++  if (!s_uber_uid_cache_file.WriteBytes(&disk_uid, sizeof(disk_uid)))
++    s_uber_uid_cache_file.Close();
+ }
+ 
+ void ShaderCache::AddSerializedGXPipelineUID(const SerializedGXPipelineUid& uid)
+@@ -1265,6 +1421,7 @@ ShaderCache::GetEFBCopyToVRAMPipeline(const TextureConversionShaderGen::TCShader
+   auto iter = m_efb_copy_to_vram_pipelines.find(uid);
+   if (iter != m_efb_copy_to_vram_pipelines.end())
+     return iter->second.get();
++  SyncCreateTimer sync_timer("EFB copy to VRAM pipeline");
+ 
+   auto shader_code = TextureConversionShaderGen::GeneratePixelShader(m_api_type, uid.GetUidData());
+   auto shader = g_gfx->CreateShaderFromSource(
+@@ -1296,6 +1453,7 @@ const AbstractPipeline* ShaderCache::GetEFBCopyToRAMPipeline(const EFBCopyParams
+   auto iter = m_efb_copy_to_ram_pipelines.find(uid);
+   if (iter != m_efb_copy_to_ram_pipelines.end())
+     return iter->second.get();
++  SyncCreateTimer sync_timer("EFB copy to RAM pipeline");
+ 
+   const std::string shader_code =
+       TextureConversionShaderTiled::GenerateEncodingShader(uid, m_api_type);
+@@ -1416,6 +1574,7 @@ const AbstractPipeline* ShaderCache::GetTextureReinterpretPipeline(TextureFormat
+ 
+   if (!inserted)
+     return iter->second.get();
++  SyncCreateTimer sync_timer("texture reinterpret pipeline");
+ 
+   std::string shader_source =
+       FramebufferShaderGen::GenerateTextureReinterpretShader(from_format, to_format);
+@@ -1451,6 +1610,7 @@ ShaderCache::GetTextureDecodingShader(TextureFormat format,
+   const auto [iter, inserted] = m_texture_decoding_shaders.emplace(key, nullptr);
+   if (!inserted)
+     return iter->second.get();
++  SyncCreateTimer sync_timer("texture decoding compute shader");
+ 
+   const std::string shader_source =
+       TextureConversionShaderTiled::GenerateDecodingShader(format, palette_format, APIType::OpenGL);
+diff --git a/Source/Core/VideoCommon/ShaderCache.h b/Source/Core/VideoCommon/ShaderCache.h
+index c76f7da..294a39b 100644
+--- a/Source/Core/VideoCommon/ShaderCache.h
++++ b/Source/Core/VideoCommon/ShaderCache.h
+@@ -122,6 +122,9 @@ private:
+   void ClearCaches();
+   void LoadPipelineUIDCache();
+   void ClosePipelineUIDCache();
++  // gp7: the uber pipeline UID list ({GameID}.uberuidcache), see ShaderCache.cpp.
++  void LoadUberPipelineUIDCache();
++  void AppendGXUberPipelineUID(const GXUberPipelineUid& config);
+   void CompileMissingPipelines();
+   void QueueUberShaderPipelines();
+   bool CompileSharedPipelines();
+diff --git a/Source/Core/VideoCommon/ShaderGenCommon.cpp b/Source/Core/VideoCommon/ShaderGenCommon.cpp
+index 8ad1269..6aa3ec8 100644
+--- a/Source/Core/VideoCommon/ShaderGenCommon.cpp
++++ b/Source/Core/VideoCommon/ShaderGenCommon.cpp
+@@ -45,6 +45,7 @@ ShaderHostConfig ShaderHostConfig::GetCurrent()
+   bits.backend_dynamic_vertex_loader = g_backend_info.bSupportsDynamicVertexLoader;
+   bits.backend_vs_point_line_expand = g_ActiveConfig.UseVSForLinePointExpand();
+   bits.backend_gl_layer_in_fs = g_backend_info.bSupportsGLLayerInFS;
++  bits.indirect_texel_center = g_ActiveConfig.bIndirectTexelCenter && g_ActiveConfig.bFastTextureSampling;
+   return bits;
+ }
+ 
+diff --git a/Source/Core/VideoCommon/ShaderGenCommon.h b/Source/Core/VideoCommon/ShaderGenCommon.h
+index 7d2c80f..8bc2cfa 100644
+--- a/Source/Core/VideoCommon/ShaderGenCommon.h
++++ b/Source/Core/VideoCommon/ShaderGenCommon.h
+@@ -179,6 +179,7 @@ union ShaderHostConfig
+   BitField<27, 1, bool, u32> backend_dynamic_vertex_loader;
+   BitField<28, 1, bool, u32> backend_vs_point_line_expand;
+   BitField<29, 1, bool, u32> backend_gl_layer_in_fs;
++  BitField<30, 1, bool, u32> indirect_texel_center;
+ 
+   static ShaderHostConfig GetCurrent();
+ };
+diff --git a/Source/Core/VideoCommon/UberShaderPixel.cpp b/Source/Core/VideoCommon/UberShaderPixel.cpp
+index 3370f87..fd75939 100644
+--- a/Source/Core/VideoCommon/UberShaderPixel.cpp
++++ b/Source/Core/VideoCommon/UberShaderPixel.cpp
+@@ -307,6 +307,9 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
+     out.Write("int4 sampleTextureWrapper(uint texmap, int2 uv, int layer) {{\n");
+     out.Write("  return sampleTexture(texmap, samp[texmap], uv, layer);\n");
+     out.Write("}}\n\n");
++    out.Write("int4 sampleIndTextureWrapper(uint texmap, int2 uv, int layer) {{\n");
++    out.Write("  return sampleIndTexture(texmap, samp[texmap], uv, layer);\n");
++    out.Write("}}\n\n");
+   }
+   else
+   {
+@@ -322,6 +325,14 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
+     }
+     out.Write("  }}\n"
+               "}}\n\n");
++    out.Write("int4 sampleIndTextureWrapper(uint sampler_num, int2 uv, int layer) {{\n"
++              "  switch(sampler_num) {{\n");
++    for (int i = 0; i < 8; i++)
++    {
++      out.Write("  case {0}u: return sampleIndTexture({0}u, samp[{0}u], uv, layer);\n", i);
++    }
++    out.Write("  }}\n"
++              "}}\n\n");
+   }
+ 
+   // ======================
+@@ -373,7 +384,7 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
+               "  else\n"
+               "    fixedPoint_uv = fixedPoint_uv >> " I_INDTEXSCALE "[{} >> 1].zw;\n"
+               "\n"
+-              "  {} = sampleTextureWrapper(texmap, fixedPoint_uv, layer).abg;\n"
++              "  {} = sampleIndTextureWrapper(texmap, fixedPoint_uv, layer).abg;\n"
+               "}}\n",
+               in_index_name, in_index_name, in_index_name, in_index_name, out_var_name);
+   };
+diff --git a/Source/Core/VideoCommon/VideoConfig.cpp b/Source/Core/VideoCommon/VideoConfig.cpp
+index a619385..6e81eb8 100644
+--- a/Source/Core/VideoCommon/VideoConfig.cpp
++++ b/Source/Core/VideoCommon/VideoConfig.cpp
+@@ -191,6 +191,7 @@ void VideoConfig::Refresh()
+   iEFBAccessTileSize = Config::Get(Config::GFX_HACK_EFB_ACCESS_TILE_SIZE);
+   iMissingColorValue = Config::Get(Config::GFX_HACK_MISSING_COLOR_VALUE);
+   bFastTextureSampling = Config::Get(Config::GFX_HACK_FAST_TEXTURE_SAMPLING);
++  bIndirectTexelCenter = Config::Get(Config::GFX_HACK_INDIRECT_TEXEL_CENTER);
+ #ifdef __APPLE__
+   bNoMipmapping = Config::Get(Config::GFX_HACK_NO_MIPMAPPING);
+ #endif
+diff --git a/Source/Core/VideoCommon/VideoConfig.h b/Source/Core/VideoCommon/VideoConfig.h
+index ec06f4a..862dcf9 100644
+--- a/Source/Core/VideoCommon/VideoConfig.h
++++ b/Source/Core/VideoCommon/VideoConfig.h
+@@ -309,6 +309,10 @@ struct VideoConfig final
+   int iSaveTargetId = 0;  // TODO: Should be dropped
+   u32 iMissingColorValue = 0;
+   bool bFastTextureSampling = false;
++  // Sample indirect textures at the centre of the 1/128-texel fixed-point cell instead of its
++  // edge, so an integer coordinate on a texel boundary cannot round to the previous texel when
++  // it is normalised by a non-power-of-2 size (fast texture sampling only).
++  bool bIndirectTexelCenter = false;
+ #ifdef __APPLE__
+   bool bNoMipmapping = false;  // Used by macOS fifoci to work around an M1 bug
+ #endif
+diff --git a/module-template/CMakeLists.txt b/module-template/CMakeLists.txt
+index dac92e8..dae9e46 100644
+--- a/module-template/CMakeLists.txt
++++ b/module-template/CMakeLists.txt
+@@ -172,3 +172,12 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+   target_compile_options(${MODULE_NAME} PRIVATE
+     -O${RECOMPCORE_MODULE_OPT_LEVEL} -ffp-contract=off -fno-fast-math)
+ endif()
++
++# Optional CPU target for the module, e.g. "native" (this PC; the module is then not portable
++# to older CPUs). Guest results must not depend on it: -ffp-contract=off above stops the
++# compiler from fusing multiply-adds, and only the explicit PowerPC fused-op helpers use FMA.
++set(RECOMPCORE_MODULE_MARCH "" CACHE STRING
++    "-march= value for the module's translation units (empty: baseline)")
++if(RECOMPCORE_MODULE_MARCH AND NOT MSVC)
++  target_compile_options(${MODULE_NAME} PRIVATE -march=${RECOMPCORE_MODULE_MARCH})
++endif()
+diff --git a/module-template/module.exports b/module-template/module.exports
+index 6a4e9ca..2d3e0ff 100644
+--- a/module-template/module.exports
++++ b/module-template/module.exports
+@@ -8,6 +8,8 @@
+        already (GXRuntime marks it visibility("default")); only this version
+        script was hiding it on Linux. */
+     ppc_set_mem_write_journal;
++    ppc_set_hle_hook;
++    ppc_set_gather_pipe;
+   local:
+     *;
+ };

@@ -29,6 +29,7 @@ constexpr u8 kDefaultSram[64] = {
 
 NativeHost::NativeHost(Core &core, const std::filesystem::path &save_root)
     : m_core(core), m_save_root(save_root) {
+  m_core.RegisterEventId(event_id::kHostResetRelease, OnResetRelease, &m_core);
   std::memcpy(m_sram.data(), kDefaultSram, sizeof(kDefaultSram));
   if (!save_root.empty()) {
     std::ifstream file(save_root / "GC" / m_save_region.SramName(), std::ios::binary);
@@ -85,8 +86,10 @@ void NativeHost::BackupSavesBeforeWrite() {
   BackupSaves(m_save_root, 10, {}, m_save_region);
 }
 
-int NativeHost::RegisterEvent(const char *, EventCallback callback) {
+int NativeHost::RegisterEvent(const char *name, EventCallback callback) {
   m_events.push_back({this, callback});
+  if (name && std::string_view(name) == "MP7Disc")
+    m_core.RegisterEventId(event_id::kHleDisc, OnEvent, &m_events.back());
   return static_cast<int>(m_events.size() - 1);
 }
 
@@ -229,6 +232,9 @@ void NativeHost::WindowExtras(u64 field) {
     m_resized();
   if (m_window->TakeOverlayToggle() && m_toggle_overlay)
     m_toggle_overlay();
+  if (const Window::StateSlotRequest req = m_window->TakeStateSlotRequest();
+      req.slot > 0 && m_state_slot_cb)
+    m_state_slot_cb(req.slot, req.save);
   if (m_window->TakeScreenshotRequest() && m_shot && !m_screenshot_folder.empty()) {
     std::error_code ec;
     std::filesystem::create_directories(m_screenshot_folder, ec);
@@ -256,7 +262,10 @@ void NativeHost::WindowExtras(u64 field) {
   }
   if (m_show_fps) {
     const auto now = std::chrono::steady_clock::now();
-    if (m_fps_start.time_since_epoch().count() == 0) {
+    if (now < m_status_until) {
+      m_fps_start = now;
+      m_fps_field = field;
+    } else if (m_fps_start.time_since_epoch().count() == 0) {
       m_fps_start = now;
       m_fps_field = field;
     } else if (now - m_fps_start >= std::chrono::seconds(1)) {
@@ -267,6 +276,11 @@ void NativeHost::WindowExtras(u64 field) {
       m_fps_start = now;
       m_fps_field = field;
     }
+  } else if (m_status_until.time_since_epoch().count() != 0 &&
+             std::chrono::steady_clock::now() >= m_status_until) {
+    m_status_until = {};
+    m_window->SetTitle(m_netplay ? "Mario Party 7 - playing with " + m_netplay->PeerNames()
+                                 : "Mario Party 7");
   }
 }
 
@@ -309,6 +323,8 @@ void NativeHost::OnField(void *context, u64 field) {
     std::fprintf(stderr, "replay: finished at field %llu\n", static_cast<unsigned long long>(field));
     self->m_core.RequestStop();
   }
+  if (self->m_field_trigger)
+    self->m_field_trigger(field);
   if (self->m_netplay) {
     if (self->m_poke_field && field == self->m_poke_field) {
       self->m_core.Ram()[0x01700000] ^= 0xFF;  // test only: makes this side's RAM differ
@@ -438,13 +454,31 @@ GCPadStatus NativeHost::LocalPad(u32 port, u64 field) {
 
 void NativeHost::ExecutableReloaded() { m_core.ExecutableReloaded(); }
 
+void NativeHost::OnResetRelease(void *context, u64, s64) {
+  static_cast<Core *>(context)->SetInterrupt(irq::kResetButtonState, true);
+}
+
 void NativeHost::TapResetButton() {
   // Pressed now, released a little later; the library polls the state bit.
   m_core.SetInterrupt(irq::kResetButtonState, false);
   m_core.SetInterrupt(irq::kResetSwitch, true);
-  m_core.Schedule(Machine::kCyclesPerSecond / 10, [](void *context, u64, s64) {
-    static_cast<Core *>(context)->SetInterrupt(irq::kResetButtonState, true);
-  }, &m_core, 0);
+  m_core.Schedule(Machine::kCyclesPerSecond / 10, OnResetRelease, &m_core, 0);
+}
+
+void NativeHost::OnStateLoaded() {
+  m_sram_dirty = false;
+  m_pace_started = false;
+  m_pace_field = 0;
+  m_pace_elapsed = {};
+  for (u32 port = 0; port < 4; ++port)
+    Rumble(port, false);
+}
+
+void NativeHost::ShowStatusMessage(const std::string &message) {
+  if (!m_window)
+    return;
+  m_window->SetTitle("Mario Party 7 - " + message);
+  m_status_until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
 }
 
 void Install(NativeHost &host, mp7::hle::Options options) {

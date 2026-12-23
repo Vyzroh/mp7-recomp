@@ -15,6 +15,8 @@
 //   GP7AUDIO_LOG=1        prints the first mismatches and other details to stderr
 #pragma once
 
+#include <cstddef>
+#include <string>
 #include <vector>
 
 #include "../mp7_host.hpp"
@@ -29,5 +31,11 @@ void AddAudio(std::vector<mp7::host::Function> *functions, Mode mode);
 
 // One summary line per counter on stderr. Also printed at exit.
 void PrintStats();
+
+// Save-state hooks (native mode only).
+bool IsNativeActive();
+bool SaveState(std::vector<u8> &out, std::string *error);
+bool ValidateState(const u8 *data, std::size_t size, std::string *error);
+bool LoadState(const u8 *data, std::size_t size, std::string *error);
 
 } // namespace gp7audio

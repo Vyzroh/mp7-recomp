@@ -5,7 +5,7 @@ This script builds the ModernGekko runtime + DolRecomp static recompiler,
 extracts your legally owned Mario Party 7 disc image (.iso or .rvz), detects
 the exact OSThread::SelectThread idle loop address for your disc revision,
 recompiles sys/main.dol into a native x86-64 module (gGP7E01_recomp.dll) and the
-129 overlays into a second library (gGP7E01_overlays.dll), and stages a ready-to-play portable folder in a NEW folder dist/MP7Recomp-native-<date>/
+129 overlays into gGP7E01_overlays_index.dll and one library each in gGP7E01_packs/, and stages a ready-to-play portable folder in a NEW folder dist/MP7Recomp-native-<date>/
 (--no-stage builds only; replacing an existing install needs --stage-to <folder> --replace,
 which backs up the old program files first and never touches user/).
 For the other discs the library names have GP7P01 or GP7J01 in them.
@@ -454,16 +454,21 @@ def link_or_copy_tree(src: Path, dst: Path) -> None:
     print(f"  Game files  : {dst} ({'hard-linked' if linked else 'copied'})")
 
 
+def _packs_folder(index_library: Path) -> Path:
+    """The folder with one library per overlay that belongs to an index library."""
+    return index_library.with_name(index_library.stem.replace("_overlays_index", "_packs"))
+
+
 def build_overlays(game_dir: Path, jobs: int, game_id: str = "GP7E01") -> Path | None:
-    """The library with the recompiled overlays (boards, minigames, menus), or None."""
+    """The index library of the recompiled overlays, next to its g<ID>_packs folder, or None."""
     step("Recompiling the overlays (129 RELs) -> native library; this can take 20 minutes")
     folder = REPO_ROOT / "build" / "overlays" / "native"
     result = subprocess.run([sys.executable, str(REPO_ROOT / "tools" / "build_overlays.py"),
                              "--all", "--game-dir", str(game_dir.resolve()),
                              "--jobs", str(jobs)], cwd=REPO_ROOT)
-    library = next((p for p in folder.glob(f"g{game_id}_overlays.*")
+    library = next((p for p in folder.glob(f"g{game_id}_overlays_index.*")
                     if p.suffix in (".dll", ".so", ".dylib")), None)
-    if result.returncode == 0 and library:
+    if result.returncode == 0 and library and _packs_folder(library).is_dir():
         return library
     print("  WARNING: the overlays couldn't be recompiled (see above). The game can't run "
           "without them, so nothing is staged.")
@@ -551,6 +556,10 @@ def _populate_stage(stage: Path, module_path: Path, game_dir: Path, game_ini: Pa
     shutil.copy2(module_path, stage / module_path.name)
     if overlays:
         shutil.copy2(overlays, stage / overlays.name)
+        stamp = overlays.with_suffix(".version")
+        if stamp.is_file():
+            shutil.copy2(stamp, stage / stamp.name)
+        shutil.copytree(_packs_folder(overlays), stage / _packs_folder(overlays).name)
 
     # The shader seed, as in the release archive (tools/package_release.py).
     seed_src = REPO_ROOT / "config" / "ShaderSeed"
@@ -587,7 +596,7 @@ def _program_entries(folder: Path) -> list[Path]:
         if item.name in ("user", "default-game.txt"):
             continue
         if item.is_dir():
-            if item.name in ("Sys", "ShaderSeed"):
+            if item.name in ("Sys", "ShaderSeed") or (item.name.startswith("g") and item.name.endswith("_packs")):
                 entries.append(item)
         elif (item.suffix.lower() in PROGRAM_SUFFIXES
               or item.name in ("recomplauncher.json", "staged-by.txt", "Play.bat")
@@ -608,7 +617,7 @@ def stage_portable_dist(module_path: Path, game_dir: Path, game_ini: Path,
     """
     if overlays is None:
         # MP7NativeHost has no JIT: without the overlay library the folder can't start.
-        raise StageError("the overlay library (g<game ID>_overlays) wasn't built, and the game "
+        raise StageError("the overlay library (g<game ID>_overlays_index) wasn't built, and the game "
                          "can't run without it; fix the overlay build and run setup again")
     build_mg = build_mg or BUILD_MG
     target = Path(stage_to) if stage_to else new_stage_folder(DIST_DIR.parent, today)

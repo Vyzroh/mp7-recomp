@@ -38,11 +38,19 @@ public:
   // bumper on a pad, M on the keyboard).
   virtual bool MicButton() = 0;
   // F11 (handled inside Pump) toggles fullscreen; F12 asks for a screenshot; F10
-  // toggles the FPS and frame-pacing overlay.
+  // toggles the FPS and frame-pacing overlay; F1-F8 load save-state slots 1-8 and
+  // Shift+F1-F8 save them.
   virtual void SetTitle(const std::string &title) = 0;
   virtual bool TakeScreenshotRequest() = 0;  // true once per F12 press
   virtual bool TakeOverlayToggle() = 0;      // true once per F10 press
   virtual bool TakeResized() = 0;            // true once after a size or fullscreen change
+  virtual bool TakeEscapePressed() { return false; }  // true once per Esc press
+  virtual void ShowErrorMessage(const std::string &, const std::string &) {}
+  struct StateSlotRequest {
+    int slot = 0;     // 1..8, or 0 for none
+    bool save = false;
+  };
+  virtual StateSlotRequest TakeStateSlotRequest() { return {}; }
 };
 
 } // namespace gp7

@@ -98,6 +98,7 @@ If you prefer not to use Tailscale, the **host** needs to forward TCP port **262
 
 ## Requirements
 
+- **Everything compiled first:** Online multiplayer needs all boards and minigames compiled before you start so every PC keeps the same pace. If parts are still missing when you click **Host** or **Join**, the game compiles them first and then opens the lobby.
 - **Microphone and achievements:** both are off during netplay.
 - **Same release:** All players must be on the exact same version of Mario Party 7 Recompiled.
 - **Same game copy:** All players must have the same version of the game: USA Rev 1 (`GP7E01`), Europe Rev 0 (`GP7P01`) or Japan Rev 0 (`GP7J01`). The versions can't play with each other.
@@ -145,3 +146,5 @@ If the game stutters during play, raise the **Input Buffer** on any PC (the larg
 | `--netplay-nickname <name>`, `--netplay-port <port>`, `--netplay-delay <fields or auto>` | Instead of the values in `config.ini`. |
 
 Without a lobby, ports are given out in the same order (one for each PC, then the further controllers), and the host keeps the ports nobody uses for a gamepad plugged in later.
+
+Save states (`F1`–`F8`, `Shift+F1`–`F8`, and `--load-state`) are disabled while netplay is active.

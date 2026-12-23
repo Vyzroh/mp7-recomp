@@ -82,6 +82,7 @@ Core::Core() : m_ram(kRamSize) {
   m_cpu.hid2 = 0xE0000000;
   m_cpu.msr = PPC_MSR_RI | PPC_MSR_DR | PPC_MSR_IR | PPC_MSR_FP;
   m_events.reserve(64);
+  RegisterEventId(event_id::kCoreDecrementer, OnDecrementer, this);
   InitRegionCache();
 }
 
@@ -140,6 +141,9 @@ bool Core::LoadModule(const std::string &path, const std::string &overlays,
     m_overlays.SetWriteCallback([this](u32 address, u32 length) {
       InvalidateCode(address, length);
     });
+    m_overlays.SetPackLoadedCallback([this](const Common::DynamicLibrary &lib, const char *name) {
+      AttachHooksToLibrary(lib, name);
+    });
   }
   return true;
 }
@@ -166,6 +170,26 @@ int Core::TimedHle(CPUState *cpu, u32 address) {
   return handled;
 }
 
+void Core::AttachHooksToLibrary(const Common::DynamicLibrary &library, const char *what) {
+  if (m_hle_hook) {
+    using SetHook = void (*)(int (*)(CPUState *, u32));
+    if (void *symbol = library.GetSymbolAddress("ppc_set_hle_hook"))
+      reinterpret_cast<SetHook>(symbol)(TimedHle);
+    else
+      std::fprintf(stderr, "[hle] %s can't call host functions; build it again\n", what);
+  }
+  if (m_video) {
+    using SetPipe = void (*)(u8 *, u64 *, void (*)());
+    const char *slow = std::getenv("GP7_SLOW_GATHER_PIPE");
+    VideoPort::GatherPipeFast pipe;
+    if (!(slow && *slow && *slow != '0'))
+      pipe = m_video->GatherPipe();
+    static_assert(sizeof(size_t) == sizeof(u64), "the module counts pipe bytes in a u64");
+    if (void *symbol = library.GetSymbolAddress("ppc_set_gather_pipe"))
+      reinterpret_cast<SetPipe>(symbol)(pipe.base, reinterpret_cast<u64 *>(pipe.count), pipe.burst);
+  }
+}
+
 void Core::AttachHleHook(int (*hook)(CPUState *cpu, u32 address)) {
   using SetHook = void (*)(int (*)(CPUState *, u32));
   // TimedHle publishes the timebase before every replaced call and, with GP7_PROFILE, times it.
@@ -179,8 +203,9 @@ void Core::AttachHleHook(int (*hook)(CPUState *cpu, u32 address)) {
       std::fprintf(stderr, "[hle] %s can't call host functions; build it again\n", what);
   };
   attach(m_library.GetSymbolAddress("ppc_set_hle_hook"), "the recompiled module");
-  if (m_overlays.IsLoaded())
-    attach(m_overlays.GetSymbol("ppc_set_hle_hook"), "the overlay library");
+  m_overlays.ForEachLoadedLibrary([&attach](const Common::DynamicLibrary &lib, const char *what) {
+    attach(lib.GetSymbolAddress("ppc_set_hle_hook"), what);
+  });
 }
 
 void Core::SetTimeBase(u64 ticks) {
@@ -315,18 +340,50 @@ void Core::Cancel(Callback callback, void *context) {
     std::make_heap(m_events.begin(), m_events.end(), [](auto &a, auto &b) { return Earlier(a, b); });
 }
 
-void Core::RunDueEvents() {
-  if (m_has_posted.load(std::memory_order_acquire)) {
-    std::vector<Event> posted;
-    {
-      const std::lock_guard lock(m_posted_mutex);
-      posted.swap(m_posted);
-      m_has_posted.store(false, std::memory_order_relaxed);
+void Core::RegisterEventId(u32 id, Callback callback, void *context) {
+  for (EventBinding &b : m_event_bindings) {
+    if (b.callback == callback && b.context == context) {
+      b.id = id;
+      return;
     }
-    ++m_event_runs;
-    for (const Event &e : posted)
-      Schedule(static_cast<s64>(e.when), e.callback, e.context, e.userdata);
   }
+  m_event_bindings.push_back({id, callback, context});
+}
+
+u32 Core::EventIdFor(Callback callback, void *context) const {
+  for (const EventBinding &b : m_event_bindings) {
+    if (b.callback == callback && b.context == context)
+      return b.id;
+  }
+  return 0;
+}
+
+const Core::EventBinding *Core::BindingForId(u32 id) const {
+  if (id == 0 || id == event_id::kSkip)
+    return nullptr;
+  for (const EventBinding &b : m_event_bindings) {
+    if (b.id == id)
+      return &b;
+  }
+  return nullptr;
+}
+
+void Core::DrainPostedEvents() {
+  if (!m_has_posted.load(std::memory_order_acquire))
+    return;
+  std::vector<Event> posted;
+  {
+    const std::lock_guard lock(m_posted_mutex);
+    posted.swap(m_posted);
+    m_has_posted.store(false, std::memory_order_relaxed);
+  }
+  ++m_event_runs;
+  for (const Event &e : posted)
+    Schedule(static_cast<s64>(e.when), e.callback, e.context, e.userdata);
+}
+
+void Core::RunDueEvents() {
+  DrainPostedEvents();
   while (!m_events.empty() && m_events.front().when <= m_cycles) {
     std::pop_heap(m_events.begin(), m_events.end(), [](auto &a, auto &b) { return Earlier(a, b); });
     const Event e = m_events.back();
@@ -482,8 +539,9 @@ void Core::SetVideo(VideoPort *video) {
       reinterpret_cast<SetPipe>(symbol)(pipe.base, reinterpret_cast<u64 *>(pipe.count), pipe.burst);
   };
   attach(m_library.GetSymbolAddress("ppc_set_gather_pipe"));
-  if (m_overlays.IsLoaded())
-    attach(m_overlays.GetSymbol("ppc_set_gather_pipe"));
+  m_overlays.ForEachLoadedLibrary([&attach](const Common::DynamicLibrary &lib, const char *) {
+    attach(lib.GetSymbolAddress("ppc_set_gather_pipe"));
+  });
 }
 
 u64 Core::HookRead(CPUState *cpu, u32 ea, u8 size) { return Of(cpu).ReadPhysical(ea, size); }
@@ -1276,6 +1334,13 @@ int Core::Run(const RunOptions &options) {
   if (const char *off = std::getenv("GP7_NO_LOCAL_JUMPS"); off && *off && *off != '0')
     m_local_jumps = false;
   while (!m_stop && m_cycles < limit) {
+    if (m_state_action) [[unlikely]] {
+      m_state_action = false;
+      if (m_state_hook)
+        m_state_hook(m_state_hook_context);
+      if (m_stop || m_cycles >= limit)
+        break;
+    }
     if (m_cpu.msr & PPC_MSR_EE) {
       if (m_cause & m_mask & 0xFFFF)
         TakeException(0x500);
@@ -1292,6 +1357,8 @@ int Core::Run(const RunOptions &options) {
     }
     SetLocalBudget(limit);
     if (!Dispatch(pc)) {
+      if (m_stop)  // cancelled while waiting for an on-demand pack
+        break;
       // main() puts this line in Logs/native-miss-<time>.txt (HostLog::WriteMissReport).
       const int chunk = pc >= 0x80000000u ? ChunkIndex(pc) : -1;
       const char *where = "outside the main DOL and every recompiled REL";
@@ -1358,6 +1425,284 @@ void Core::PrintStats() {
                static_cast<unsigned long long>(m_fallbacks), m_cpu.pc);
   ReportStuck("where the guest was in the last field");
   m_overlays.PrintStats();
+}
+
+namespace {
+
+constexpr u32 kMaxSavedEvents = 4096;
+
+void WriteCpuState(StateWriter &w, const CPUState &cpu) {
+  for (u32 v : cpu.gpr) w.WriteU32(v);
+  for (f64 v : cpu.fpr) w.WriteF64(v);
+  for (f64 v : cpu.ps1) w.WriteF64(v);
+  w.WriteU32(cpu.pc);
+  w.WriteU32(cpu.lr);
+  w.WriteU32(cpu.ctr);
+  w.WriteU32(cpu.cr);
+  w.WriteU32(cpu.xer);
+  w.WriteU32(cpu.fpscr);
+  w.WriteU32(cpu.msr);
+  w.WriteU32(cpu.srr0);
+  w.WriteU32(cpu.srr1);
+  w.WriteU32(cpu.dar);
+  w.WriteU32(cpu.dsisr);
+  w.WriteU32(cpu.ear);
+  w.WriteU32(cpu.hid2);
+  w.WriteU64(cpu.timebase);
+  for (u32 v : cpu.sr) w.WriteU32(v);
+  for (u32 v : cpu.gqr) w.WriteU32(v);
+  w.WriteU32(cpu.exception);
+  w.WriteU32(cpu.program_exception);
+  w.WriteU32(cpu.tlb_last_vps);
+  w.WriteU32(cpu.tlb_last_index);
+  w.WriteU32(cpu.tlb_invalidate_count);
+  w.WriteU32(cpu.external_addr);
+  w.WriteU32(cpu.external_value);
+  w.WriteU8(cpu.external_rid);
+  w.WriteU8(cpu.external_read_count);
+  w.WriteU8(cpu.external_write_count);
+  w.WriteU32(cpu.reserve_addr);
+  w.WriteBool(cpu.reserve_valid);
+  for (u32 v : cpu.locked_cache_tag) w.WriteU32(v);
+  for (bool v : cpu.locked_cache_valid) w.WriteBool(v);
+}
+
+bool ReadCpuState(StateReader &r, CPUState *cpu) {
+  CPUState tmp{};
+  for (u32 &v : tmp.gpr) if (!r.ReadU32(v)) return false;
+  for (f64 &v : tmp.fpr) if (!r.ReadF64(v)) return false;
+  for (f64 &v : tmp.ps1) if (!r.ReadF64(v)) return false;
+  if (!r.ReadU32(tmp.pc) || !r.ReadU32(tmp.lr) || !r.ReadU32(tmp.ctr) || !r.ReadU32(tmp.cr) ||
+      !r.ReadU32(tmp.xer) || !r.ReadU32(tmp.fpscr) || !r.ReadU32(tmp.msr) || !r.ReadU32(tmp.srr0) ||
+      !r.ReadU32(tmp.srr1) || !r.ReadU32(tmp.dar) || !r.ReadU32(tmp.dsisr) || !r.ReadU32(tmp.ear) ||
+      !r.ReadU32(tmp.hid2) || !r.ReadU64(tmp.timebase))
+    return false;
+  for (u32 &v : tmp.sr) if (!r.ReadU32(v)) return false;
+  for (u32 &v : tmp.gqr) if (!r.ReadU32(v)) return false;
+  if (!r.ReadU32(tmp.exception) || !r.ReadU32(tmp.program_exception) ||
+      !r.ReadU32(tmp.tlb_last_vps) || !r.ReadU32(tmp.tlb_last_index) ||
+      !r.ReadU32(tmp.tlb_invalidate_count) || !r.ReadU32(tmp.external_addr) ||
+      !r.ReadU32(tmp.external_value) || !r.ReadU8(tmp.external_rid) ||
+      !r.ReadU8(tmp.external_read_count) || !r.ReadU8(tmp.external_write_count) ||
+      !r.ReadU32(tmp.reserve_addr) || !r.ReadBool(tmp.reserve_valid))
+    return false;
+  for (u32 &v : tmp.locked_cache_tag) if (!r.ReadU32(v)) return false;
+  for (bool &v : tmp.locked_cache_valid) if (!r.ReadBool(v)) return false;
+
+  if (cpu) {
+    // Copy only architectural fields; preserve host pointers (ram, external_*, spr_*, etc.).
+    std::memcpy(cpu->gpr, tmp.gpr, sizeof(tmp.gpr));
+    std::memcpy(cpu->fpr, tmp.fpr, sizeof(tmp.fpr));
+    std::memcpy(cpu->ps1, tmp.ps1, sizeof(tmp.ps1));
+    cpu->pc = tmp.pc;
+    cpu->lr = tmp.lr;
+    cpu->ctr = tmp.ctr;
+    cpu->cr = tmp.cr;
+    cpu->xer = tmp.xer;
+    cpu->fpscr = tmp.fpscr;
+    cpu->msr = tmp.msr;
+    cpu->srr0 = tmp.srr0;
+    cpu->srr1 = tmp.srr1;
+    cpu->dar = tmp.dar;
+    cpu->dsisr = tmp.dsisr;
+    cpu->ear = tmp.ear;
+    cpu->hid2 = tmp.hid2;
+    cpu->timebase = tmp.timebase;
+    std::memcpy(cpu->sr, tmp.sr, sizeof(tmp.sr));
+    std::memcpy(cpu->gqr, tmp.gqr, sizeof(tmp.gqr));
+    cpu->exception = tmp.exception;
+    cpu->program_exception = tmp.program_exception;
+    cpu->tlb_last_vps = tmp.tlb_last_vps;
+    cpu->tlb_last_index = tmp.tlb_last_index;
+    cpu->tlb_invalidate_count = tmp.tlb_invalidate_count;
+    cpu->external_addr = tmp.external_addr;
+    cpu->external_value = tmp.external_value;
+    cpu->external_rid = tmp.external_rid;
+    cpu->external_read_count = tmp.external_read_count;
+    cpu->external_write_count = tmp.external_write_count;
+    cpu->reserve_addr = tmp.reserve_addr;
+    cpu->reserve_valid = tmp.reserve_valid;
+    std::memcpy(cpu->locked_cache_tag, tmp.locked_cache_tag, sizeof(tmp.locked_cache_tag));
+    std::memcpy(cpu->locked_cache_valid, tmp.locked_cache_valid, sizeof(tmp.locked_cache_valid));
+    cpu->downcount = 0;
+    cpu->cycle_budget = 0;
+  }
+  return true;
+}
+
+} // namespace
+
+bool Core::SaveState(StateWriter &out, std::string *error) {
+  PublishTimebase();
+  DrainPostedEvents();
+
+  // Check every scheduled event has a fixed ID before writing anything.
+  struct SavedEvent {
+    u64 when;
+    u64 order;
+    u32 id;
+    u64 userdata;
+  };
+  std::vector<SavedEvent> events;
+  events.reserve(m_events.size());
+  for (const Event &e : m_events) {
+    const u32 id = EventIdFor(e.callback, e.context);
+    if (id == event_id::kSkip)
+      continue;
+    if (id == 0) {
+      if (error)
+        *error = "cannot save state: unknown scheduled event in queue";
+      return false;
+    }
+    events.push_back({e.when, e.order, id, e.userdata});
+  }
+  if (events.size() > kMaxSavedEvents) {
+    if (error)
+      *error = "cannot save state: too many pending events";
+    return false;
+  }
+
+  WriteCpuState(out, m_cpu);
+  out.WriteBytes(m_locked_cache.data(), m_locked_cache.size());
+  for (u32 v : m_spr)
+    out.WriteU32(v);
+  out.WriteU64(m_cycles);
+  out.WriteU64(m_tb_start);
+  out.WriteU64(m_order);
+  out.WriteU32(m_cause);
+  out.WriteU32(m_mask);
+  out.WriteBool(m_dec_pending);
+  out.WriteU32(m_dec_value);
+  out.WriteU64(m_dec_cycles);
+  out.WriteU64(m_fields);
+  out.WriteU64(m_event_runs);
+  out.WriteU32(static_cast<u32>(events.size()));
+  for (const SavedEvent &e : events) {
+    out.WriteU64(e.when);
+    out.WriteU64(e.order);
+    out.WriteU32(e.id);
+    out.WriteU64(e.userdata);
+  }
+  return true;
+}
+
+bool Core::ValidateState(const u8 *data, std::size_t size, std::string *error) const {
+  StateReader r(data, size);
+  if (!ReadCpuState(r, nullptr) || !r.Skip(m_locked_cache.size()) || !r.Skip(m_spr.size() * 4)) {
+    if (error)
+      *error = "corrupt core section (CPU/SPR/locked cache)";
+    return false;
+  }
+  u64 cycles = 0, tb_start = 0, order = 0, dec_cycles = 0, fields = 0, event_runs = 0;
+  u32 cause = 0, mask = 0, dec_value = 0, count = 0;
+  bool dec_pending = false;
+  if (!r.ReadU64(cycles) || !r.ReadU64(tb_start) || !r.ReadU64(order) || !r.ReadU32(cause) ||
+      !r.ReadU32(mask) || !r.ReadBool(dec_pending) || !r.ReadU32(dec_value) ||
+      !r.ReadU64(dec_cycles) || !r.ReadU64(fields) || !r.ReadU64(event_runs) || !r.ReadU32(count)) {
+    if (error)
+      *error = "corrupt core section (timing/interrupts)";
+    return false;
+  }
+  if (count > kMaxSavedEvents) {
+    if (error)
+      *error = "corrupt core section (too many events)";
+    return false;
+  }
+  for (u32 i = 0; i < count; ++i) {
+    u64 when = 0, eorder = 0, userdata = 0;
+    u32 id = 0;
+    if (!r.ReadU64(when) || !r.ReadU64(eorder) || !r.ReadU32(id) || !r.ReadU64(userdata)) {
+      if (error)
+        *error = "corrupt core section (event table truncated)";
+      return false;
+    }
+    if (!BindingForId(id)) {
+      if (error)
+        *error = "save state contains an unsupported event ID (" + std::to_string(id) + ")";
+      return false;
+    }
+  }
+  if (!r.AtEnd()) {
+    if (error)
+      *error = "corrupt core section (trailing bytes)";
+    return false;
+  }
+  return true;
+}
+
+bool Core::LoadState(const u8 *data, std::size_t size, std::string *error) {
+  if (!ValidateState(data, size, error))
+    return false;
+
+  // Preserve host-only periodic events (e.g. dual-core AllowSleep).
+  std::vector<Event> host_events;
+  for (const Event &e : m_events) {
+    if (EventIdFor(e.callback, e.context) == event_id::kSkip)
+      host_events.push_back(e);
+  }
+  {
+    const std::lock_guard lock(m_posted_mutex);
+    m_posted.clear();
+    m_has_posted.store(false, std::memory_order_relaxed);
+  }
+
+  StateReader r(data, size);
+  ReadCpuState(r, &m_cpu);
+  r.ReadBytes(m_locked_cache.data(), m_locked_cache.size());
+  for (u32 &v : m_spr)
+    r.ReadU32(v);
+  r.ReadU64(m_cycles);
+  r.ReadU64(m_tb_start);
+  r.ReadU64(m_order);
+  r.ReadU32(m_cause);
+  r.ReadU32(m_mask);
+  r.ReadBool(m_dec_pending);
+  r.ReadU32(m_dec_value);
+  r.ReadU64(m_dec_cycles);
+  r.ReadU64(m_fields);
+  r.ReadU64(m_event_runs);
+
+  u32 count = 0;
+  r.ReadU32(count);
+  m_events.clear();
+  m_events.reserve(count + host_events.size());
+  for (u32 i = 0; i < count; ++i) {
+    u64 when = 0, eorder = 0, userdata = 0;
+    u32 id = 0;
+    r.ReadU64(when);
+    r.ReadU64(eorder);
+    r.ReadU32(id);
+    r.ReadU64(userdata);
+    const EventBinding *b = BindingForId(id);
+    m_events.push_back({when, eorder, b->callback, b->context, userdata});
+  }
+  for (Event &e : host_events) {
+    e.when = m_cycles + kCyclesPerSecond / 1000;
+    e.order = m_order++;
+    m_events.push_back(e);
+  }
+  std::make_heap(m_events.begin(), m_events.end(), [](auto &a, auto &b) { return Earlier(a, b); });
+
+  m_tb_stale = false;
+  m_credited = 0;
+  m_budget_base = 0;
+  m_poll.valid = false;
+  m_last_field_cycles = m_cycles;
+  m_reported_stuck = false;
+  {
+    const std::lock_guard lock(m_pace_mutex);
+    m_pace_started = false;
+  }
+
+  // Re-verify code chunks and re-discover loaded overlays from the restored RAM.
+  if (m_module) {
+    std::fill(m_chunk_state.begin(), m_chunk_state.end(), kUnverified);
+    m_chunk_hashes.assign(m_module->chunk_hashes, m_module->chunk_hashes + m_module->num_chunk_ranges);
+  }
+  m_overlays.Reset();
+  if (m_module && m_module->on_state_loaded)
+    m_module->on_state_loaded(&m_cpu);
+  return true;
 }
 
 } // namespace gp7
