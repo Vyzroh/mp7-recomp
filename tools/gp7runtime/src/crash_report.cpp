@@ -37,7 +37,11 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <time.h>
+#if defined(__APPLE__)
+#include <sys/ucontext.h>
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 #endif
 
