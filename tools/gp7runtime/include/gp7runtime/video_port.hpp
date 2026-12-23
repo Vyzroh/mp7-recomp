@@ -39,6 +39,8 @@ public:
   // Save-state hooks.
   // FlushGpu waits until any GPU thread has caught up and posted its events.
   virtual void FlushGpu() {}
+  // Switches output aspect ("auto", "4:3", "16:9", "stretch") for this session.
+  virtual void SetAspectRatio(const std::string &aspect) { (void)aspect; }
   // 0 = video_null stand-in, 1 = gp7video Null backend, 2 = gp7video GPU backend.
   virtual u8 StateVideoKind() const { return 0; }
   // ABI tag for VideoCommon_DoState (0 for video_null).

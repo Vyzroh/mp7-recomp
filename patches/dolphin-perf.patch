@@ -2356,10 +2356,10 @@ index 0000000..56db658
 +#endif  // STATICRECOMP_OVERLAY_ABI_H
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
 new file mode 100644
-index 0000000..970150e
+index 0000000..67e11e4
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
-@@ -0,0 +1,809 @@
+@@ -0,0 +1,870 @@
 +// RecompCore: recompiled REL modules for the StaticRecomp CPU core (opt-in).
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
@@ -2495,6 +2495,77 @@ index 0000000..970150e
 +  return true;
 +}
 +
++bool StaticRecompOverlays::HasPatchSet(const std::string& name) const
++{
++  if (name.empty())
++    return true;
++  if (!m_library_desc)
++    return false;
++  return FindPatchSet(m_library, name) != nullptr;
++}
++
++bool StaticRecompOverlays::SetPatchSet(const std::string& name)
++{
++  if (!m_library_desc)
++  {
++    if (name.empty())
++    {
++      s_patch_set.clear();
++      return true;
++    }
++    return false;
++  }
++  if (!name.empty() && !FindPatchSet(m_library, name))
++    return false;
++
++  s_patch_set = name;
++  m_by_signature.clear();
++  for (u32 i = 0; i < m_library_desc->num_overlays; ++i)
++  {
++    const StaticRecompOverlay* overlay = m_library_desc->overlays[i];
++    m_by_signature.emplace(MakeSignature(overlay->section_sizes, overlay->num_sections), overlay);
++  }
++  m_fixed.clear();
++  m_fixed_end = 0;
++  m_patch_set = nullptr;
++  m_patch_refused.clear();
++  SelectPatchSet();
++  const char* why = nullptr;
++  AddRealModeCode(&why);
++  Reset();
++  if (!m_patch_set)
++    std::fprintf(stderr, "[overlays] patches off\n");
++  return true;
++}
++
++void StaticRecompOverlays::RefreshFromRam(u8* ram, u32 ram_size)
++{
++  if (!m_library_desc || ram_size < OS_MODULE_LIST_HEAD + 4)
++    return;
++  Refresh(ram, ram_size);
++}
++
++bool StaticRecompOverlays::AddRealModeCode(const char** why)
++{
++  const auto get_real_mode = reinterpret_cast<StaticRecompGetRealModeCodeFn>(
++      m_library.GetSymbolAddress(STATICRECOMP_GET_REAL_MODE_CODE_SYMBOL));
++  const StaticRecompRealModeTable* real_mode = get_real_mode ? get_real_mode() : nullptr;
++  for (u32 i = 0; real_mode && i < real_mode->num_entries; ++i)
++  {
++    const StaticRecompRealModeCode& entry = real_mode->entries[i];
++    if (entry.overlay->num_sections != 3 || entry.overlay->text_section != 1 ||
++        entry.overlay->num_chunks == 0 || !entry.overlay->section_table ||
++        !entry.overlay->chunks[0].function || entry.address >= 0x80000000u)
++    {
++      if (why)
++        *why = "malformed real-mode code";
++      return false;
++    }
++    AddFixed(entry.overlay, entry.address, entry.value);
++  }
++  return true;
++}
++
 +bool StaticRecompOverlays::Load(const std::string& game_id)
 +{
 +  if (s_library_path.empty())
@@ -2526,18 +2597,8 @@ index 0000000..970150e
 +      return reject("two overlays have the same layout");
 +  }
 +  SelectPatchSet();  // before the real-mode code, because it runs far more often
-+  const auto get_real_mode = reinterpret_cast<StaticRecompGetRealModeCodeFn>(
-+      m_library.GetSymbolAddress(STATICRECOMP_GET_REAL_MODE_CODE_SYMBOL));
-+  const StaticRecompRealModeTable* real_mode = get_real_mode ? get_real_mode() : nullptr;
-+  for (u32 i = 0; real_mode && i < real_mode->num_entries; ++i)
-+  {
-+    const StaticRecompRealModeCode& entry = real_mode->entries[i];
-+    if (entry.overlay->num_sections != 3 || entry.overlay->text_section != 1 ||
-+        entry.overlay->num_chunks == 0 || !entry.overlay->section_table ||
-+        !entry.overlay->chunks[0].function || entry.address >= 0x80000000u)
-+      return reject("malformed real-mode code");
-+    AddFixed(entry.overlay, entry.address, entry.value);
-+  }
++  if (!AddRealModeCode(&why))
++    return reject(why);
 +  m_game_id = desc->game_id;
 +  {
 +    // Plain text, not std::filesystem: the path is UTF-8 and can hold any letter.
@@ -3171,10 +3232,10 @@ index 0000000..970150e
 +}
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h
 new file mode 100644
-index 0000000..3f909f9
+index 0000000..e905e54
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,191 @@
 +// RecompCore: recompiled REL modules for the StaticRecomp CPU core (opt-in).
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
@@ -3213,6 +3274,18 @@ index 0000000..3f909f9
 +  // Turns on a patch set of the library, also before the core starts. Returns
 +  // false, and changes nothing, when the configured library doesn't have it.
 +  static bool EnablePatchSet(const std::string& name);
++
++  // Whether the loaded library has a patch set named `name` (empty is always true).
++  bool HasPatchSet(const std::string& name) const;
++  // Whether a patch set is currently active.
++  bool HasActivePatchSet() const { return m_patch_set != nullptr; }
++  // Switches the active patch set at runtime (empty turns patches off), rebuilding
++  // m_fixed, m_by_signature, and m_patch_refused and resetting caches. Returns false,
++  // and changes nothing, when the library doesn't have `name`.
++  bool SetPatchSet(const std::string& name);
++  // Re-scans guest RAM's module list and binds active patch inserts without modifying
++  // unpatched 4:3 RAM (when no patch set is active, never patches).
++  void RefreshFromRam(u8* ram, u32 ram_size);
 +
 +  bool Load(const std::string& game_id);
 +  void Unload();
@@ -3316,6 +3389,7 @@ index 0000000..3f909f9
 +  Lookup FindChunk(Linked& linked, u32 address, const u8* ram, u32 ram_size);
 +  Linked* FindFixed(u32 address, u32 msr);
 +  void AddFixed(const StaticRecompOverlay* overlay, u32 address, u32 value);
++  bool AddRealModeCode(const char** why);
 +  void SelectPatchSet();
 +  void ApplyPatches(const StaticRecompPatchGroup& group, const Linked* linked, u8* ram,
 +                    u32 ram_size);

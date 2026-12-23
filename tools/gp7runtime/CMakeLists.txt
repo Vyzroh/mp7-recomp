@@ -36,6 +36,8 @@ add_executable(gp7-native
   src/lobby_script.cpp
   src/card_sync.cpp
   src/host_log.cpp
+  src/crash_report.cpp
+  src/session_log.cpp
   src/sampler.cpp
   src/thread_placement.cpp
   src/diag.cpp

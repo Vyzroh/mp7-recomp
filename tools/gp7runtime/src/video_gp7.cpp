@@ -183,6 +183,7 @@ public:
   }
   void EndOfField() override { gp7video::EndOfField(); }
   void FlushGpu() override { gp7video::FlushGpu(); }
+  void SetAspectRatio(const std::string &aspect) override { gp7video::SetAspectRatio(aspect); }
   u8 StateVideoKind() const override { return m_is_null_backend ? 1 : 2; }
   u32 StateAbiTag() const override { return gp7video::StateAbiTag(); }
   bool SaveState(std::vector<u8> &out, std::string *error) override {

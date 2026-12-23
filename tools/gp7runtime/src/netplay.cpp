@@ -1342,10 +1342,24 @@ bool Netplay::OnField(std::uint64_t field, const std::array<GCPadStatus, 4> &loc
   // Wait for everybody's input for this field.
   const auto started = Clock::now();
   bool told = false;
+  bool waiting_notified = false;
+  struct WaitingGuard {
+    std::function<void(bool)> &cb;
+    bool &active;
+    ~WaitingGuard() {
+      if (active && cb)
+        cb(false);
+    }
+  } waiting_guard{m_options.on_waiting, waiting_notified};
   while (m_state == State::Playing && field > static_cast<std::uint64_t>(m_delay)) {
     const int missing = m_players & ~m_inputs[field].players;
     if (!missing)
       break;
+    if (!waiting_notified) {
+      waiting_notified = true;
+      if (m_options.on_waiting)
+        m_options.on_waiting(true);
+    }
     int player = 0;
     while (!(missing >> player & 1))
       ++player;

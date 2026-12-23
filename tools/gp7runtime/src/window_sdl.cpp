@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -14,6 +15,8 @@ namespace {
 class SdlWindow final : public Window {
 public:
   ~SdlWindow() override {
+    if (m_watch_installed)
+      SDL_RemoveEventWatch(WindowActivityWatch, this);
     for (SDL_Gamepad *pad : m_pads) {
       if (!pad)
         continue;
@@ -70,6 +73,8 @@ public:
       std::fprintf(stderr, "[window] no native handle for the renderer\n");
       return false;
     }
+    m_window_id = SDL_GetWindowID(m_window);
+    m_watch_installed = SDL_AddEventWatch(WindowActivityWatch, this);
     return true;
   }
 
@@ -112,14 +117,25 @@ public:
         break;
       case SDL_EVENT_GAMEPAD_ADDED:
         // The first free port; a pad that comes back gets its old port if only it was gone.
-        if (const auto free = std::find(m_pads.begin(), m_pads.end(), nullptr); free != m_pads.end())
+        if (const auto free = std::find(m_pads.begin(), m_pads.end(), nullptr); free != m_pads.end()) {
           *free = SDL_OpenGamepad(event.gdevice.which);
+          if (*free) {
+            const int port = static_cast<int>(free - m_pads.begin()) + 1;
+            const char *name = SDL_GetGamepadName(*free);
+            std::printf("[input] controller connected: port %d, %s\n", port,
+                        (name && *name) ? name : "unknown");
+          }
+        }
         break;
       case SDL_EVENT_GAMEPAD_REMOVED:
         // The other pads keep their ports, so nobody ends up playing another player.
-        for (SDL_Gamepad *&pad : m_pads) {
+        for (std::size_t i = 0; i < m_pads.size(); ++i) {
+          SDL_Gamepad *&pad = m_pads[i];
           if (!pad || SDL_GetGamepadID(pad) != event.gdevice.which)
             continue;
+          const char *name = SDL_GetGamepadName(pad);
+          std::printf("[input] controller disconnected: port %d, %s\n", static_cast<int>(i + 1),
+                      (name && *name) ? name : "unknown");
           SDL_CloseGamepad(pad);
           pad = nullptr;
         }
@@ -153,6 +169,18 @@ public:
   bool TakeOverlayToggle() override { return std::exchange(m_overlay_toggle, false); }
   bool TakeResized() override { return std::exchange(m_resized, false); }
   bool TakeEscapePressed() override { return std::exchange(m_escape, false); }
+  bool IsMinimized() const override {
+    return m_window && (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED) != 0;
+  }
+  bool IsWatchdogSuppressed() const override {
+    if (IsMinimized())
+      return true;
+    const std::uint64_t last = m_last_window_activity_ms.load(std::memory_order_relaxed);
+    if (last == 0)
+      return false;
+    const std::uint64_t now = SDL_GetTicks();
+    return now >= last && (now - last) < 2000;
+  }
   void ShowErrorMessage(const std::string &title, const std::string &message) override {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), message.c_str(), m_window);
   }
@@ -189,7 +217,28 @@ private:
     return state;
   }
 
+  static bool SDLCALL WindowActivityWatch(void *userdata, SDL_Event *event) {
+    auto *self = static_cast<SdlWindow *>(userdata);
+    if (!event)
+      return true;
+    switch (event->type) {
+    case SDL_EVENT_WINDOW_MOVED:
+    case SDL_EVENT_WINDOW_RESIZED:
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+    case SDL_EVENT_WINDOW_EXPOSED:
+      if (self->m_window_id == 0 || event->window.windowID == self->m_window_id)
+        self->m_last_window_activity_ms.store(SDL_GetTicks(), std::memory_order_relaxed);
+      break;
+    default:
+      break;
+    }
+    return true;
+  }
+
   SDL_Window *m_window = nullptr;
+  SDL_WindowID m_window_id = 0;
+  bool m_watch_installed = false;
+  std::atomic<std::uint64_t> m_last_window_activity_ms{0};
   void *m_handle = nullptr;
 #if defined(__APPLE__)
   SDL_MetalView m_metal_view = nullptr;

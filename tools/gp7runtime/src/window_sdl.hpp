@@ -45,6 +45,9 @@ public:
   virtual bool TakeOverlayToggle() = 0;      // true once per F10 press
   virtual bool TakeResized() = 0;            // true once after a size or fullscreen change
   virtual bool TakeEscapePressed() { return false; }  // true once per Esc press
+  virtual bool IsMinimized() const { return false; }
+  // True when minimized or when the window was moved/resized/exposed within the last 2 s.
+  virtual bool IsWatchdogSuppressed() const { return IsMinimized(); }
   virtual void ShowErrorMessage(const std::string &, const std::string &) {}
   struct StateSlotRequest {
     int slot = 0;     // 1..8, or 0 for none

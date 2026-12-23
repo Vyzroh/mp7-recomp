@@ -109,6 +109,8 @@ bool Core::LoadModule(const std::string &path, const std::string &overlays,
     why = "no dispatch or chunk table";
   else if (desc->num_rel_modules != 0)
     why = "RELs inside the main module aren't supported here; use the overlay library";
+  else if (!m_library.GetSymbolAddress("ppc_set_hle_hook"))
+    why = "can't call host functions (out of date); run setup again";
   if (why) {
     std::fprintf(stderr, "[native] can't use the module %s: %s\n", path.c_str(), why);
     return false;
@@ -144,6 +146,22 @@ bool Core::LoadModule(const std::string &path, const std::string &overlays,
     m_overlays.SetPackLoadedCallback([this](const Common::DynamicLibrary &lib, const char *name) {
       AttachHooksToLibrary(lib, name);
     });
+  }
+  return true;
+}
+
+bool Core::HasPatchSet(const std::string &patch_set) const {
+  return m_overlays.HasPatchSet(patch_set);
+}
+
+bool Core::SetPatchSet(const std::string &patch_set) {
+  StopLocalJumps();
+  if (!m_overlays.SetPatchSet(patch_set))
+    return false;
+  if (m_module) {
+    std::fill(m_chunk_state.begin(), m_chunk_state.end(), kUnverified);
+    m_chunk_hashes.assign(m_module->chunk_hashes,
+                          m_module->chunk_hashes + m_module->num_chunk_ranges);
   }
   return true;
 }
@@ -1700,6 +1718,8 @@ bool Core::LoadState(const u8 *data, std::size_t size, std::string *error) {
     m_chunk_hashes.assign(m_module->chunk_hashes, m_module->chunk_hashes + m_module->num_chunk_ranges);
   }
   m_overlays.Reset();
+  if (m_overlays.HasActivePatchSet())
+    m_overlays.RefreshFromRam(Ram(), RamSize());
   if (m_module && m_module->on_state_loaded)
     m_module->on_state_loaded(&m_cpu);
   return true;

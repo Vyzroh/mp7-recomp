@@ -199,6 +199,17 @@ int FindAdapter(const std::vector<std::string>& adapters, const std::string& sel
   return -1;
 }
 
+AspectMode ParseAspectMode(const std::string& aspect)
+{
+  if (aspect == "4:3")
+    return AspectMode::ForceStandard;
+  if (aspect == "16:9")
+    return AspectMode::ForceWide;
+  if (aspect == "stretch")
+    return AspectMode::Stretch;
+  return AspectMode::Auto;
+}
+
 void SelectBackend(const InitOptions& options, const WindowSystemInfo& wsi)
 {
   g_gpu_selection = {};
@@ -283,14 +294,7 @@ bool Init(VideoHost& host, const InitOptions& options)
     };
     if (!Config::GetLayer(Config::LayerType::Base))
       Config::AddLayer(std::make_unique<EmptyBaseLayer>());
-    AspectMode aspect = AspectMode::Auto;
-    if (options.aspect == "4:3")
-      aspect = AspectMode::ForceStandard;
-    else if (options.aspect == "16:9")
-      aspect = AspectMode::ForceWide;
-    else if (options.aspect == "stretch")
-      aspect = AspectMode::Stretch;
-    Config::SetBase(Config::GFX_ASPECT_RATIO, aspect);
+    Config::SetBase(Config::GFX_ASPECT_RATIO, ParseAspectMode(options.aspect));
     Config::SetBase(Config::GFX_WIDESCREEN_HACK, false);  // real 16:9 comes from the patch set
     // The runner's GameSettings/GP7E01.ini: the UI transitions and minigame effects change
     // the EFB format, and the safe texture cache / GPU decoding match what it rendered with.
@@ -682,6 +686,21 @@ void SetPerformanceOverlay(bool on)
 bool PerformanceOverlay()
 {
   return Config::Get(Config::GFX_SHOW_FPS);
+}
+
+void SetAspectRatio(const std::string& aspect)
+{
+  Config::SetBase(Config::GFX_ASPECT_RATIO, ParseAspectMode(aspect));
+  State& state = GetState();
+  if (state.initialized)
+  {
+    g_Config.Refresh();
+    g_Config.VerifyValidity();
+    if (state.dual_core)
+      AsyncRequests::GetInstance()->PushEvent([] { CheckForConfigChanges(); });
+    else
+      CheckForConfigChanges();
+  }
 }
 
 void SaveScreenshot(const std::string& path)

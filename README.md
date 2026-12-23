@@ -256,7 +256,7 @@ Play with 2 to 4 PCs over TCP lockstep netplay with adaptive input buffering. On
 
 - **Hotkeys (solo play):** press **Shift+F1** through **Shift+F8** to save to slots 1–8, and **F1** through **F8** to load from slots 1–8. You can also launch directly into a state with `--load-state <file>`.
 - **Storage:** save states are stored in `{user}\StateSaves\<GameID>.slot<1-8>.gp7state` (for example `GP7E01.slot1.gp7state`). Old Dolphin save states from v0.3.6 (`.s01`, `.sav`) in the same folder are left untouched and cannot be loaded in the native host.
-- **Compatibility:** a state is checked against the running region, disc revision, 16:9 widescreen setting, native-code build stamps, and platform before loading; mismatched, truncated, or corrupt files are refused cleanly without disturbing the running game.
+- **Compatibility:** save states carry across game updates as long as they are for the same region, disc revision, platform, and audio/video class (Null vs GPU). States saved in a different picture format (4:3 vs 16:9), internal resolution, anti-aliasing mode, or GPU renderer warn on the first press of **F1–F8**; press the same key again within 6 seconds to load anyway. Loading a 4:3 state in 16:9 (or vice versa) switches the picture format for the current session only without changing `config.ini`. Truncated, corrupt, or newer-version files are refused cleanly without disturbing the running game.
 - **Memory card safety:** loading an older save state never overwrites or rolls back your real `.gci` memory card saves on disk.
 - **Netplay & Achievements:** save states are disabled in netplay. Loading a save state marks the session as casual for Recomp Achievements (`savestate`).
 
@@ -319,6 +319,7 @@ $My AR code
 - **`robocopy` printed a long log; did it work?**: Check the `FAILED` column of the summary (it should be `0`) and `echo %ERRORLEVEL%` (0 to 7 is success). Add `/NFL /NDL /NP /NJH` to hide the per-file listing.
 - **`The process cannot access the file because it is being used by another process` when deleting a folder**: A terminal, Explorer window, or the game is still using it. Close them, or run `cd /d C:\` in the terminal, then delete again.
 - **First-run shader hitching**: Vulkan shaders are compiled once and cached in `user/Cache/Shaders` (or `{data}/Cache/Shaders` under RecompLauncher). Subsequent launches load from cache.
+- **Reporting a crash, freeze, or slowdown**: Export the log from RecompLauncher (or attach `Logs/host.log` from your data folder). Recent sessions rotate to `host-1.log`–`host-5.log`. If the game crashed, also attach the newest `Logs/crash-*.txt` (and `.dmp` on Windows). The startup `[report]` lines list the version, OS, free disk space, region, compiled pack count, and stamps; `[session]` lines summarize FPS, frame spikes, shaders, memory, and current scene every 60 seconds; `[watchdog]` lines flag stalls over 10 seconds.
 
 ## RecompLauncher Integration & Releases
 

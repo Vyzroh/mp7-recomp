@@ -26,9 +26,14 @@ public:
     std::string region_id;
     std::uint8_t revision = 0;
     bool widescreen_16_9 = false;
+    std::string initial_aspect = "auto";
+    std::string app_version;
+    std::string internal_resolution;
+    std::string antialiasing;
+    std::string renderer;
     std::string overlay_stamp;
     bool netplay = false;
-    std::function<void(const std::string &)> show_osd;
+    std::function<void(const std::string &, int)> show_osd;
   };
 
   explicit SaveStateManager(Config config);
@@ -51,7 +56,11 @@ public:
 
 private:
   savestate::Header MakeExpectedHeader() const;
-  void Notify(const std::string &message);
+  savestate::Meta MakeCurrentMeta() const;
+  void Notify(const std::string &message, int duration_ms = 3000);
+  bool LoadFromFileImpl(const std::filesystem::path &path, int slot, const std::string &label,
+                        std::string *error, bool *awaiting_confirm,
+                        std::string *switched_format_note);
 
   struct Pending {
     bool active = false;
@@ -63,6 +72,9 @@ private:
   };
 
   Config m_cfg;
+  bool m_widescreen_16_9 = false;
+  std::string m_current_aspect;
+  savestate::ConfirmTracker m_confirm;
   Pending m_pending;
   bool m_last_failed = false;
   std::string m_last_error;

@@ -394,6 +394,27 @@ class NativeHostStartupTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=60, env=self.env, cwd=elsewhere)
         self.assertIn("overlay library", result.stderr)  # module found next to the program
 
+    def test_user_static_recomp_modules_beats_program_folder(self):
+        """A module compiled into {user}/StaticRecompModules must win over a stale copy next to the program."""
+        fake_disc(self.user / "Game")
+        import shutil
+        program = self.root / "program"
+        program.mkdir()
+        shutil.copy2(HOST, program / HOST.name)
+        suffix = ".dll" if os.name == "nt" else ".dylib" if sys.platform == "darwin" else ".so"
+        mod_name = "gGP7E01_recomp" + suffix
+        ovl_name = "gGP7E01_overlays_index" + suffix
+        (program / mod_name).write_bytes(b"stale module next to exe")
+        modules = self.user / "StaticRecompModules"
+        modules.mkdir()
+        (modules / mod_name).write_bytes(b"fresh module in user dir")
+        (modules / ovl_name).write_bytes(b"fresh overlays in user dir")
+        result = subprocess.run([str(program / HOST.name), "--user-dir", str(self.user)],
+                                capture_output=True, text=True, timeout=60, env=self.env)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn(str(modules / mod_name), result.stderr)
+        self.assertNotIn(str(program / mod_name), result.stderr)
+
 
 class AchievementsWiringTest(unittest.TestCase):
     """Recomp Achievements in the host (Phase 4 step 10): same calls and memory mapping as

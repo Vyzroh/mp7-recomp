@@ -92,29 +92,41 @@ void TestCompatibilityRefusals() {
     CHECK(!CheckCompatibility(h, expected, &err));
     CHECK(err.find("Rev 0") != std::string::npos);
   }
-  // Wrong 16:9.
+  // Different 16:9 is NOT a hard refusal (handled by settings warning + runtime switch).
   {
     Header h = expected;
     h.widescreen_16_9 = true;
-    err.clear();
-    CHECK(!CheckCompatibility(h, expected, &err));
-    CHECK(err.find("16:9") != std::string::npos);
+    bool build_differs = true;
+    CHECK(CheckCompatibility(h, expected, &err, &build_differs));
+    CHECK(!build_differs);
   }
-  // Wrong module chunk count / hash / overlay stamp.
+  // Different module chunk count / hash / overlay stamp are allowed and flag build_differs.
   {
     Header h = expected;
     h.module_num_chunks = 999;
-    CHECK(!CheckCompatibility(h, expected, &err));
+    bool build_differs = false;
+    CHECK(CheckCompatibility(h, expected, &err, &build_differs));
+    CHECK(build_differs);
   }
   {
     Header h = expected;
     h.module_chunk_hash ^= 1ull;
-    CHECK(!CheckCompatibility(h, expected, &err));
+    bool build_differs = false;
+    CHECK(CheckCompatibility(h, expected, &err, &build_differs));
+    CHECK(build_differs);
   }
   {
     Header h = expected;
     h.overlay_stamp = "other-stamp";
-    CHECK(!CheckCompatibility(h, expected, &err));
+    bool build_differs = false;
+    CHECK(CheckCompatibility(h, expected, &err, &build_differs));
+    CHECK(build_differs);
+  }
+  // Identical build leaves build_differs false.
+  {
+    bool build_differs = true;
+    CHECK(CheckCompatibility(expected, expected, &err, &build_differs));
+    CHECK(!build_differs);
   }
   // Wrong platform tag.
   {
@@ -241,6 +253,198 @@ void TestAtomicWriteAndSlotPath() {
   fs::remove_all(dir, ec);
 }
 
+void TestMetaAndSectionVersions() {
+  Meta m;
+  m.app_version = "0.3.8";
+  m.picture_format = "16:9";
+  m.internal_resolution = "3x";
+  m.antialiasing = "msaa4";
+  m.renderer = "D3D";  // normalized to D3D11
+  const std::vector<std::uint8_t> encoded_meta = EncodeMeta(m);
+
+  Meta decoded;
+  std::string err;
+  CHECK(DecodeMeta(encoded_meta.data(), encoded_meta.size(), decoded, &err));
+  CHECK(decoded.app_version == "0.3.8");
+  CHECK(decoded.picture_format == "16:9");
+  CHECK(decoded.internal_resolution == "3x");
+  CHECK(decoded.antialiasing == "msaa4");
+  CHECK(decoded.renderer == "D3D11");
+  CHECK(decoded.ver_core == 1 && decoded.ver_ram == 1 && decoded.ver_devices == 1 &&
+        decoded.ver_aram == 1 && decoded.ver_audio == 1 && decoded.ver_hle == 1 &&
+        decoded.ver_video == 1);
+  CHECK(CheckSectionVersions(decoded, &err));
+
+  // Unknown keys are ignored and absent version keys default to 1.
+  {
+    const std::string text =
+        "app_version=0.4.0\r\nfuture_key=some_value\nrenderer=Vulkan\n\nanother_unknown=123\n";
+    Meta parsed_meta;
+    CHECK(DecodeMeta(reinterpret_cast<const std::uint8_t *>(text.data()), text.size(), parsed_meta,
+                     &err));
+    CHECK(parsed_meta.app_version == "0.4.0");
+    CHECK(parsed_meta.renderer == "Vulkan");
+    CHECK(parsed_meta.ver_core == 1 && parsed_meta.ver_video == 1);
+    CHECK(CheckSectionVersions(parsed_meta, &err));
+  }
+
+  // Newer section version is refused with the exact user-facing message.
+  {
+    const std::string text = "app_version=0.9.0\nver_core=2\n";
+    Meta parsed_meta;
+    CHECK(DecodeMeta(reinterpret_cast<const std::uint8_t *>(text.data()), text.size(), parsed_meta,
+                     &err));
+    CHECK(parsed_meta.ver_core == 2);
+    err.clear();
+    CHECK(!CheckSectionVersions(parsed_meta, &err));
+    CHECK(err == "made by a newer version of the game; update to load it");
+  }
+  {
+    const std::string text = "ver_video=3\n";
+    Meta parsed_meta;
+    CHECK(DecodeMeta(reinterpret_cast<const std::uint8_t *>(text.data()), text.size(), parsed_meta,
+                     &err));
+    err.clear();
+    CHECK(!CheckSectionVersions(parsed_meta, &err));
+    CHECK(err == "made by a newer version of the game; update to load it");
+  }
+
+  // Corrupt or oversized META is refused.
+  {
+    const std::string bad_line = "no_equals_sign\n";
+    Meta parsed_meta;
+    CHECK(!DecodeMeta(reinterpret_cast<const std::uint8_t *>(bad_line.data()), bad_line.size(),
+                      parsed_meta, &err));
+  }
+  {
+    const std::string bad_ver = "ver_core=0\n";
+    Meta parsed_meta;
+    CHECK(!DecodeMeta(reinterpret_cast<const std::uint8_t *>(bad_ver.data()), bad_ver.size(),
+                      parsed_meta, &err));
+  }
+  {
+    const std::string bad_ver = "ver_ram=abc\n";
+    Meta parsed_meta;
+    CHECK(!DecodeMeta(reinterpret_cast<const std::uint8_t *>(bad_ver.data()), bad_ver.size(),
+                      parsed_meta, &err));
+  }
+  {
+    std::vector<std::uint8_t> huge(kMaxMetaSize + 1, static_cast<std::uint8_t>('a'));
+    Meta parsed_meta;
+    CHECK(!DecodeMeta(huge.data(), huge.size(), parsed_meta, &err));
+  }
+
+  // META round-trips inside .gp7state container alongside existing sections.
+  {
+    std::vector<Section> secs = SampleSections();
+    secs.push_back({kSecMeta, encoded_meta});
+    std::vector<std::uint8_t> file_bytes;
+    CHECK(EncodeFile(SampleHeader(), secs, file_bytes, &err));
+    ParsedFile parsed;
+    CHECK(DecodeFile(std::move(file_bytes), parsed, &err));
+    const SectionView *sec_meta = parsed.Find(kSecMeta);
+    CHECK(sec_meta != nullptr);
+    Meta m2;
+    CHECK(DecodeMeta(sec_meta->data, sec_meta->size, m2, &err));
+    CHECK(m2.renderer == "D3D11" && m2.internal_resolution == "3x");
+  }
+}
+
+void TestSettingsCompareAndWarnings() {
+  Header cur_hdr = SampleHeader();
+  cur_hdr.widescreen_16_9 = true;
+  Meta cur_meta;
+  cur_meta.app_version = "0.3.8";
+  cur_meta.picture_format = "16:9";
+  cur_meta.internal_resolution = "1x";
+  cur_meta.antialiasing = "none";
+  cur_meta.renderer = "Vulkan";
+
+  // 0.3.7 state (no META): same picture format -> no warning even with current 1x/none/Vulkan.
+  {
+    Header old_hdr = cur_hdr;
+    const SettingsDiff d = CompareSettings(old_hdr, nullptr, cur_hdr, cur_meta);
+    CHECK(!d.Any());
+  }
+  // 0.3.7 state (no META): different picture format -> warns only about 4:3 vs 16:9.
+  {
+    Header old_hdr = cur_hdr;
+    old_hdr.widescreen_16_9 = false;
+    const SettingsDiff d = CompareSettings(old_hdr, nullptr, cur_hdr, cur_meta);
+    CHECK(d.Any() && d.picture_format_differs && d.diffs.size() == 1);
+    const std::string msg = FormatSettingsWarning(d, 1, "slot 1");
+    CHECK(msg.find("Slot 1 was saved in 4:3 (you're in 16:9).") != std::string::npos);
+    CHECK(msg.find("Press F1 again to load it anyway.") != std::string::npos);
+  }
+  // Different app_version only -> no warning.
+  {
+    Meta saved_meta = cur_meta;
+    saved_meta.app_version = "0.3.7";
+    const SettingsDiff d = CompareSettings(cur_hdr, &saved_meta, cur_hdr, cur_meta);
+    CHECK(!d.Any());
+  }
+  // D3D vs D3D11 normalization -> no warning.
+  {
+    Meta saved_meta = cur_meta;
+    saved_meta.renderer = "D3D";
+    Meta cur_d3d11 = cur_meta;
+    cur_d3d11.renderer = "D3D11";
+    const SettingsDiff d = CompareSettings(cur_hdr, &saved_meta, cur_hdr, cur_d3d11);
+    CHECK(!d.Any());
+  }
+  // Resolution, AA, renderer differences -> warns and names all of them.
+  {
+    Meta saved_meta = cur_meta;
+    saved_meta.internal_resolution = "3x";
+    saved_meta.antialiasing = "msaa4";
+    saved_meta.renderer = "D3D12";
+    const SettingsDiff d = CompareSettings(cur_hdr, &saved_meta, cur_hdr, cur_meta);
+    CHECK(d.Any() && !d.picture_format_differs && d.diffs.size() == 3);
+    const std::string msg = FormatSettingsWarning(d, 2, "slot 2");
+    CHECK(msg.find("3x") != std::string::npos && msg.find("4x MSAA") != std::string::npos &&
+          msg.find("D3D12") != std::string::npos);
+    CHECK(msg.find("Press F2 again") != std::string::npos);
+    const std::string cli_msg = FormatSettingsWarning(d, 0, "state.gp7state");
+    CHECK(cli_msg.find("loading anyway") != std::string::npos);
+    CHECK(cli_msg.find("Press F") == std::string::npos);
+  }
+}
+
+void TestConfirmTracker() {
+  ConfirmTracker t;
+  const std::filesystem::path p1 = "GP7E01.slot1.gp7state";
+  const std::filesystem::path p2 = "GP7E01.slot2.gp7state";
+
+  // First press arms, second press within 6s confirms and disarms.
+  CHECK(!t.CheckOrArm(1, p1, 1000, 5000, 10000));
+  CHECK(t.IsArmed());
+  CHECK(t.CheckOrArm(1, p1, 1000, 5000, 16000));  // exactly 6000ms -> confirmed
+  CHECK(!t.IsArmed());
+  // Next press must arm again.
+  CHECK(!t.CheckOrArm(1, p1, 1000, 5000, 16500));
+
+  // Timeout (> 6000ms) cancels old arm and re-arms.
+  CHECK(!t.CheckOrArm(1, p1, 1000, 5000, 22501));
+  CHECK(t.CheckOrArm(1, p1, 1000, 5000, 25000));
+
+  // Pressing another slot cancels the first slot.
+  CHECK(!t.CheckOrArm(1, p1, 1000, 5000, 30000));
+  CHECK(!t.CheckOrArm(2, p2, 2000, 6000, 31000));
+  CHECK(!t.CheckOrArm(1, p1, 1000, 5000, 32000));
+
+  // Explicit cancel (e.g. save) disarms.
+  t.Cancel();
+  CHECK(!t.IsArmed());
+  CHECK(!t.CheckOrArm(1, p1, 1000, 5000, 33000));
+
+  // Changed file size cancels confirmation.
+  CHECK(!t.CheckOrArm(1, p1, 1001, 5000, 34000));
+  // Changed file mtime cancels confirmation.
+  CHECK(!t.CheckOrArm(1, p1, 1001, 5001, 35000));
+  // Matching new fingerprint confirms.
+  CHECK(t.CheckOrArm(1, p1, 1001, 5001, 36000));
+}
+
 } // namespace
 
 int main() {
@@ -248,6 +452,9 @@ int main() {
   TestCompatibilityRefusals();
   TestTruncationCorruptionAndOldDolphin();
   TestAtomicWriteAndSlotPath();
+  TestMetaAndSectionVersions();
+  TestSettingsCompareAndWarnings();
+  TestConfirmTracker();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d of %d checks FAILED\n", g_failures, g_checks);
     return 1;

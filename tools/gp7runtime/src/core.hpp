@@ -49,6 +49,8 @@ public:
   // patch_set: a patch set of the overlay library to turn on ("16:9 Widescreen"), or empty.
   bool LoadModule(const std::string &path, const std::string &overlays,
                   const std::string &patch_set = {});
+  bool HasPatchSet(const std::string &patch_set) const;
+  bool SetPatchSet(const std::string &patch_set);
   const StaticRecompModuleDesc *Module() const { return m_module; }
 
   CPUState &Cpu() { return m_cpu; }

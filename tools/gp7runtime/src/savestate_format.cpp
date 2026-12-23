@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
+#include <string_view>
 #include <thread>
 
 #ifdef _WIN32
@@ -54,6 +56,47 @@ bool LooksLikeDolphinState(const std::uint8_t *data, std::size_t size) {
   if (size >= 6 && std::memcmp(data, "GP7", 3) == 0)
     return true;
   return false;
+}
+
+bool ParsePositiveU32(std::string_view s, std::uint32_t &out) {
+  if (s.empty())
+    return false;
+  std::uint64_t v = 0;
+  for (char c : s) {
+    if (c < '0' || c > '9')
+      return false;
+    v = v * 10 + static_cast<std::uint64_t>(c - '0');
+    if (v > std::numeric_limits<std::uint32_t>::max())
+      return false;
+  }
+  if (v == 0)
+    return false;
+  out = static_cast<std::uint32_t>(v);
+  return true;
+}
+
+std::string NormalizeRenderer(const std::string &r) {
+  if (r == "D3D" || r == "d3d" || r == "d3d11")
+    return "D3D11";
+  return r;
+}
+
+std::string FormatAaLabel(const std::string &aa) {
+  if (aa == "none" || aa == "off")
+    return "AA off";
+  if (aa == "msaa2")
+    return "2x MSAA";
+  if (aa == "msaa4")
+    return "4x MSAA";
+  if (aa == "msaa8")
+    return "8x MSAA";
+  if (aa == "ssaa2")
+    return "2x SSAA";
+  if (aa == "ssaa4")
+    return "4x SSAA";
+  if (aa == "ssaa8")
+    return "8x SSAA";
+  return aa;
 }
 
 } // namespace
@@ -283,7 +326,139 @@ bool DecodeFile(std::vector<std::uint8_t> raw, ParsedFile &out, std::string *err
   return true;
 }
 
-bool CheckCompatibility(const Header &actual, const Header &expected, std::string *error) {
+std::vector<std::uint8_t> EncodeMeta(const Meta &meta) {
+  std::string text;
+  text.reserve(256);
+  const auto add_str = [&text](const char *key, const std::string &val) {
+    if (!val.empty()) {
+      text += key;
+      text += '=';
+      text += val;
+      text += '\n';
+    }
+  };
+  const auto add_u32 = [&text](const char *key, std::uint32_t val) {
+    text += key;
+    text += '=';
+    text += std::to_string(val);
+    text += '\n';
+  };
+  add_str("app_version", meta.app_version);
+  add_str("picture_format", meta.picture_format);
+  add_str("internal_resolution", meta.internal_resolution);
+  add_str("antialiasing", meta.antialiasing);
+  add_str("renderer", NormalizeRenderer(meta.renderer));
+  add_u32("ver_core", meta.ver_core);
+  add_u32("ver_ram", meta.ver_ram);
+  add_u32("ver_devices", meta.ver_devices);
+  add_u32("ver_aram", meta.ver_aram);
+  add_u32("ver_audio", meta.ver_audio);
+  add_u32("ver_hle", meta.ver_hle);
+  add_u32("ver_video", meta.ver_video);
+  return std::vector<std::uint8_t>(text.begin(), text.end());
+}
+
+bool DecodeMeta(const std::uint8_t *data, std::size_t size, Meta &out, std::string *error) {
+  out = Meta{};
+  if (size > kMaxMetaSize) {
+    if (error)
+      *error = "save state metadata section is too large";
+    return false;
+  }
+  const std::string_view text(reinterpret_cast<const char *>(data), size);
+  std::size_t pos = 0;
+  while (pos < text.size()) {
+    std::size_t nl = text.find('\n', pos);
+    if (nl == std::string_view::npos)
+      nl = text.size();
+    std::string_view line = text.substr(pos, nl - pos);
+    pos = nl < text.size() ? nl + 1 : text.size();
+    if (!line.empty() && line.back() == '\r')
+      line.remove_suffix(1);
+    if (line.empty())
+      continue;
+    const std::size_t eq = line.find('=');
+    if (eq == std::string_view::npos || eq == 0) {
+      if (error)
+        *error = "corrupt save state metadata";
+      return false;
+    }
+    const std::string_view key = line.substr(0, eq);
+    const std::string_view val = line.substr(eq + 1);
+    if (key == "app_version") {
+      out.app_version.assign(val);
+    } else if (key == "picture_format") {
+      out.picture_format.assign(val);
+    } else if (key == "internal_resolution") {
+      out.internal_resolution.assign(val);
+    } else if (key == "antialiasing") {
+      out.antialiasing.assign(val);
+    } else if (key == "renderer") {
+      out.renderer = NormalizeRenderer(std::string(val));
+    } else if (key == "ver_core") {
+      if (!ParsePositiveU32(val, out.ver_core)) {
+        if (error)
+          *error = "corrupt save state metadata (ver_core)";
+        return false;
+      }
+    } else if (key == "ver_ram") {
+      if (!ParsePositiveU32(val, out.ver_ram)) {
+        if (error)
+          *error = "corrupt save state metadata (ver_ram)";
+        return false;
+      }
+    } else if (key == "ver_devices") {
+      if (!ParsePositiveU32(val, out.ver_devices)) {
+        if (error)
+          *error = "corrupt save state metadata (ver_devices)";
+        return false;
+      }
+    } else if (key == "ver_aram") {
+      if (!ParsePositiveU32(val, out.ver_aram)) {
+        if (error)
+          *error = "corrupt save state metadata (ver_aram)";
+        return false;
+      }
+    } else if (key == "ver_audio") {
+      if (!ParsePositiveU32(val, out.ver_audio)) {
+        if (error)
+          *error = "corrupt save state metadata (ver_audio)";
+        return false;
+      }
+    } else if (key == "ver_hle") {
+      if (!ParsePositiveU32(val, out.ver_hle)) {
+        if (error)
+          *error = "corrupt save state metadata (ver_hle)";
+        return false;
+      }
+    } else if (key == "ver_video") {
+      if (!ParsePositiveU32(val, out.ver_video)) {
+        if (error)
+          *error = "corrupt save state metadata (ver_video)";
+        return false;
+      }
+    }
+    // Unknown keys are intentionally ignored for forward compatibility.
+  }
+  return true;
+}
+
+bool CheckSectionVersions(const Meta &meta, std::string *error) {
+  if (meta.ver_core > kSecCoreVersion || meta.ver_ram > kSecRamVersion ||
+      meta.ver_devices > kSecDevicesVersion || meta.ver_aram > kSecAramVersion ||
+      meta.ver_audio > kSecAudioVersion || meta.ver_hle > kSecHleVersion ||
+      meta.ver_video > kSecVideoVersion) {
+    if (error)
+      *error = "made by a newer version of the game; update to load it";
+    return false;
+  }
+  return true;
+}
+
+bool CheckCompatibility(const Header &actual, const Header &expected, std::string *error,
+                        bool *build_differs) {
+  if (build_differs)
+    *build_differs = false;
   if (actual.format_version != expected.format_version) {
     if (error)
       *error = "save state format version mismatch";
@@ -301,19 +476,6 @@ bool CheckCompatibility(const Header &actual, const Header &expected, std::strin
                std::to_string(expected.revision);
     return false;
   }
-  if (actual.widescreen_16_9 != expected.widescreen_16_9) {
-    if (error)
-      *error = std::string("save state is ") + (actual.widescreen_16_9 ? "16:9" : "4:3") +
-               ", but the game is running in " + (expected.widescreen_16_9 ? "16:9" : "4:3");
-    return false;
-  }
-  if (actual.module_num_chunks != expected.module_num_chunks ||
-      actual.module_chunk_hash != expected.module_chunk_hash ||
-      actual.overlay_stamp != expected.overlay_stamp) {
-    if (error)
-      *error = "save state does not match this native code build (module or overlays differ)";
-    return false;
-  }
   if (actual.video_kind != expected.video_kind || actual.video_state_abi != expected.video_state_abi) {
     if (error)
       *error = "save state video mode does not match the current renderer";
@@ -324,6 +486,100 @@ bool CheckCompatibility(const Header &actual, const Header &expected, std::strin
       *error = "save state audio mode does not match";
     return false;
   }
+  if (actual.module_num_chunks != expected.module_num_chunks ||
+      actual.module_chunk_hash != expected.module_chunk_hash ||
+      actual.overlay_stamp != expected.overlay_stamp) {
+    if (build_differs)
+      *build_differs = true;
+  }
+  return true;
+}
+
+SettingsDiff CompareSettings(const Header &actual_header, const Meta *actual_meta,
+                             const Header &current_header, const Meta &current_meta) {
+  SettingsDiff out;
+  if (actual_header.widescreen_16_9 != current_header.widescreen_16_9) {
+    out.picture_format_differs = true;
+    out.diffs.push_back({actual_header.widescreen_16_9 ? "16:9" : "4:3",
+                         current_header.widescreen_16_9 ? "16:9" : "4:3"});
+  }
+  if (actual_meta) {
+    if (!actual_meta->internal_resolution.empty() && !current_meta.internal_resolution.empty() &&
+        actual_meta->internal_resolution != current_meta.internal_resolution) {
+      out.diffs.push_back({actual_meta->internal_resolution, current_meta.internal_resolution});
+    }
+    if (!actual_meta->antialiasing.empty() && !current_meta.antialiasing.empty() &&
+        actual_meta->antialiasing != current_meta.antialiasing) {
+      out.diffs.push_back(
+          {FormatAaLabel(actual_meta->antialiasing), FormatAaLabel(current_meta.antialiasing)});
+    }
+    if (!actual_meta->renderer.empty() && !current_meta.renderer.empty()) {
+      const std::string saved_r = NormalizeRenderer(actual_meta->renderer);
+      const std::string curr_r = NormalizeRenderer(current_meta.renderer);
+      if (saved_r != curr_r)
+        out.diffs.push_back({saved_r, curr_r});
+    }
+  }
+  return out;
+}
+
+std::string FormatSettingsWarning(const SettingsDiff &diff, int slot, const std::string &label) {
+  std::string saved, current;
+  for (std::size_t i = 0; i < diff.diffs.size(); ++i) {
+    if (i > 0) {
+      saved += ", ";
+      current += ", ";
+    }
+    saved += diff.diffs[i].saved;
+    current += diff.diffs[i].current;
+  }
+  const std::string who = slot > 0 ? ("Slot " + std::to_string(slot))
+                                   : (label.empty() ? std::string("State") : label);
+  if (slot > 0) {
+    return who + " was saved in " + saved + " (you're in " + current + ").\nPress F" +
+           std::to_string(slot) + " again to load it anyway.";
+  }
+  return who + " was saved in " + saved + " (you're in " + current + "); loading anyway.";
+}
+
+void ConfirmTracker::Cancel() {
+  m_active = false;
+  m_slot = 0;
+  m_path.clear();
+  m_file_size = 0;
+  m_file_mtime_ns = 0;
+  m_armed_at_ms = 0;
+}
+
+bool ConfirmTracker::CheckOrArm(int slot, const std::filesystem::path &path,
+                                std::uint64_t file_size, std::int64_t file_mtime_ns,
+                                std::int64_t now_ms) {
+  if (m_active && m_slot == slot && m_path == path && m_file_size == file_size &&
+      m_file_mtime_ns == file_mtime_ns && now_ms >= m_armed_at_ms &&
+      (now_ms - m_armed_at_ms) <= kWindowMs) {
+    Cancel();
+    return true;
+  }
+  m_active = true;
+  m_slot = slot;
+  m_path = path;
+  m_file_size = file_size;
+  m_file_mtime_ns = file_mtime_ns;
+  m_armed_at_ms = now_ms;
+  return false;
+}
+
+bool FileFingerprint(const std::filesystem::path &path, std::uint64_t &size,
+                     std::int64_t &mtime_ns) {
+  std::error_code ec;
+  const std::uintmax_t sz = std::filesystem::file_size(path, ec);
+  if (ec)
+    return false;
+  const auto wt = std::filesystem::last_write_time(path, ec);
+  if (ec)
+    return false;
+  size = static_cast<std::uint64_t>(sz);
+  mtime_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(wt.time_since_epoch()).count();
   return true;
 }
 

@@ -70,12 +70,14 @@
 #include "Common/MsgHandler.h"
 #include "boot.hpp"
 #include "cheats.hpp"
+#include "crash_report.hpp"
 #include "default_config.hpp"
 #include "exit_codes.hpp"
 #include "core.hpp"
 #include "devices.hpp"
 #include "frontend_config.hpp"
 #include "host_log.hpp"
+#include "session_log.hpp"
 #include "lobby_script.hpp"
 #include "mp7_hle.hpp"
 #include "mp7_region.hpp"
@@ -177,7 +179,9 @@ int Usage(std::FILE *out = stderr) {
                "       [--precompile-shaders]  (with --user-dir: compile the shader caches for config.ini's\n"
                "        backend and options, then exit; no game)\n"
                "       [--shader-seed <folder>]  (pipeline lists to merge, default <exe dir>/ShaderSeed)\n"
-               "       [--load-state <file>]  (load a native .gp7state file at startup; off in netplay)\n");
+               "       [--load-state <file>]  (load a native .gp7state file at startup; off in netplay)\n"
+               "       [--test-crash <segv|abort|terminate|thread|stack>]  (for tests: trigger a crash)\n"
+               "       [--test-freeze]  (for tests: pause the guest once so the watchdog fires)\n");
   return out == stdout ? gp7::kExitOk : kCouldNotStart;
 }
 
@@ -403,15 +407,16 @@ const char *LibrarySuffix() {
 #endif
 }
 
-// The recompiled module as the runner finds it: STATICRECOMP_MODULE, then next to the
-// program, then {user}/StaticRecompModules.
+// The recompiled module: STATICRECOMP_MODULE, then {user}/StaticRecompModules, then next to the
+// program. Checking {user}/StaticRecompModules first matches FindOverlays and ensures an updated
+// setup's module wins over a stale copy left next to the program by an older install.
 std::filesystem::path FindModule(const std::filesystem::path &user, const std::filesystem::path &exe_dir) {
   namespace fs = std::filesystem;
   std::error_code ec;
   if (const char *env = std::getenv("STATICRECOMP_MODULE"); env && *env)  // empty counts as unset
     return fs::is_regular_file(env, ec) ? fs::path(env) : fs::path();
   const std::string name = std::string("g") + mp7::ActiveRegion().id + "_recomp" + LibrarySuffix();
-  for (const fs::path &folder : {exe_dir, user.empty() ? fs::path() : user / "StaticRecompModules"})
+  for (const fs::path &folder : {user.empty() ? fs::path() : user / "StaticRecompModules", exe_dir})
     if (!folder.empty() && fs::is_regular_file(folder / name, ec))
       return folder / name;
   return {};
@@ -520,10 +525,13 @@ std::filesystem::path WideOption(const wchar_t *flag) {
 int main(int argc, char **argv) {
   // The log needs the user folder, so look for it before the real parsing.
   std::string user_dir, command_line;
+  bool is_precompile_shaders = false;
   for (int i = 1; i < argc; ++i) {
     command_line += std::string(" ") + argv[i];
     if (std::string_view(argv[i]) == "--user-dir" && i + 1 < argc)
       user_dir = argv[i + 1];
+    else if (std::string_view(argv[i]) == "--precompile-shaders")
+      is_precompile_shaders = true;
   }
 #ifdef _WIN32
   const std::filesystem::path user_dir_path = WideOption(L"--user-dir").empty() ? std::filesystem::path(user_dir) : WideOption(L"--user-dir");
@@ -534,7 +542,21 @@ int main(int argc, char **argv) {
     std::error_code ec;
     const std::filesystem::path user = std::filesystem::absolute(user_dir_path, ec);
     gp7::HostLog::Get().Start();
-    gp7::HostLog::Get().Open(user / "Logs", command_line);
+    gp7::HostLog::Get().Open(user / "Logs", command_line,
+                             is_precompile_shaders ? "shaders.log" : "");
+    gp7::crash::Context crash_ctx;
+    crash_ctx.logs_dir = user / "Logs";
+    crash_ctx.version = gp7::session::VersionString();
+    crash_ctx.original_stderr_fd = gp7::HostLog::Get().OriginalStderrFd();
+    gp7::crash::Install(crash_ctx);
+    gp7::session::PrintHeader(crash_ctx.version, user);
+    if (!is_precompile_shaders)
+      gp7::HostLog::Get().PrintPreviousSessionReport();
+  } else {
+    gp7::crash::Context crash_ctx;
+    crash_ctx.version = gp7::session::VersionString();
+    crash_ctx.original_stderr_fd = gp7::HostLog::Get().OriginalStderrFd();
+    gp7::crash::Install(crash_ctx);
   }
   int code;
   try {
@@ -581,6 +603,8 @@ int Run(int argc, char **argv) {
   int netplay_players = 0;  // --netplay-players; 0: 2 without a lobby, up to 4 with one
   std::string language_flag;  // --language, else config.ini's Game/language
   std::string lobby_script;
+  std::string test_crash;
+  bool test_freeze = false;
   std::filesystem::path load_state_path;
   struct ScheduledStateOp {
     std::uint64_t field = 0;
@@ -720,11 +744,23 @@ int Run(int argc, char **argv) {
     }
     else if (arg == "--stop-at-field") { stop_at_field = std::stoull(value()); }
     else if (arg == "--print-ram-hash") { print_ram_hash = true; }
+    else if (arg == "--test-crash") { test_crash = value(); }
+    else if (arg == "--test-freeze") { test_freeze = true; }
     else {
       std::fprintf(stderr, "unknown option %s\n", argv[i]);
       return Usage();
     }
   }
+  if (!test_crash.empty()) {
+    std::printf("[test] triggering crash: %s\n", test_crash.c_str());
+    std::fflush(stdout);
+    gp7::crash::TriggerTestCrash(test_crash);
+    std::fprintf(stderr, "--test-crash: unknown kind %s (use segv, abort, terminate, thread or stack)\n",
+                 test_crash.c_str());
+    return Usage();
+  }
+  if (test_freeze)
+    gp7::session::SetTestFreeze(true);
   namespace fs = std::filesystem;
   std::error_code ec;
   const fs::path exe_dir = ExecutableDirectory(argv[0]);
@@ -784,6 +820,7 @@ int Run(int argc, char **argv) {
       const gp7::SettingsResult s_res = gp7::RunSettingsScreen(user_path, s_opts);
       if (s_res == gp7::SettingsResult::Quit) {
         std::printf("[native] settings: cancelled\n");
+        gp7::HostLog::Get().SetExitReason("settings window closed");
         return gp7::kExitOk;
       }
       if (s_res == gp7::SettingsResult::Error)  // never block the game on the settings window
@@ -1050,6 +1087,7 @@ int Run(int argc, char **argv) {
   if (!core.LoadModule(gp7::PathToUtf8(module), gp7::PathToUtf8(overlays),
                        aspect == "16:9" ? "16:9 Widescreen" : ""))
     return kNativeCodeMissing;  // the module or the overlay library doesn't load or doesn't fit
+  gp7::crash::SetCpuState(&core.Cpu());
   if (std::string_view(core.Module()->game_id) != region.id) {
     std::fprintf(stderr, "the native code %s is for %s, but the disc is %s; run setup again\n",
                  gp7::PathToUtf8(module).c_str(), core.Module()->game_id, region.id);
@@ -1153,9 +1191,13 @@ int Run(int argc, char **argv) {
     core.SetEnsurePackCallback([&pack_manager, &window](const char *rel_name) {
       if (window)
         window->TakeEscapePressed();  // clear any Esc pressed before this wait
-      return pack_manager->EnsurePack(rel_name);
+      gp7::session::SetWaitingForPack(rel_name);
+      const bool ok = pack_manager->EnsurePack(rel_name);
+      gp7::session::ClearWaitingForPack();
+      return ok;
     });
     mp7::hle::SetRelPrefetchCallback([&pack_manager](const char *rel_name) {
+      gp7::session::OnRelActivity(rel_name);
       pack_manager->Prefetch(rel_name);
     });
 
@@ -1219,6 +1261,20 @@ int Run(int argc, char **argv) {
     }
   }
   // Resolve save root (folder holding GC/) and migrate old saves (copy-only) before mounting.
+  {
+    const fs::path pack_dir = overlays.empty()
+                                  ? fs::path()
+                                  : overlays.parent_path() / (std::string("g") + region.id + "_packs");
+    const int packs_ready = initial_pack_status.valid
+                                ? initial_pack_status.ready
+                                : gp7::session::CountCompiledPacks(pack_dir, LibrarySuffix());
+    const int packs_total = initial_pack_status.valid ? initial_pack_status.total : 129;
+    const std::string compile_mode = netplay_on ? "netplay (all required)" : ui_settings.compile_mode;
+    const std::string module_stamp = OverlayStamp(module);
+    const std::string overlays_stamp = OverlayStamp(overlays);
+    gp7::session::PrintLoadSummary(region.name, region.id, region.revision, packs_ready, packs_total,
+                                   compile_mode, module_stamp, overlays_stamp);
+  }
   const bool interactive_saves =
       windowed && !seconds_set && script.empty() && automation.empty() &&
       !deterministic_flag && start_at.empty() && !precompile_shaders &&
@@ -1318,6 +1374,7 @@ int Run(int argc, char **argv) {
       netplay_options.players = netplay_players ? netplay_players : 2;
     }
     netplay_options.field_seconds = region.pal ? gp7::kPalFieldSeconds : gp7::kFieldSeconds;
+    netplay_options.on_waiting = [](bool waiting) { gp7::session::SetWaitingForNetplay(waiting); };
     netplay = std::make_unique<gp7::Netplay>(netplay_options);
     // Save sync (card_sync.hpp): the host sends its card and settings memory; a joiner
     // plays on a copy in {user}/GC/Netplay/Card A (emptied at every session), so its own
@@ -1391,8 +1448,10 @@ int Run(int argc, char **argv) {
       std::fprintf(stderr, "--netplay-lobby needs the renderer build (GP7RUNTIME_WITH_GP7VIDEO)\n");
 #endif
     }
-    if (lobby == gp7::LobbyResult::Left)
+    if (lobby == gp7::LobbyResult::Left) {
+      gp7::HostLog::Get().SetExitReason("netplay lobby closed");
       return gp7::kExitOk;
+    }
     if (lobby == gp7::LobbyResult::Error)
       return kCouldNotStart;
     if (lobby == gp7::LobbyResult::Failed) {
@@ -1508,11 +1567,27 @@ int Run(int argc, char **argv) {
   state_cfg.region_id = region.id;
   state_cfg.revision = static_cast<std::uint8_t>(region.revision);
   state_cfg.widescreen_16_9 = (aspect == "16:9");
+  state_cfg.initial_aspect = aspect;
+#ifdef MP7_RECOMP_VERSION
+  state_cfg.app_version = MP7_RECOMP_VERSION;
+#endif
+  state_cfg.renderer = video_backend.empty() ? "none"
+                       : (video_backend == "D3D" ? "D3D11" : video_backend);
+  if (video && video->StateVideoKind() == 2) {
+    state_cfg.internal_resolution =
+        graphics.efb_scale == 0 ? "auto" : (std::to_string(graphics.efb_scale) + "x");
+    state_cfg.antialiasing = graphics.msaa <= 1
+                                 ? "none"
+                                 : ((graphics.ssaa ? std::string("ssaa") : std::string("msaa")) +
+                                    std::to_string(graphics.msaa));
+  }
   state_cfg.overlay_stamp = OverlayStamp(overlays);
   state_cfg.netplay = netplay_on;
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
   if (!video_backend.empty() && video_backend != "none")
-    state_cfg.show_osd = [](const std::string &msg) { gp7video::ShowOsdMessage(msg, 3000); };
+    state_cfg.show_osd = [](const std::string &msg, int duration_ms) {
+      gp7video::ShowOsdMessage(msg, duration_ms);
+    };
 #endif
   gp7::SaveStateManager state_mgr(std::move(state_cfg));
   core.SetStateHook([](void *ctx) { static_cast<gp7::SaveStateManager *>(ctx)->RunPending(); },
@@ -1556,9 +1631,37 @@ int Run(int argc, char **argv) {
     pack_manager->Start();
   }
   game_running.store(true, std::memory_order_release);
+  gp7::session::MonitorConfig mon_cfg;
+  mon_cfg.game_running = &game_running;
+  mon_cfg.ram = core.Ram();
+  mon_cfg.ram_size = core.RamSize();
+  mon_cfg.pal = region.pal;
+  mon_cfg.video_snapshot = [&video_backend]() -> gp7::session::VideoSnapshot {
+    gp7::session::VideoSnapshot snap;
+#ifdef GP7RUNTIME_WITH_GP7VIDEO
+    if (!video_backend.empty() && video_backend != "none" && gp7video::IsInitialized()) {
+      const gp7video::VideoCounts c = gp7video::GetVideoCounts();
+      snap.swaps = c.swaps;
+      snap.presented = c.presented;
+      snap.shaders = static_cast<std::uint64_t>(c.shaders);
+      snap.active = true;
+    }
+#else
+    (void)video_backend;
+#endif
+    return snap;
+  };
+  mon_cfg.window_suppressed = [&window]() -> bool { return window && window->IsWatchdogSuppressed(); };
+  gp7::session::StartMonitor(std::move(mon_cfg));
   gp7::PlaceThisThread(gp7::ThreadRole::Guest);
+  gp7::crash::SetThreadRole("guest");
   int result = core.Run(run);
   game_running.store(false, std::memory_order_release);
+  gp7::session::StopMonitor();
+  gp7::crash::SetCpuState(nullptr);
+  if (result == 0 && run.seconds > 0 &&
+      static_cast<double>(core.Cycles()) / gp7::Machine::kCyclesPerSecond >= run.seconds)
+    gp7::HostLog::Get().SetExitReason("time limit");
   mp7::hle::SetRelPrefetchCallback({});
   if (pack_manager)
     pack_manager->Stop();
@@ -1611,6 +1714,7 @@ int Run(int argc, char **argv) {
   }
   if (result == 0 && !host.StartAtReached()) {
     std::fprintf(stderr, "[native] --start-at: the target wasn't reached; exit code %d\n", gp7::kExitStartAtNotReached);
+    gp7::HostLog::Get().SetExitReason("start-at target not reached");
     return gp7::kExitStartAtNotReached;
   }
   // A player's session (--window) that ended normally exits 0 even after an alert, so the

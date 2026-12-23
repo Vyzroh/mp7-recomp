@@ -2,8 +2,10 @@
 // part uses the emulator's card file classes (plain files, no emulator state);
 // the pads are neutral, or from a replay script, until an input library is attached.
 #include "native_host.hpp"
+#include "host_log.hpp"
 #include "precise_sleep.hpp"
 #include "save_paths.hpp"
+#include "session_log.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -30,6 +32,7 @@ constexpr u8 kDefaultSram[64] = {
 NativeHost::NativeHost(Core &core, const std::filesystem::path &save_root)
     : m_core(core), m_save_root(save_root) {
   m_core.RegisterEventId(event_id::kHostResetRelease, OnResetRelease, &m_core);
+  m_core.SetFieldHook(OnField, this);
   std::memcpy(m_sram.data(), kDefaultSram, sizeof(kDefaultSram));
   if (!save_root.empty()) {
     std::ifstream file(save_root / "GC" / m_save_region.SramName(), std::ios::binary);
@@ -213,8 +216,10 @@ void NativeHost::Automate(u64 field) {
       continue;
     }
     std::fprintf(stderr, "[native] automation: %s %s\n", command.c_str(), target.c_str());
-    if (command == "stop")
+    if (command == "stop") {
+      HostLog::Get().SetExitReason("automation stop");
       m_core.RequestStop();
+    }
     else if (command == "screenshot" && m_shot && !target.empty())
       m_shot(target);
     fs::rename(path, m_automation / "processed" / path.filename(), ec);
@@ -286,6 +291,7 @@ void NativeHost::WindowExtras(u64 field) {
 
 void NativeHost::OnField(void *context, u64 field) {
   auto *self = static_cast<NativeHost *>(context);
+  session::OnField(field, self->m_core.Cycles(), self->m_core.Cpu().pc, self->m_core.Cpu().lr);
   // Cheat codes first, at the same point of every field on both netplay sides.
   if (self->m_cheats)
     self->m_cheats->Apply(self->m_core.Ram(), self->m_core.RamSize());
@@ -307,6 +313,7 @@ void NativeHost::OnField(void *context, u64 field) {
   }
   if (self->m_window && !self->m_window->Pump()) {
     std::fprintf(stderr, "[native] the window was closed\n");
+    HostLog::Get().SetExitReason("window closed");
     self->m_core.RequestStop();
     if (self->m_netplay)
       self->m_netplay->Quit();
@@ -321,6 +328,7 @@ void NativeHost::OnField(void *context, u64 field) {
         self->m_shot(self->m_shots_folder + "/" + name + ".png");
   if (self->m_script_end && field >= self->m_script_end) {
     std::fprintf(stderr, "replay: finished at field %llu\n", static_cast<unsigned long long>(field));
+    HostLog::Get().SetExitReason("replay finished");
     self->m_core.RequestStop();
   }
   if (self->m_field_trigger)

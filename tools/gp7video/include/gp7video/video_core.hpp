@@ -136,6 +136,8 @@ void ClearWaitingOverlay();
 // Shows or hides the on-screen FPS and frame-pacing stats. Any thread.
 void SetPerformanceOverlay(bool on);
 bool PerformanceOverlay();
+// Switches the output aspect mode ("auto", "4:3", "16:9", "stretch") for this session.
+void SetAspectRatio(const std::string& aspect);
 // Tells the backend the window was resized or changed fullscreen mode.
 void SurfaceResized();
 

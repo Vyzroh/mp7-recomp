@@ -75,6 +75,8 @@ public:
     // Called about ten times a second while waiting for others (a window stays responsive);
     // false gives up (Cancelled()). With it Connect waits for players as long as it takes.
     std::function<bool()> wait;
+    // Called with true while OnField is blocked waiting for another player's input, false when done.
+    std::function<void(bool)> on_waiting;
   };
   enum class State {
     Connecting,  // joiner: no connection yet
