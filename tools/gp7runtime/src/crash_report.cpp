@@ -689,6 +689,14 @@ const void *FaultPcFromContext(void *ucontext_ptr) {
 #endif
 }
 
+std::uint64_t CurrentPosixThreadId() {
+#if defined(__APPLE__)
+  return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pthread_self()));
+#else
+  return static_cast<std::uint64_t>(pthread_self());
+#endif
+}
+
 void PosixSignalHandler(int sig, siginfo_t *info, void *ucontext_ptr) {
   void *frames[kMaxFrames] = {};
   const int count = backtrace(frames, static_cast<int>(kMaxFrames));
@@ -698,7 +706,7 @@ void PosixSignalHandler(int sig, siginfo_t *info, void *ucontext_ptr) {
   const void *fault_addr = pc ? pc : (count > 0 ? frames[0] : nullptr);
   const void *data_addr = has_addr ? info->si_addr : nullptr;
   EmitCrashReport(SignalName(sig), fault_addr, " at ", has_addr ? "address" : nullptr, data_addr,
-                  static_cast<std::uint64_t>(pthread_self()), frames, count, 128 + sig);
+                  CurrentPosixThreadId(), frames, count, 128 + sig);
   _exit(128 + sig);
 }
 #endif
@@ -710,7 +718,7 @@ void TerminateHandler() {
   const std::uint64_t tid = GetCurrentThreadId();
 #else
   const int count = backtrace(frames, static_cast<int>(kMaxFrames));
-  const std::uint64_t tid = static_cast<std::uint64_t>(pthread_self());
+  const std::uint64_t tid = CurrentPosixThreadId();
 #endif
   EmitCrashReport("std::terminate", count > 0 ? frames[0] : nullptr, " at ", nullptr, nullptr,
                   tid, frames, count, 134
