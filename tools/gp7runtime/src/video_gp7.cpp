@@ -72,8 +72,12 @@ public:
     }();
     return m_core.HostTimeForCycles(static_cast<u64>(ticks) + delay);
   }
+  void SetVsync(bool vsync) { m_vsync = vsync; }
   void SleepUntil(TimePoint time) override {
-    if (!m_core.Pacing())
+    // With VSync on, PresentBackbuffer() synchronises to vblank; sleeping the GPU thread
+    // to guest time right before PresentBackbuffer() double-waits and can push presents
+    // past vblank, halving 60 Hz to 30 Hz and stalling MP7's per-frame GPU sync.
+    if (!m_core.Pacing() || m_vsync)
       return;
     const auto now = std::chrono::steady_clock::now();
     if (time > now && time <= now + std::chrono::milliseconds(100))
@@ -86,6 +90,7 @@ public:
 
 private:
   Core &m_core;
+  bool m_vsync = false;
 };
 
 class Gp7VideoPort final : public VideoPort {
@@ -136,6 +141,7 @@ public:
     }
     options.dual_core = gpu_thread;
     options.on_gpu_thread_start = [] { PlaceThisThread(ThreadRole::Gpu); };
+    m_host.SetVsync(graphics.vsync);
     if (!gp7video::Init(m_host, options))
       return false;
     {

@@ -3930,3 +3930,40 @@ index 6a4e9ca..2d3e0ff 100644
    local:
      *;
  };
+diff --git a/Source/Core/VideoBackends/Vulkan/VKSwapChain.cpp b/Source/Core/VideoBackends/Vulkan/VKSwapChain.cpp
+index e4d2100..3bf7c01 100644
+--- a/Source/Core/VideoBackends/Vulkan/VKSwapChain.cpp
++++ b/Source/Core/VideoBackends/Vulkan/VKSwapChain.cpp
+@@ -268,13 +268,26 @@ bool SwapChain::SelectPresentMode()
+                                                   &mode_count, present_modes.data());
+   ASSERT(res == VK_SUCCESS);
+ 
+-  // If vsync is enabled, use VK_PRESENT_MODE_FIFO_KHR.
+-  // This check should not fail with conforming drivers, as the FIFO present mode is mandated by
+-  // the specification (VK_KHR_swapchain). In case it isn't though, fall through to any other mode.
+-  if (m_vsync_enabled && Common::Contains(present_modes, VK_PRESENT_MODE_FIFO_KHR))
++  // If vsync is enabled, prefer triple-buffered MAILBOX (tear-free without stalling the
++  // GPU thread or halving 60 Hz to 30 Hz when a frame misses vblank), then adaptive
++  // FIFO_RELAXED, then standard FIFO.
++  if (m_vsync_enabled)
+   {
+-    m_present_mode = VK_PRESENT_MODE_FIFO_KHR;
+-    return true;
++    if (Common::Contains(present_modes, VK_PRESENT_MODE_MAILBOX_KHR))
++    {
++      m_present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
++      return true;
++    }
++    if (Common::Contains(present_modes, VK_PRESENT_MODE_FIFO_RELAXED_KHR))
++    {
++      m_present_mode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
++      return true;
++    }
++    if (Common::Contains(present_modes, VK_PRESENT_MODE_FIFO_KHR))
++    {
++      m_present_mode = VK_PRESENT_MODE_FIFO_KHR;
++      return true;
++    }
+   }
+ 
+   // Prefer screen-tearing, if possible, for lowest latency.
