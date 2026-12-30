@@ -43,7 +43,8 @@ public:
   }
 
   bool Start(const std::string &title, int width, int height, bool fullscreen,
-             const ControlBindings &controls, bool party_mode, bool party_lobby) {
+             const ControlBindings &controls, bool party_mode, bool party_lobby,
+             const std::optional<party::Seats> &initial_party_seats) {
     m_controls = controls;
     m_base_title = title;
     m_party_mode = party_mode;
@@ -54,10 +55,19 @@ public:
 
     if (m_party_mode) {
       ScanConnectedGamepads();
-      AutoAssignPartySeats();
-      if (party_lobby) {
-        if (!RunPartyLobby())
-          return false;
+      if (initial_party_seats.has_value()) {
+        for (int seat = 0; seat < party::kSeats; ++seat) {
+          const party::Device dev = initial_party_seats->id[static_cast<std::size_t>(seat)];
+          if (dev != 0 && FindTrackedPad(static_cast<SDL_JoystickID>(dev)) != nullptr)
+            m_party.Assign(seat, dev);
+        }
+        std::printf("[8p] using %d pre-assigned seat(s) from settings\n", m_party.Count());
+      } else {
+        AutoAssignPartySeats();
+        if (party_lobby) {
+          if (!RunPartyLobby())
+            return false;
+        }
       }
     }
 
@@ -674,10 +684,12 @@ private:
 } // namespace
 
 std::unique_ptr<Window> Window::Open(const std::string &title, int width, int height,
-                                       bool fullscreen, const ControlBindings &controls,
-                                       bool party_mode, bool party_lobby) {
+                                     bool fullscreen, const ControlBindings &controls,
+                                     bool party_mode, bool party_lobby,
+                                     const std::optional<party::Seats> &initial_party_seats) {
   auto window = std::make_unique<SdlWindow>();
-  if (!window->Start(title, width, height, fullscreen, controls, party_mode, party_lobby))
+  if (!window->Start(title, width, height, fullscreen, controls, party_mode, party_lobby,
+                     initial_party_seats))
     return nullptr;
   return window;
 }

@@ -5,10 +5,12 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "InputCommon/GCPadStatus.h"
 #include "controls_config.hpp"
+#include "party_input.hpp"
 
 namespace gp7 {
 
@@ -17,10 +19,13 @@ public:
   // Nullptr, with a line on stderr, if SDL or the window can't start.
   // `controls` is the key and gamepad layout (config.ini [Controls]); the defaults if omitted.
   // When `party_mode` is true, up to 8 controllers share the 4 GameCube ports (2 per port).
-  static std::unique_ptr<Window> Open(const std::string &title, int width, int height,
-                                      bool fullscreen = false,
-                                      const ControlBindings &controls = DefaultControlBindings(),
-                                      bool party_mode = false, bool party_lobby = true);
+  // If `initial_party_seats` is provided, those seat assignments are applied directly (skipping
+  // disconnected IDs) and the standalone team lobby window is skipped.
+  static std::unique_ptr<Window> Open(
+      const std::string &title, int width, int height, bool fullscreen = false,
+      const ControlBindings &controls = DefaultControlBindings(), bool party_mode = false,
+      bool party_lobby = true,
+      const std::optional<party::Seats> &initial_party_seats = std::nullopt);
   virtual ~Window() = default;
 
   // The native handle for the renderer (an HWND on Windows), and its kind:

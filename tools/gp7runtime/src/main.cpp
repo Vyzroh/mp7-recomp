@@ -596,6 +596,10 @@ int Run(int argc, char **argv) {
   bool force_settings = false, skip_settings = false;
   bool no_mic = false, no_mic_set = false;
   int party_mode_flag = -1;  // -1: config.ini decides, 0: --no-8p, 1: --8p / --8pm
+#ifdef GP7RUNTIME_WITH_GP7VIDEO
+  gp7::party::Seats configured_party_seats;
+  bool party_seats_configured = false;
+#endif
   int pin_threads = -1;  // -1: on with --window (one game on the PC), off for batches
   std::uint64_t rtc = 0;
   bool rtc_set = false;
@@ -820,6 +824,9 @@ int Run(int argc, char **argv) {
       s_opts.prepare_exe = prepare_exe;
       s_opts.data_dir = user_path;
       s_opts.max_pack_jobs = max_pack_jobs;
+      if (party_mode_flag >= 0)
+        s_opts.initial_eight_controller_mode = (party_mode_flag == 1);
+      s_opts.out_party_seats = &configured_party_seats;
       const gp7::SettingsResult s_res = gp7::RunSettingsScreen(user_path, s_opts);
       if (s_res == gp7::SettingsResult::Quit) {
         std::printf("[native] settings: cancelled\n");
@@ -837,6 +844,11 @@ int Run(int argc, char **argv) {
       }
       // Re-read config.ini after Play so any changed options take effect immediately.
       ui_settings = gp7::LoadSettingsFromUserDir(user_path);
+      if (s_res == gp7::SettingsResult::Play || s_res == gp7::SettingsResult::Host ||
+          s_res == gp7::SettingsResult::Join) {
+        party_seats_configured = party_mode_flag >= 0 ? (party_mode_flag == 1)
+                                                      : ui_settings.eight_controller_mode;
+      }
     }
 #endif
     config = moderngekko::frontend::LoadConfig(user_path, false);
@@ -1482,7 +1494,10 @@ int Run(int argc, char **argv) {
       window = gp7::Window::Open("Mario Party 7", wide ? 1280 : 960, 720, fullscreen,
                                  user_path.empty() ? gp7::DefaultControlBindings()
                                                    : gp7::LoadControlsFromUserDir(user_path),
-                                 party_mode);
+                                 party_mode, /*party_lobby=*/true,
+                                 party_seats_configured
+                                     ? std::optional<gp7::party::Seats>(configured_party_seats)
+                                     : std::nullopt);
       if (!window)
         return kCouldNotStart;
     }

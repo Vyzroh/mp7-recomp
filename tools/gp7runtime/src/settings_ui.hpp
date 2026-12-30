@@ -5,6 +5,7 @@
 #include <string>
 
 #include "pack_status.hpp"
+#include "party_input.hpp"
 
 namespace gp7 {
 
@@ -51,6 +52,11 @@ struct SettingsScreenOptions {
   std::optional<PackStatus> demo_pack_status;
   bool demo_info_open = false;
   bool demo_multiplayer_modal = false;
+  // Optional: pre-set the 8-Controller Split Mode toggle (e.g. when --8p / --no-8p was passed on CLI).
+  std::optional<bool> initial_eight_controller_mode;
+  // Optional: when non-null, RunSettingsScreen writes the configured 8-controller seat assignments
+  // here on Play, Host, or Join (and keeps SDL_INIT_GAMEPAD alive so SDL_JoystickIDs stay valid).
+  party::Seats *out_party_seats = nullptr;
 };
 
 // Opens a standalone SDL3 + Dear ImGui settings window, lets the player edit

@@ -229,6 +229,50 @@ int main(int argc, char **) {
     w8.reset();
   }
 
+  // Pre-assigned seat order via initial_party_seats (party_lobby=true must be skipped).
+  {
+    Motor pre_motors[4];
+    SDL_JoystickID pre_ids[4];
+    for (int i = 0; i < 4; ++i) {
+      pre_ids[i] = Attach(&pre_motors[i]);
+      CHECK(pre_ids[i] != 0);
+    }
+    gp7::party::Seats custom_seats;
+    // Intentionally swap order: Team 2 Left gets pre_ids[0], Team 1 Right gets pre_ids[1],
+    // Team 1 Left gets pre_ids[2], and a stale/disconnected ID is placed in Team 3 Left.
+    custom_seats.Assign(2, pre_ids[0]);
+    custom_seats.Assign(1, pre_ids[1]);
+    custom_seats.Assign(0, pre_ids[2]);
+    custom_seats.Assign(4, static_cast<gp7::party::Device>(0x7FFF0001u));
+
+    auto w_pre = gp7::Window::Open("MP7 8P preassigned test", 320, 240, false,
+                                   gp7::DefaultControlBindings(), /*party_mode=*/true,
+                                   /*party_lobby=*/true, custom_seats);
+    if (!w_pre) {
+      std::printf("no 8p preassigned window\n");
+      return 2;
+    }
+    PumpAll(*w_pre);
+    CHECK(w_pre->Pad(0).isConnected);  // Team 1 (pre_ids[2] L, pre_ids[1] R)
+    CHECK(w_pre->Pad(1).isConnected);  // Team 2 (pre_ids[0] L)
+    CHECK(!w_pre->Pad(2).isConnected); // Stale ID skipped
+
+    Stick(pre_ids[2], SDL_GAMEPAD_AXIS_LEFTX, 32767);
+    Stick(pre_ids[1], SDL_GAMEPAD_AXIS_RIGHTX, -32767);
+    Stick(pre_ids[0], SDL_GAMEPAD_AXIS_LEFTY, -32767);
+    PumpAll(*w_pre);
+
+    const GCPadStatus t1 = w_pre->Pad(0);
+    const GCPadStatus t2 = w_pre->Pad(1);
+    CHECK(t1.stickX == 255);
+    CHECK(t1.substickX < 10);
+    CHECK(t2.stickY == 255);
+
+    for (int i = 0; i < 4; ++i)
+      SDL_DetachVirtualJoystick(pre_ids[i]);
+    w_pre.reset();
+  }
+
   std::printf(s_failed ? "%d checks failed\n" : "PASS\n", s_failed);
   return s_failed != 0;
 }

@@ -1102,7 +1102,8 @@ void DrawBindingRow(int index, ControlsUi &ui, const ControlBindings &controls, 
     ImGui::Dummy(ImVec2(0.0f, 0.0f));
 }
 
-void DrawPortCards(const std::vector<SDL_Gamepad *> &pads, const UiFonts &fonts, float s) {
+void DrawPortCards(const std::vector<std::pair<SDL_JoystickID, SDL_Gamepad *>> &pads,
+                   const UiFonts &fonts, float s) {
   ImDrawList *dl = ImGui::GetWindowDrawList();
   const float avail_w = ImGui::GetContentRegionAvail().x;
   const float card_h = 56.0f * s;
@@ -1127,7 +1128,7 @@ void DrawPortCards(const std::vector<SDL_Gamepad *> &pads, const UiFonts &fonts,
     ImVec4 device_col = kColTextMuted;
     ImVec4 status_col = kColTextMuted;
     if (port < static_cast<int>(pads.size())) {
-      const char *name = SDL_GetGamepadName(pads[port]);
+      const char *name = SDL_GetGamepadName(pads[static_cast<std::size_t>(port)].second);
       device_text = (name && *name) ? name : "Gamepad";
       device_col = kColText;
       status_text = "Connected";
@@ -1156,15 +1157,12 @@ void DrawPortCards(const std::vector<SDL_Gamepad *> &pads, const UiFonts &fonts,
 
 // Returns true when the bindings changed.
 bool DrawControlsTab(ControlBindings &controls, ControlsUi &ui,
-                     bool &eight_controller_mode,
-                     const std::vector<SDL_Gamepad *> &pads, const UiFonts &fonts, float s) {
+                     const std::vector<std::pair<SDL_JoystickID, SDL_Gamepad *>> &pads,
+                     const UiFonts &fonts, float s) {
   bool changed = false;
   DrawSectionHeader("Controls", TabEyebrow(Tab::Controls),
                     "Connected gamepads are assigned to GameCube ports 1-4. Rebind the keyboard or gamepad below.",
                     fonts, s);
-  DrawToggleRow("8-Controller Split Mode",
-                "Pair 2 controllers per GameCube port (local 8P or 2-4 PC netplay).",
-                "eight_controller_mode", eight_controller_mode, fonts, s, 10.0f * s, true);
   DrawPortCards(pads, fonts, s);
   ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
 
@@ -1376,13 +1374,158 @@ void DrawTextFieldRow(const char *label, const char *help, const char *id, char 
     ImGui::Dummy(ImVec2(0.0f, 0.0f));
 }
 
-// Returns 1 for Host, 2 for Join, else 0. Edits `settings` (the input buffer) and `ui`.
-int DrawMultiplayerTab(SettingsValues &settings, NetplayUi &ui, const std::string &version,
-                       const UiFonts &fonts, float s, float row_pad_y) {
+void AutoAssignPartySeats(party::Seats &seats,
+                          const std::vector<std::pair<SDL_JoystickID, SDL_Gamepad *>> &all_pads) {
+  for (const auto &[id, pad] : all_pads) {
+    if (!pad || seats.Find(id) >= 0)
+      continue;
+    const int empty = seats.FirstEmpty();
+    if (empty < 0)
+      break;
+    seats.Assign(empty, id);
+  }
+}
+
+std::string PartyPadName(party::Device dev,
+                         const std::vector<std::pair<SDL_JoystickID, SDL_Gamepad *>> &all_pads) {
+  if (dev == 0)
+    return "Empty";
+  for (const auto &[id, pad] : all_pads) {
+    if (id == static_cast<SDL_JoystickID>(dev) && pad) {
+      const char *raw = SDL_GetGamepadName(pad);
+      std::string name = (raw && *raw) ? raw : "Gamepad";
+      if (name.size() > 28)
+        name = name.substr(0, 25) + "...";
+      return name;
+    }
+  }
+  return "Empty";
+}
+
+void DrawPartySeatGrid(party::Seats &party_seats, int &selected_seat,
+                       const std::vector<std::pair<SDL_JoystickID, SDL_Gamepad *>> &all_pads,
+                       const UiFonts &fonts, float s) {
+  ImDrawList *dl = ImGui::GetWindowDrawList();
+  const float avail_w = ImGui::GetContentRegionAvail().x;
+  const float help_sz = ImGui::GetFontSize() * 0.88f;
+
+  // Header row: title on left, "N/8 assigned · M detected" on right.
+  const ImVec2 head_pos = ImGui::GetCursorScreenPos();
+  dl->AddText(fonts.semibold, ImGui::GetFontSize(), head_pos,
+              ImGui::ColorConvertFloat4ToU32(kColText), "Team Seat Assignment");
+  char status_buf[96];
+  std::snprintf(status_buf, sizeof(status_buf), "%d/8 assigned \xC2\xB7 %zu detected",
+                party_seats.Count(), all_pads.size());
+  const ImVec2 st_sz = CalcTextSize(fonts.semibold, help_sz, status_buf);
+  dl->AddText(fonts.semibold, help_sz,
+              ImVec2(head_pos.x + avail_w - st_sz.x,
+                     head_pos.y + (ImGui::GetFontSize() - st_sz.y) * 0.5f),
+              ImGui::ColorConvertFloat4ToU32(kColTextMuted), status_buf);
+  ImGui::SetCursorScreenPos(ImVec2(head_pos.x, head_pos.y + ImGui::GetFontSize() + 10.0f * s));
+
+  // 4-row x 2-column seat grid.
+  const float col_gap = 12.0f * s;
+  const float row_gap = 8.0f * s;
+  const float card_w = (avail_w - col_gap) * 0.5f;
+  const float card_h = 54.0f * s;
+  const float rounding = 8.0f * s;
+  const ImVec2 grid_origin = ImGui::GetCursorScreenPos();
+
+  for (int seat = 0; seat < party::kSeats; ++seat) {
+    const int team = seat / 2;
+    const int side = seat % 2;
+    const ImVec2 cp0(grid_origin.x + side * (card_w + col_gap),
+                     grid_origin.y + team * (card_h + row_gap));
+    const ImVec2 cp1(cp0.x + card_w, cp0.y + card_h);
+
+    ImGui::SetCursorScreenPos(cp0);
+    ImGui::PushID(seat);
+    const bool pressed = NavButton("##party_seat", ImVec2(card_w, card_h));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool held = ImGui::IsItemActive();
+    const bool focused = ImGui::IsItemFocused();
+    ImGui::PopID();
+    if (pressed)
+      selected_seat = seat;
+
+    const bool is_selected = (seat == selected_seat);
+    const party::Device dev = party_seats.id[static_cast<std::size_t>(seat)];
+    const ImVec4 fill = held ? kColBgActive
+        : is_selected ? kColAccentSoft
+        : hovered ? kColBgHover
+        : kColBgCard;
+    const ImVec4 border = is_selected ? kColAccent
+        : hovered ? kColBorderHover
+        : (dev != 0 ? kColGreen : kColDivider);
+
+    dl->AddRectFilled(cp0, cp1, ImGui::ColorConvertFloat4ToU32(fill), rounding);
+    dl->AddRect(cp0, cp1, ImGui::ColorConvertFloat4ToU32(border), rounding, 0,
+                is_selected ? 1.8f * s : 1.0f);
+    if (focused && ImGui::GetIO().NavVisible)
+      DrawFocusRing(dl, cp0, cp1, rounding, s);
+
+    char seat_label[48];
+    std::snprintf(seat_label, sizeof(seat_label), "Team %d  %s", team + 1,
+                  side == 0 ? "Left (Stick/L)" : "Right (C-Stick/R)");
+    dl->PushClipRect(cp0, cp1, true);
+    dl->AddText(fonts.semibold, ImGui::GetFontSize() * 0.90f,
+                ImVec2(cp0.x + 12.0f * s, cp0.y + 8.0f * s),
+                ImGui::ColorConvertFloat4ToU32(is_selected ? kColText : kColTextMuted),
+                seat_label);
+
+    const std::string pad_name = PartyPadName(dev, all_pads);
+    dl->AddText(dev != 0 ? fonts.semibold : fonts.regular, ImGui::GetFontSize() * 0.92f,
+                ImVec2(cp0.x + 12.0f * s, cp0.y + 28.0f * s),
+                ImGui::ColorConvertFloat4ToU32(dev != 0 ? kColText : kColTextDim),
+                pad_name.c_str());
+    dl->PopClipRect();
+  }
+
+  const float grid_bottom = grid_origin.y + 4 * card_h + 3 * row_gap;
+  ImGui::SetCursorScreenPos(ImVec2(grid_origin.x, grid_bottom + 10.0f * s));
+
+  // Action buttons: Auto-Assign and Clear.
+  const float btn_h = 32.0f * s;
+  const float auto_w = 122.0f * s;
+  const float clear_w = 82.0f * s;
+  if (DrawPillButton("Auto-Assign", ImVec2(auto_w, btn_h), false, fonts, s))
+    AutoAssignPartySeats(party_seats, all_pads);
+  ImGui::SetCursorScreenPos(ImVec2(grid_origin.x + auto_w + 10.0f * s, grid_bottom + 10.0f * s));
+  if (DrawPillButton("Clear", ImVec2(clear_w, btn_h), false, fonts, s))
+    party_seats.Clear();
+
+  const ImVec2 hint_pos(grid_origin.x, grid_bottom + 10.0f * s + btn_h + 8.0f * s);
+  const char *hint =
+      "Back/Select in-game: full pad for team \xC2\xB7 F9: reset all teams to split";
+  dl->AddText(fonts.regular, help_sz, hint_pos,
+              ImGui::ColorConvertFloat4ToU32(kColTextMuted), hint, nullptr, avail_w);
+  ImGui::SetCursorScreenPos(ImVec2(grid_origin.x, hint_pos.y + help_sz + 12.0f * s));
+  DrawHorizontalDivider(avail_w, ImGui::ColorConvertFloat4ToU32(kColDivider));
+}
+
+// Returns 1 for Host, 2 for Join, else 0. Edits `settings` (the input buffer), `ui`, and party seats.
+int DrawMultiplayerTab(SettingsValues &settings, NetplayUi &ui, party::Seats &party_seats,
+                       int &selected_seat,
+                       const std::vector<std::pair<SDL_JoystickID, SDL_Gamepad *>> &all_pads,
+                       const std::string &version, const UiFonts &fonts, float s,
+                       float row_pad_y) {
   int request = 0;
   DrawSectionHeader("Multiplayer", TabEyebrow(Tab::Multiplayer),
-                    "Play online with 2 to 4 PCs: one hosts, the others join. You meet in a lobby, and the host starts the party.",
+                    "Local 8-controller split mode and online netplay for 2 to 4 PCs.",
                     fonts, s);
+
+  const bool prev_8p = settings.eight_controller_mode;
+  DrawToggleRow("8-Controller Split Mode",
+                "Pair 2 controllers per GameCube port (local 8P or 2-4 PC netplay).",
+                "eight_controller_mode", settings.eight_controller_mode, fonts, s, row_pad_y,
+                !settings.eight_controller_mode);
+  if (!prev_8p && settings.eight_controller_mode)
+    AutoAssignPartySeats(party_seats, all_pads);
+  if (settings.eight_controller_mode) {
+    ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+    DrawPartySeatGrid(party_seats, selected_seat, all_pads, fonts, s);
+  }
+
   DrawTextFieldRow("Nickname", "The name the other players see (up to 30 characters).",
                    "##nickname", ui.nickname, sizeof(ui.nickname), 260.0f * s, "Player",
                    ImGuiInputTextFlags_None, fonts, s, row_pad_y, true);
@@ -1697,13 +1840,13 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
   SDL_SetRenderVSync(renderer, 1);
   SDL_Texture *logo = LoadLogo(renderer, static_cast<int>(188.0f * display_scale));
 
-  std::vector<SDL_Gamepad *> pads;
+  std::vector<std::pair<SDL_JoystickID, SDL_Gamepad *>> all_pads;
   {
     int count = 0;
     if (SDL_JoystickID *ids = SDL_GetGamepads(&count)) {
-      for (int i = 0; i < count && pads.size() < 4; ++i) {
+      for (int i = 0; i < count; ++i) {
         if (SDL_Gamepad *pad = SDL_OpenGamepad(ids[i]))
-          pads.push_back(pad);
+          all_pads.emplace_back(ids[i], pad);
       }
       SDL_free(ids);
     }
@@ -1727,7 +1870,7 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
     if (sdl_init_ok)
       ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
-    for (SDL_Gamepad *pad : pads)
+    for (auto &[id, pad] : all_pads)
       SDL_CloseGamepad(pad);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
@@ -1736,6 +1879,12 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
   }
 
   SettingsValues settings = LoadSettingsFromUserDir(user_dir);
+  if (options.initial_eight_controller_mode.has_value())
+    settings.eight_controller_mode = *options.initial_eight_controller_mode;
+  party::Seats party_seats;
+  int selected_seat = 0;
+  if (settings.eight_controller_mode)
+    AutoAssignPartySeats(party_seats, all_pads);
   ControlBindings controls = LoadControlsFromUserDir(user_dir);
   const ControlBindings controls_loaded = controls;
   ControlsUi controls_ui;
@@ -1877,29 +2026,37 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
           result = SettingsResult::Quit;
           running = false;
           break;
-        case SDL_EVENT_GAMEPAD_ADDED:
-          if (pads.size() < 4) {
-            const bool already_open = std::any_of(pads.begin(), pads.end(), [&](SDL_Gamepad *p) {
-              return SDL_GetGamepadID(p) == event.gdevice.which;
-            });
-            if (!already_open) {
-              if (SDL_Gamepad *pad = SDL_OpenGamepad(event.gdevice.which))
-                pads.push_back(pad);
-            }
+        case SDL_EVENT_GAMEPAD_ADDED: {
+          const bool already_open = std::any_of(all_pads.begin(), all_pads.end(), [&](const auto &entry) {
+            return entry.first == event.gdevice.which;
+          });
+          if (!already_open) {
+            if (SDL_Gamepad *pad = SDL_OpenGamepad(event.gdevice.which))
+              all_pads.emplace_back(event.gdevice.which, pad);
           }
           break;
+        }
         case SDL_EVENT_GAMEPAD_REMOVED:
-          pads.erase(std::remove_if(pads.begin(), pads.end(),
-                                    [&](SDL_Gamepad *p) {
-                                      if (SDL_GetGamepadID(p) != event.gdevice.which)
-                                        return false;
-                                      SDL_CloseGamepad(p);
-                                      return true;
-                                    }),
-                     pads.end());
+          party_seats.Remove(event.gdevice.which);
+          all_pads.erase(std::remove_if(all_pads.begin(), all_pads.end(),
+                                        [&](const auto &entry) {
+                                          if (entry.first != event.gdevice.which)
+                                            return false;
+                                          SDL_CloseGamepad(entry.second);
+                                          return true;
+                                        }),
+                         all_pads.end());
           break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-          if (event.gbutton.button == SDL_GAMEPAD_BUTTON_START && !io.WantTextInput) {
+          if (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH &&
+              current_tab == Tab::Multiplayer && settings.eight_controller_mode &&
+              !io.WantTextInput &&
+              !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+            party_seats.Assign(selected_seat, event.gbutton.which);
+            const int next_empty = party_seats.FirstEmpty();
+            if (next_empty >= 0)
+              selected_seat = next_empty;
+          } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_START && !io.WantTextInput) {
             request_play = true;
           } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) {
             if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
@@ -1942,7 +2099,8 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
       nav_cooldown = 8;
     } else if (nav_cooldown > 0) {
       bool held = false;
-      for (SDL_Gamepad *pad : pads) {
+      for (const auto &[id, pad] : all_pads) {
+        (void)id;
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && !held; ++b)
           held = SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(b));
         held = held || SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000 ||
@@ -2155,9 +2313,10 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
                           "audio_mic", kMicChoices, settings.audio_microphone, fonts, s, row_pad_y, false);
         ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
       } else if (current_tab == Tab::Controls) {
-        DrawControlsTab(controls, controls_ui, settings.eight_controller_mode, pads, fonts, s);
+        DrawControlsTab(controls, controls_ui, all_pads, fonts, s);
       } else if (current_tab == Tab::Multiplayer) {
-        const int net = DrawMultiplayerTab(settings, net_ui, options.version, fonts, s, row_pad_y);
+        const int net = DrawMultiplayerTab(settings, net_ui, party_seats, selected_seat,
+                                           all_pads, options.version, fonts, s, row_pad_y);
         if (net != 0)
           request_net = net;
       }
@@ -2453,6 +2612,8 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
           save_error = "Could not save the controls to config.ini: " + err;
         } else {
           result = net == 1 ? SettingsResult::Host : net == 2 ? SettingsResult::Join : SettingsResult::Play;
+          if (options.out_party_seats)
+            *options.out_party_seats = party_seats;
           running = false;
         }
       }
@@ -2491,13 +2652,19 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
   ImGui_ImplSDL3_Shutdown();
   ImGui::DestroyContext();
 
+  const bool keep_gamepad_ids =
+      options.out_party_seats != nullptr &&
+      settings.eight_controller_mode &&
+      (result == SettingsResult::Play || result == SettingsResult::Host ||
+       result == SettingsResult::Join);
+
   if (logo)
     SDL_DestroyTexture(logo);
-  for (SDL_Gamepad *pad : pads)
+  for (auto &[id, pad] : all_pads)
     SDL_CloseGamepad(pad);
   SDL_DestroyRenderer(renderer);
   SDL_DestroyWindow(window);
-  SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+  SDL_QuitSubSystem(keep_gamepad_ids ? SDL_INIT_VIDEO : (SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
 
   return result;
 }
