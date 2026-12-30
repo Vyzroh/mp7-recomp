@@ -1412,7 +1412,7 @@ void DrawPartySeatGrid(party::Seats &party_seats, int &selected_seat,
   // Header row: title on left, "N/8 assigned · M detected" on right.
   const ImVec2 head_pos = ImGui::GetCursorScreenPos();
   dl->AddText(fonts.semibold, ImGui::GetFontSize(), head_pos,
-              ImGui::ColorConvertFloat4ToU32(kColText), "Team Seat Assignment");
+              ImGui::ColorConvertFloat4ToU32(kColText), "Teams & Controllers");
   char status_buf[96];
   std::snprintf(status_buf, sizeof(status_buf), "%d/8 assigned \xC2\xB7 %zu detected",
                 party_seats.Count(), all_pads.size());
@@ -1465,8 +1465,8 @@ void DrawPartySeatGrid(party::Seats &party_seats, int &selected_seat,
       DrawFocusRing(dl, cp0, cp1, rounding, s);
 
     char seat_label[48];
-    std::snprintf(seat_label, sizeof(seat_label), "Team %d  %s", team + 1,
-                  side == 0 ? "Left (Stick/L)" : "Right (C-Stick/R)");
+    std::snprintf(seat_label, sizeof(seat_label), "Team %d \xC2\xB7 Player %d", team + 1,
+                  side + 1);
     dl->PushClipRect(cp0, cp1, true);
     dl->AddText(fonts.semibold, ImGui::GetFontSize() * 0.90f,
                 ImVec2(cp0.x + 12.0f * s, cp0.y + 8.0f * s),
@@ -1496,7 +1496,7 @@ void DrawPartySeatGrid(party::Seats &party_seats, int &selected_seat,
 
   const ImVec2 hint_pos(grid_origin.x, grid_bottom + 10.0f * s + btn_h + 8.0f * s);
   const char *hint =
-      "Back/Select in-game: full pad for team \xC2\xB7 F9: reset all teams to split";
+      "Everyone uses their own left stick and L/R triggers. Press Back/Select for full menu control (F9 resets).";
   dl->AddText(fonts.regular, help_sz, hint_pos,
               ImGui::ColorConvertFloat4ToU32(kColTextMuted), hint, nullptr, avail_w);
   ImGui::SetCursorScreenPos(ImVec2(grid_origin.x, hint_pos.y + help_sz + 12.0f * s));
@@ -1511,12 +1511,12 @@ int DrawMultiplayerTab(SettingsValues &settings, NetplayUi &ui, party::Seats &pa
                        float row_pad_y) {
   int request = 0;
   DrawSectionHeader("Multiplayer", TabEyebrow(Tab::Multiplayer),
-                    "Local 8-controller split mode and online netplay for 2 to 4 PCs.",
+                    "Play 8-player modes with up to 8 controllers, or play online with 2 to 4 PCs.",
                     fonts, s);
 
   const bool prev_8p = settings.eight_controller_mode;
-  DrawToggleRow("8-Controller Split Mode",
-                "Pair 2 controllers per GameCube port (local 8P or 2-4 PC netplay).",
+  DrawToggleRow("8-Player Separate Controllers",
+                "Give each player their own controller in 8-player modes (no sharing controllers).",
                 "eight_controller_mode", settings.eight_controller_mode, fonts, s, row_pad_y,
                 !settings.eight_controller_mode);
   if (!prev_8p && settings.eight_controller_mode)

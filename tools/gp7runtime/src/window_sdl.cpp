@@ -550,7 +550,7 @@ private:
       SDL_RenderClear(renderer);
 
       SDL_SetRenderDrawColor(renderer, 235, 240, 250, 255);
-      SDL_RenderDebugText(renderer, 28.0f, 24.0f, "8-CONTROLLER SPLIT MODE - TEAM LOBBY");
+      SDL_RenderDebugText(renderer, 28.0f, 24.0f, "8-PLAYER CONTROLLERS - TEAM LOBBY");
 
       char summary[128];
       std::snprintf(summary, sizeof(summary), "%d/8 assigned | %zu detected",
@@ -582,8 +582,8 @@ private:
         SDL_RenderRect(renderer, &r);
 
         char label[64];
-        std::snprintf(label, sizeof(label), "TEAM %d  %s", seat / 2 + 1,
-                      (seat % 2 == 0) ? "LEFT (Stick/L)" : "RIGHT (C-Stick/R)");
+        std::snprintf(label, sizeof(label), "TEAM %d - PLAYER %d", seat / 2 + 1,
+                      (seat % 2) + 1);
         SDL_SetRenderDrawColor(renderer, is_sel ? 255 : 200, is_sel ? 255 : 210, is_sel ? 255 : 225, 255);
         SDL_RenderDebugText(renderer, r.x + 12.0f, r.y + 12.0f, label);
 
