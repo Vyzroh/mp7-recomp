@@ -96,7 +96,8 @@
         "Audio/microphone": "true",
         "Game/language": "english",
         "Setup/compile_mode": "play",
-        "UI/settings_at_start": "true"
+        "UI/settings_at_start": "true",
+        "Controls/eight_controller_mode": "false"
       },
       "new": {
         "Video/resolution": "1280x720",
@@ -120,13 +121,15 @@
         "Audio/microphone": "true",
         "Game/language": "english",
         "Setup/compile_mode": "play",
-        "UI/settings_at_start": "true"
+        "UI/settings_at_start": "true",
+        "Controls/eight_controller_mode": "false"
       }
     }
   ],
   "groups": [
     { "id": "Display" },
     { "id": "Audio" },
+    { "id": "Controls" },
     { "id": "Multiplayer" }
   ],
   "settings": [
@@ -346,6 +349,19 @@
         { "label": "Enabled (System Default Mic)", "args": [] },
         { "label": "Disabled", "args": ["--no-mic"] }
       ]
+    },
+    {
+      "id": "eight_controller_mode",
+      "group": "Controls",
+      "label": "8-Controller Split Mode",
+      "help": "Pair 2 controllers per GameCube port (Left stick/L + Right C-stick/R) for Mario Party 7's 8-player modes locally or over netplay (2-4 PCs).",
+      "choices": [
+        { "label": "Off (Standard 1-4 Controllers)", "set": { "Controls/eight_controller_mode": "false" } },
+        { "label": "On (8-Controller Split Mode)", "set": { "Controls/eight_controller_mode": "true" } }
+      ],
+      "defaults": {
+        "Controls/eight_controller_mode": "false"
+      }
     },
     {
       "id": "play_mode",

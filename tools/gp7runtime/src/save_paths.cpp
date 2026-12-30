@@ -319,10 +319,12 @@ fs::path SystemLocalAppDataDir() {
 SaveRootResult ResolveSaveRoot(const SaveRootQuery &query, const SavePathEnv &env) {
   if (!query.save_dir_flag.empty())
     return {query.save_dir_flag, "--save-dir"};
+  if (!query.user_dir.empty())
+    return {query.user_dir, query.interactive ? "user-dir (portable)" : "user-dir (non-interactive)"};
   if (query.interactive) {
     const fs::path docs = env.documents_dir.has_value() ? *env.documents_dir : SystemDocumentsDir();
     if (!docs.empty())
-      return {docs / "My Games" / "Mario Party 7 Recompiled", "Documents (interactive)"};
+      return {docs / "My Games" / "Mario Party 7 Recompiled", "Documents (fallback)"};
 #ifdef _WIN32
     const fs::path data = env.data_dir.value_or(fs::path());
 #else
@@ -332,12 +334,8 @@ SaveRootResult ResolveSaveRoot(const SaveRootQuery &query, const SavePathEnv &en
 #endif
     if (!data.empty())
       return {data / "Mario Party 7 Recompiled", "data folder (no Documents folder)"};
-    if (!query.user_dir.empty())
-      return {query.user_dir, "user-dir (Documents unavailable)"};
     return {{}, "none (Documents unavailable)"};
   }
-  if (!query.user_dir.empty())
-    return {query.user_dir, "user-dir (non-interactive)"};
   return {{}, "none (no --user-dir)"};
 }
 
@@ -364,12 +362,16 @@ MigrationResult MigrateSavesIfNeeded(const fs::path &save_root,
   if (HasAnyValidMp7Gci(dest_card, region))
     return result;
 
+  const fs::path docs_dir =
+      env.documents_dir.has_value() ? *env.documents_dir : SystemDocumentsDir();
   const fs::path local_app_data =
       env.local_app_data_dir.has_value() ? *env.local_app_data_dir : SystemLocalAppDataDir();
 
   std::vector<fs::path> raw_candidates;
   if (!user_dir.empty())
     raw_candidates.push_back(user_dir);
+  if (!docs_dir.empty())
+    raw_candidates.push_back(docs_dir / "My Games" / "Mario Party 7 Recompiled");
   if (!local_app_data.empty())
     raw_candidates.push_back(local_app_data / "MP7Recomp");
   if (!exe_dir.empty())

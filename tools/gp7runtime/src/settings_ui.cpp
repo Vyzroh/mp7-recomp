@@ -1156,11 +1156,15 @@ void DrawPortCards(const std::vector<SDL_Gamepad *> &pads, const UiFonts &fonts,
 
 // Returns true when the bindings changed.
 bool DrawControlsTab(ControlBindings &controls, ControlsUi &ui,
+                     bool &eight_controller_mode,
                      const std::vector<SDL_Gamepad *> &pads, const UiFonts &fonts, float s) {
   bool changed = false;
   DrawSectionHeader("Controls", TabEyebrow(Tab::Controls),
                     "Connected gamepads are assigned to GameCube ports 1-4. Rebind the keyboard or gamepad below.",
                     fonts, s);
+  DrawToggleRow("8-Controller Split Mode",
+                "Pair 2 controllers per GameCube port (local 8P or 2-4 PC netplay).",
+                "eight_controller_mode", eight_controller_mode, fonts, s, 10.0f * s, true);
   DrawPortCards(pads, fonts, s);
   ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
 
@@ -2151,7 +2155,7 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
                           "audio_mic", kMicChoices, settings.audio_microphone, fonts, s, row_pad_y, false);
         ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
       } else if (current_tab == Tab::Controls) {
-        DrawControlsTab(controls, controls_ui, pads, fonts, s);
+        DrawControlsTab(controls, controls_ui, settings.eight_controller_mode, pads, fonts, s);
       } else if (current_tab == Tab::Multiplayer) {
         const int net = DrawMultiplayerTab(settings, net_ui, options.version, fonts, s, row_pad_y);
         if (net != 0)

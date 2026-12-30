@@ -46,6 +46,7 @@ void TestDefaultsAndPresets() {
   CHECK(def.audio_microphone == true);
   CHECK(def.compile_mode == "play");
   CHECK(def.settings_at_start == true);
+  CHECK(def.eight_controller_mode == false);
   CHECK(gp7::DetectPerformancePreset(def) == gp7::PerformancePreset::Balanced);
 
   gp7::SettingsValues v = def;
@@ -190,6 +191,7 @@ void TestAtomicRoundTrip() {
   loaded.audio_mute = true;
   loaded.audio_microphone = false;
   loaded.settings_at_start = false;
+  loaded.eight_controller_mode = true;
 
   CHECK(gp7::SaveSettingsToUserDir(temp_dir, loaded, &err));
   CHECK(err.empty());
@@ -206,6 +208,7 @@ void TestAtomicRoundTrip() {
   CHECK(raw.find("microphone=false\n") != std::string::npos);
   CHECK(raw.find("compile_mode=first\n") != std::string::npos);
   CHECK(raw.find("settings_at_start=false\n") != std::string::npos);
+  CHECK(raw.find("eight_controller_mode=true\n") != std::string::npos);
 
   gp7::SettingsValues reloaded = gp7::LoadSettingsFromUserDir(temp_dir, &err);
   CHECK(err.empty());
@@ -224,6 +227,7 @@ void TestAtomicRoundTrip() {
   CHECK(reloaded.audio_mute == true);
   CHECK(reloaded.audio_microphone == false);
   CHECK(reloaded.settings_at_start == false);
+  CHECK(reloaded.eight_controller_mode == true);
   CHECK(reloaded.language == "italian");
   CHECK(reloaded.compile_mode == "first");
 

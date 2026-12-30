@@ -350,6 +350,15 @@ if(TARGET gp7-controls-test)
   endforeach()
 endif()
 
+# Header-only 8-controller multiplexer unit test (no SDL dependency).
+add_executable(gp7-party-input-test tests/party_input_test.cpp)
+set_target_properties(gp7-party-input-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(gp7-party-input-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
 # Test of save path resolution, copy-only migration, SRAM write-back and backups (tests/test_save_paths.py).
 add_executable(gp7-save-paths-test tests/save_paths_test.cpp src/save_paths.cpp)
 set_target_properties(gp7-save-paths-test PROPERTIES

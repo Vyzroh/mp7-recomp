@@ -101,19 +101,19 @@ int main() {
     const auto r2 = gp7::ResolveSaveRoot({explicit_dir, user, false}, env);
     CHECK(r2.root == explicit_dir && r2.reason == "--save-dir");
 
-    // Interactive without --save-dir uses Documents\My Games\Mario Party 7 Recompiled.
+    // --user-dir takes precedence over Documents (truly portable saves on all OSes).
     const auto r3 = gp7::ResolveSaveRoot({{}, user, true}, env);
-    CHECK(r3.root == docs / "My Games" / "Mario Party 7 Recompiled");
-    CHECK(r3.reason.find("Documents") != std::string::npos);
+    CHECK(r3.root == user);
+    CHECK(r3.reason.find("portable") != std::string::npos);
 
-    // Interactive when Documents is unavailable falls back to --user-dir.
-    const gp7::SavePathEnv no_docs{fs::path{}, tmp.path / "FakeLocal"};
-    const auto r4 = gp7::ResolveSaveRoot({{}, user, true}, no_docs);
-    CHECK(r4.root == user);
+    // Without --save-dir or --user-dir, interactive runs fall back to Documents\My Games\Mario Party 7 Recompiled.
+    const auto r3_docs = gp7::ResolveSaveRoot({{}, {}, true}, env);
+    CHECK(r3_docs.root == docs / "My Games" / "Mario Party 7 Recompiled");
+    CHECK(r3_docs.reason.find("Documents") != std::string::npos);
 
-    // Without Documents, the data folder (XDG on Linux) comes before --user-dir.
+    // Without Documents or --user-dir, the data folder (XDG on Linux) is used.
     const gp7::SavePathEnv data_only{fs::path{}, tmp.path / "FakeLocal", tmp.path / "FakeData"};
-    const auto r7 = gp7::ResolveSaveRoot({{}, user, true}, data_only);
+    const auto r7 = gp7::ResolveSaveRoot({{}, {}, true}, data_only);
     CHECK(r7.root == tmp.path / "FakeData" / "Mario Party 7 Recompiled");
 
     // Non-interactive (automation) uses --user-dir and never Documents.
@@ -123,6 +123,11 @@ int main() {
     // Non-interactive with no --user-dir returns empty root.
     const auto r6 = gp7::ResolveSaveRoot({{}, {}, false}, env);
     CHECK(r6.root.empty());
+
+    // Interactive with no --user-dir and no Documents returns empty root.
+    const gp7::SavePathEnv no_docs{fs::path{}, tmp.path / "FakeLocal"};
+    const auto r4 = gp7::ResolveSaveRoot({{}, {}, true}, no_docs);
+    CHECK(r4.root.empty());
   }
 
   // 2. GCI validation.
@@ -386,7 +391,7 @@ int main() {
     const fs::path local_app = case_dir / fs::path(L"Local_\u00E9\u0416");
     const gp7::SavePathEnv env{docs, local_app};
 
-    const auto resolved = gp7::ResolveSaveRoot({{}, user_dir, true}, env);
+    const auto resolved = gp7::ResolveSaveRoot({{}, {}, true}, env);
     const fs::path save_root = resolved.root;
     const std::string utf8_root = gp7::PathToUtf8(save_root);
     CHECK(!utf8_root.empty());
@@ -478,6 +483,39 @@ int main() {
     CHECK(gp7::BackupSaves(root, 1, "20261222-000004"));
     CHECK(!fs::exists(backups / "20261222-000001"));
     CHECK(fs::is_directory(backups / "EUR" / "20261222-000003"));
+  }
+
+  // 13. Portable migration from Documents/My Games/Mario Party 7 Recompiled into user_dir.
+  {
+    const fs::path case_dir = tmp.path / "portable_docs_migrate";
+    const fs::path docs = case_dir / "Docs";
+    const fs::path docs_root = docs / "My Games" / "Mario Party 7 Recompiled";
+    const fs::path user_dir = case_dir / "PortableUser";
+    const gp7::SavePathEnv env{docs, case_dir / "Local"};
+
+    const auto docs_gci = MakeGci("GP7E", 6, 0x88);
+    const std::vector<std::uint8_t> docs_sram(68, 0x77);
+    const fs::path docs_gci_path = docs_root / "GC" / "USA" / "Card A" / "01-GP7E-MARIPA7.gci";
+    const fs::path docs_sram_path = docs_root / "GC" / "SRAM.raw";
+    WriteBytes(docs_gci_path, docs_gci);
+    WriteBytes(docs_sram_path, docs_sram);
+
+    // Portable user_dir with empty GC/ copies from Documents without modifying or deleting originals.
+    const auto mig = gp7::MigrateSavesIfNeeded(user_dir, user_dir, case_dir / "Exe", env);
+    CHECK(mig.migrated);
+    CHECK(mig.source_root == docs_root);
+    CHECK(ReadBytes(user_dir / "GC" / "USA" / "Card A" / "01-GP7E-MARIPA7.gci") == docs_gci);
+    CHECK(ReadBytes(user_dir / "GC" / "SRAM.raw") == docs_sram);
+    CHECK(ReadBytes(docs_gci_path) == docs_gci);
+    CHECK(ReadBytes(docs_sram_path) == docs_sram);
+
+    // Once user_dir has a valid save, migration does not overwrite it.
+    const auto newer_user_gci = MakeGci("GP7E", 6, 0x99);
+    WriteBytes(user_dir / "GC" / "USA" / "Card A" / "01-GP7E-MARIPA7.gci", newer_user_gci);
+    const auto mig2 = gp7::MigrateSavesIfNeeded(user_dir, user_dir, case_dir / "Exe", env);
+    CHECK(!mig2.migrated);
+    CHECK(ReadBytes(user_dir / "GC" / "USA" / "Card A" / "01-GP7E-MARIPA7.gci") == newer_user_gci);
+    CHECK(ReadBytes(docs_gci_path) == docs_gci);
   }
 
   if (g_failed) {

@@ -16,9 +16,11 @@ class Window {
 public:
   // Nullptr, with a line on stderr, if SDL or the window can't start.
   // `controls` is the key and gamepad layout (config.ini [Controls]); the defaults if omitted.
+  // When `party_mode` is true, up to 8 controllers share the 4 GameCube ports (2 per port).
   static std::unique_ptr<Window> Open(const std::string &title, int width, int height,
                                       bool fullscreen = false,
-                                      const ControlBindings &controls = DefaultControlBindings());
+                                      const ControlBindings &controls = DefaultControlBindings(),
+                                      bool party_mode = false, bool party_lobby = true);
   virtual ~Window() = default;
 
   // The native handle for the renderer (an HWND on Windows), and its kind:

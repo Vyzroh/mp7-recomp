@@ -48,6 +48,9 @@ struct SettingsValues {
 
   // [UI]
   bool settings_at_start = true;
+
+  // [Controls]
+  bool eight_controller_mode = false;
 };
 
 constexpr int kDefaultNetplayPort = 2626;

@@ -40,6 +40,9 @@ inline constexpr const char *kDefaultConfigIni =
     "compile_mode=play\n"
     "\n"
     "[UI]\n"
-    "settings_at_start=true\n";
+    "settings_at_start=true\n"
+    "\n"
+    "[Controls]\n"
+    "eight_controller_mode=false\n";
 
 }  // namespace gp7

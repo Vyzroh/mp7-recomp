@@ -185,6 +185,10 @@ void ParseSettingsFromText(const std::string &text, SettingsValues &values) {
       if (key == "settings_at_start") {
         ParseBool(val, &values.settings_at_start);
       }
+    } else if (section == "controls") {
+      if (key == "eight_controller_mode") {
+        ParseBool(val, &values.eight_controller_mode);
+      }
     }
   }
 }
@@ -486,6 +490,7 @@ bool SaveSettingsToUserDir(const std::filesystem::path &user_dir,
       {"Game", "language", values.language},
       {"Setup", "compile_mode", values.compile_mode == "first" ? "first" : "play"},
       {"UI", "settings_at_start", values.settings_at_start ? "true" : "false"},
+      {"Controls", "eight_controller_mode", values.eight_controller_mode ? "true" : "false"},
   };
   std::vector<IniUpdate> all = updates;
   // Netplay: only what config.ini's reader accepts (a bad value would stop the game from

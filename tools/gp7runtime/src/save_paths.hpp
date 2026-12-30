@@ -60,9 +60,9 @@ std::filesystem::path SystemLocalAppDataDir();
 
 // Resolves which folder holds GC/ (USA/Card A, SRAM.raw, Backups, Netplay):
 //   1. --save-dir <folder> overrides everything (used by RecompLauncher: --save-dir {data}).
-//   2. Interactive runs use <Documents>/My Games/Mario Party 7 Recompiled; without a
-//      Documents folder (not on Windows) <XDG data>/Mario Party 7 Recompiled.
-//   3. Non-interactive/automation runs use --user-dir (never touching Documents).
+//   2. --user-dir <folder> (truly portable! Saves live in {user}/GC/ on all OSes).
+//   3. <Documents>/My Games/Mario Party 7 Recompiled (fallback when neither flag is given).
+//   4. OS data folder fallback (<XDG data>/Mario Party 7 Recompiled on non-Windows).
 // Call this from UI code (e.g. settings_ui.cpp) with interactive=true to display the
 // active save folder.
 SaveRootResult ResolveSaveRoot(const SaveRootQuery &query, const SavePathEnv &env = {});
@@ -86,8 +86,9 @@ struct MigrationResult {
 // Copy-only migration into `save_root` when `save_root/GC/USA/Card A` has no valid GP7E .gci.
 // Searches candidate roots in order:
 //   1. user_dir
-//   2. <LocalAppData>/MP7Recomp
-//   3. exe_dir / "user"
+//   2. <Documents>/My Games/Mario Party 7 Recompiled
+//   3. <LocalAppData>/MP7Recomp
+//   4. exe_dir / "user"
 // Picks the candidate whose newest valid GP7E .gci has the latest modification time (ties
 // keep the earlier candidate), copies its valid GP7E .gci files plus GC/SRAM.raw (if present),
 // writes GC/migrated-from.txt, and never (another region: its own folder, code and SRAM file,

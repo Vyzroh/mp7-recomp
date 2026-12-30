@@ -35,6 +35,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -1006,12 +1007,39 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show)
   if (command_line && wcsstr(command_line, L"--self-test"))
     return 0;
 
+  g_exe_dir = ExecutableDirectory();
+
+  // Direct launch shortcut for Playnite/Steam: skip the setup window when already set up.
+  if (command_line && std::wstring_view(command_line) == L"--play" && IsSetUp(g_exe_dir))
+  {
+    const fs::path runner = g_exe_dir / kRunnerExe;
+    std::wstring command = BuildCommandLine({runner.wstring(),
+                                             L"--game",
+                                             (g_exe_dir / L"user" / L"Game").wstring(),
+                                             L"--user-dir",
+                                             (g_exe_dir / L"user").wstring(),
+                                             L"--window",
+                                             L"--fullscreen",
+                                             L"--skip-settings"});
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    const std::wstring work_dir = g_exe_dir.wstring();
+    if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        work_dir.c_str(), &startup, &process))
+      return 1;
+    CloseHandle(process.hThread);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(process.hProcess, &exit_code);
+    CloseHandle(process.hProcess);
+    return static_cast<int>(exit_code);
+  }
+
   EnableDpiAwareness();
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
   INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
   InitCommonControlsEx(&controls);
-
-  g_exe_dir = ExecutableDirectory();
 
   g_job = CreateJobObjectW(nullptr, nullptr);
   if (g_job)

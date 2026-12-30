@@ -155,6 +155,80 @@ int main(int argc, char **) {
   SDL_PushEvent(&close);
   CHECK(!window->Pump());
   window.reset();
+
+  // 8-controller split mode test (no lobby UI).
+  {
+    Motor p8_motors[8];
+    SDL_JoystickID p8_ids[8];
+    for (int i = 0; i < 8; ++i) {
+      p8_ids[i] = Attach(&p8_motors[i]);
+      CHECK(p8_ids[i] != 0);
+    }
+    auto w8 = gp7::Window::Open("MP7 8P pad test", 320, 240, false,
+                                gp7::DefaultControlBindings(), /*party_mode=*/true,
+                                /*party_lobby=*/false);
+    if (!w8) {
+      std::printf("no 8p window\n");
+      return 2;
+    }
+    PumpAll(*w8);
+    for (int port = 0; port < 4; ++port)
+      CHECK(w8->Pad(port).isConnected);
+
+    // Team 1 (port 0): left stick X=255, right C-stick X=255, shared face buttons A/B, L/R.
+    Stick(p8_ids[0], SDL_GAMEPAD_AXIS_LEFTX, 32767);
+    Stick(p8_ids[0], SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32767);
+    Press(p8_ids[0], SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Stick(p8_ids[1], SDL_GAMEPAD_AXIS_RIGHTX, 32767);
+    Stick(p8_ids[1], SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767);
+    Press(p8_ids[1], SDL_GAMEPAD_BUTTON_EAST, true);
+    PumpAll(*w8);
+
+    const GCPadStatus t1 = w8->Pad(0);
+    CHECK(t1.stickX == 255);
+    CHECK(t1.substickX == 255);
+    CHECK(t1.triggerLeft == 255 && t1.triggerRight == 255);
+    CHECK((t1.button & PAD_BUTTON_A) != 0 && (t1.button & PAD_BUTTON_B) != 0);
+    CHECK((t1.button & PAD_TRIGGER_L) != 0 && (t1.button & PAD_TRIGGER_R) != 0);
+    // MicButton stays disabled in 8-controller mode.
+    CHECK(!w8->MicButton());
+
+    // Team 1 Left presses Back -> full-pad ownership for Left.
+    Press(p8_ids[0], SDL_GAMEPAD_BUTTON_BACK, true);
+    PumpAll(*w8);
+    const GCPadStatus t1_full = w8->Pad(0);
+    CHECK(t1_full.stickX == 255 && t1_full.substickX == 128);
+    CHECK((t1_full.button & PAD_BUTTON_A) != 0 && (t1_full.button & PAD_BUTTON_B) == 0);
+    Press(p8_ids[0], SDL_GAMEPAD_BUTTON_BACK, false);
+
+    // F9 restores split controls.
+    Key(SDL_SCANCODE_F9);
+    PumpAll(*w8);
+    const GCPadStatus t1_split = w8->Pad(0);
+    CHECK(t1_split.stickX == 255 && t1_split.substickX == 255);
+    CHECK((t1_split.button & PAD_BUTTON_B) != 0);
+
+    // Disconnect Team 1 Right: stick stays centered (128), Team 1 stays connected via Left.
+    SDL_DetachVirtualJoystick(p8_ids[1]);
+    PumpAll(*w8);
+    const GCPadStatus t1_half = w8->Pad(0);
+    CHECK(t1_half.isConnected);
+    CHECK(t1_half.stickX == 255 && t1_half.substickX == 128);
+
+    // Reconnect a new pad and press South -> reclaims the single empty seat.
+    p8_ids[1] = Attach(&p8_motors[1]);
+    PumpAll(*w8);
+    Press(p8_ids[1], SDL_GAMEPAD_BUTTON_SOUTH, true);
+    PumpAll(*w8);
+    Stick(p8_ids[1], SDL_GAMEPAD_AXIS_RIGHTX, -32767);
+    PumpAll(*w8);
+    CHECK(w8->Pad(0).substickX < 10);
+
+    for (int i = 0; i < 8; ++i)
+      SDL_DetachVirtualJoystick(p8_ids[i]);
+    w8.reset();
+  }
+
   std::printf(s_failed ? "%d checks failed\n" : "PASS\n", s_failed);
   return s_failed != 0;
 }

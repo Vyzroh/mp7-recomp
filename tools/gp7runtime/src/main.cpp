@@ -595,6 +595,7 @@ int Run(int argc, char **argv) {
   bool headless_set = false, seconds_set = false, deterministic_flag = false, netplay_check_set = false;
   bool force_settings = false, skip_settings = false;
   bool no_mic = false, no_mic_set = false;
+  int party_mode_flag = -1;  // -1: config.ini decides, 0: --no-8p, 1: --8p / --8pm
   int pin_threads = -1;  // -1: on with --window (one game on the PC), off for batches
   std::uint64_t rtc = 0;
   bool rtc_set = false;
@@ -678,6 +679,8 @@ int Run(int argc, char **argv) {
     else if (arg == "--no-show-fps") show_fps_flag = 0;
     // The runner's flags the launcher still passes: nothing to do here.
     else if (arg == "--no-mic") { no_mic = true; no_mic_set = true; }
+    else if (arg == "--8p" || arg == "--8pm") party_mode_flag = 1;
+    else if (arg == "--no-8p") party_mode_flag = 0;
     else if (arg == "--allow-interpreter" || arg == "--auto-controllers" ||
              arg == "--no-mods" || arg == "--no-fallback") {}
     else if (arg == "--replay") script = value();
@@ -854,6 +857,13 @@ int Run(int argc, char **argv) {
       mute = true;
     if (!no_mic_set && !ui_settings.audio_microphone)
       no_mic = true;
+  }
+  const bool party_mode = party_mode_flag >= 0 ? (party_mode_flag == 1)
+                                               : (have_config && ui_settings.eight_controller_mode);
+  if (party_mode) {
+    // Back/Select is reserved for full-pad handoff in 8-controller split mode.
+    no_mic = true;
+    no_mic_set = true;
   }
   // Netplay settings: flags, else config.ini's Netplay/*, else the defaults. The form
   // of --netplay-menu starts from these and its answer replaces them.
@@ -1471,7 +1481,8 @@ int Run(int argc, char **argv) {
       // Key and gamepad layout: config.ini [Controls] (local only, never sent to a peer).
       window = gp7::Window::Open("Mario Party 7", wide ? 1280 : 960, 720, fullscreen,
                                  user_path.empty() ? gp7::DefaultControlBindings()
-                                                   : gp7::LoadControlsFromUserDir(user_path));
+                                                   : gp7::LoadControlsFromUserDir(user_path),
+                                 party_mode);
       if (!window)
         return kCouldNotStart;
     }
