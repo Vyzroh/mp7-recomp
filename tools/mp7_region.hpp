@@ -188,6 +188,15 @@ struct Region {
     std::uint32_t minigame_table;
   } start_at;
 
+  struct Randomizer {
+    std::uint32_t minigame_table;
+    std::uint32_t capsule_table;
+    std::uint32_t space_array;
+    std::uint32_t space_count;
+    std::uint32_t space_group;
+    std::uint32_t gw_player;
+  } randomizer;
+
   struct RealModeSnippet {
     const char *name;
     std::uint32_t address;

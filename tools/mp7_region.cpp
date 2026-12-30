@@ -65,6 +65,10 @@ constexpr Region kUsa = {
     // start_at
     {0x80257264u, 0x802F2F3Cu, 0x802F2290u,
      0x80290C48u, 0x80259DF0u},
+    // randomizer
+    {0x80259DF0u, 0x80274488u,
+     0x802F3B70u, 0x802F3B78u,
+     0x802F3B7Cu, 0x80290C98u},
     // real_mode
     {{
         {"os_vector", 0x8009E244u, 0x98u, "ad0085fa71c343cfe39f077065b258b004d6e04e", 106},
@@ -134,6 +138,10 @@ constexpr Region kEurope = {
     // start_at
     {0x8025C6ACu, 0x80315CFCu, 0x80314FF0u,
      0x802B3748u, 0x8025F28Cu},
+    // randomizer
+    {0x8025F28Cu, 0x80296F88u,
+     0x80316930u, 0x80316938u,
+     0x8031693Cu, 0x802B3798u},
     // real_mode
     {{
         {"os_vector", 0x800A3190u, 0x98u, "db0876a3400c65f79971d7ec9a28fdfcc5715577", 106},
@@ -203,6 +211,10 @@ constexpr Region kJapan = {
     // start_at
     {0x80257F94u, 0x802F3D3Cu, 0x802F3090u,
      0x802919E8u, 0x8025AB2Cu},
+    // randomizer
+    {0x8025AB2Cu, 0x80275228u,
+     0x802F4970u, 0x802F4978u,
+     0x802F497Cu, 0x80291A38u},
     // real_mode
     {{
         {"os_vector", 0x8009E7D0u, 0x98u, "9ed984b3f94134b4a83f97c226fa371dadbdee69", 106},

@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -156,8 +157,9 @@ enum class Tab {
   Audio = 2,
   Controls = 3,
   Multiplayer = 4,
+  Randomizer = 5,
 };
-constexpr int kTabCount = 5;
+constexpr int kTabCount = 6;
 
 const char *TabName(Tab tab) {
   switch (tab) {
@@ -166,6 +168,7 @@ const char *TabName(Tab tab) {
     case Tab::Audio: return "Audio";
     case Tab::Controls: return "Controls";
     case Tab::Multiplayer: return "Multiplayer";
+    case Tab::Randomizer: return "Randomizer (WIP)";
   }
   return "";
 }
@@ -177,6 +180,7 @@ const char *TabEyebrow(Tab tab) {
     case Tab::Audio: return "03 // AUDIO";
     case Tab::Controls: return "04 // CONTROLS";
     case Tab::Multiplayer: return "05 // MULTIPLAYER";
+    case Tab::Randomizer: return "06 // RANDOMIZER (WIP)";
   }
   return "";
 }
@@ -188,6 +192,7 @@ const char *TabScreenshotName(Tab tab) {
     case Tab::Audio: return "03_audio.bmp";
     case Tab::Controls: return "04_controls.bmp";
     case Tab::Multiplayer: return "05_multiplayer.bmp";
+    case Tab::Randomizer: return "06_randomizer.bmp";
   }
   return "tab.bmp";
 }
@@ -203,6 +208,8 @@ std::optional<Tab> ParseTabName(std::string_view name) {
     return Tab::Controls;
   if (name == "multiplayer" || name == "Multiplayer")
     return Tab::Multiplayer;
+  if (name == "randomizer" || name == "Randomizer" || name == "randomizer_wip")
+    return Tab::Randomizer;
   return std::nullopt;
 }
 
@@ -1900,6 +1907,9 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
   net_ui.has_tailscale = std::any_of(net_ui.local_addrs.begin(), net_ui.local_addrs.end(),
                                      [](const LocalAddress &a) { return a.kind == AddressKind::Tailscale; });
   net_ui.demo_copied = options.demo_copied;
+  char rand_seed_buf[16] = {};
+  std::snprintf(rand_seed_buf, sizeof(rand_seed_buf), "%u",
+                settings.randomizer_seed == 0 ? 1u : settings.randomizer_seed);
   int nav_cooldown = 0;  // frames the gamepad stays out of the window's navigation after a capture
   Tab current_tab = Tab::Display;
   SettingsResult result = SettingsResult::Quit;
@@ -2319,6 +2329,73 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
                                            all_pads, options.version, fonts, s, row_pad_y);
         if (net != 0)
           request_net = net;
+      } else if (current_tab == Tab::Randomizer) {
+        DrawSectionHeader(
+            "Randomizer (WIP)", TabEyebrow(Tab::Randomizer),
+            "Experimental runtime randomizer (work in progress). Game files are never modified; achievements are marked Casual while enabled.",
+            fonts, s);
+        DrawToggleRow("Enable Randomizer (WIP)",
+                      "Applies deterministic randomization in memory using the seed below.",
+                      "randomizer_enabled", settings.randomizer_enabled, fonts, s, row_pad_y,
+                      settings.randomizer_enabled);
+        if (settings.randomizer_enabled) {
+          // Seed input + New Seed button row
+          {
+            const float avail_w = ImGui::GetContentRegionAvail().x;
+            const ImVec2 row_pos = ImGui::GetCursorScreenPos();
+            const float btn_w = 112.0f * s;
+            const float btn_h = 32.0f * s;
+            const float field_w = 148.0f * s;
+            const float gap = 10.0f * s;
+            const float right_w = field_w + gap + btn_w;
+            const float left_max_w = std::max(140.0f * s, avail_w - right_w - 28.0f * s);
+            const char *label = "Seed";
+            const char *help = "Same seed gives identical shuffles across Windows, Linux, and macOS (required to match in netplay).";
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            const float title_sz = ImGui::GetFontSize();
+            const float help_sz = ImGui::GetFontSize() * 0.88f;
+            const ImVec2 help_rect = fonts.regular->CalcTextSizeA(help_sz, left_max_w, left_max_w, help);
+            const float text_gap = 4.0f * s;
+            const float text_block_h = title_sz + text_gap + help_rect.y;
+            const float row_h = std::max(text_block_h, btn_h) + row_pad_y * 2.0f;
+            const float text_top = row_pos.y + (row_h - text_block_h) * 0.5f;
+            dl->AddText(fonts.semibold, title_sz, ImVec2(row_pos.x, text_top),
+                        ImGui::ColorConvertFloat4ToU32(kColText), label);
+            dl->AddText(fonts.regular, help_sz, ImVec2(row_pos.x, text_top + title_sz + text_gap),
+                        ImGui::ColorConvertFloat4ToU32(kColTextMuted), help, nullptr, left_max_w);
+
+            const float ctrl_y = row_pos.y + (row_h - btn_h) * 0.5f;
+            ImGui::SetCursorScreenPos(ImVec2(row_pos.x + avail_w - right_w, ctrl_y));
+            DrawPillInput("##randomizer_seed", rand_seed_buf, sizeof(rand_seed_buf), field_w, "12345",
+                          ImGuiInputTextFlags_CharsDecimal, s);
+            ImGui::SetCursorScreenPos(ImVec2(row_pos.x + avail_w - btn_w, ctrl_y));
+            if (DrawPillButton("New Seed", ImVec2(btn_w, btn_h), false, fonts, s)) {
+              std::random_device rd;
+              const std::uint32_t fresh = 100000u + (rd() % 900000u);
+              settings.randomizer_seed = fresh;
+              std::snprintf(rand_seed_buf, sizeof(rand_seed_buf), "%u", fresh);
+            }
+            ImGui::SetCursorScreenPos(ImVec2(row_pos.x, row_pos.y + row_h));
+            DrawHorizontalDivider(avail_w, ImGui::ColorConvertFloat4ToU32(kColDivider));
+          }
+          DrawToggleRow("Shuffle Minigames",
+                        "Shuffles minigames within each category so teams and previews stay intact.",
+                        "randomizer_shuffle_minigames", settings.randomizer_shuffle_minigames,
+                        fonts, s, row_pad_y, true);
+          DrawToggleRow("Shuffle Board Spaces",
+                        "Shuffles Blue, Red, Duel, DK, and Bowser spaces while keeping Start, Star, Shop, and ? spaces safe.",
+                        "randomizer_shuffle_board_spaces", settings.randomizer_shuffle_board_spaces,
+                        fonts, s, row_pad_y, true);
+          DrawToggleRow("Randomize Orb Prices",
+                        "Randomizes Orb Shop prices between 5 and 30 coins.",
+                        "randomizer_randomize_orb_prices", settings.randomizer_randomize_orb_prices,
+                        fonts, s, row_pad_y, true);
+          DrawToggleRow("Random Starting Coins",
+                        "Gives each player a random starting coin total (5-50) when a board begins.",
+                        "randomizer_randomize_starting_coins", settings.randomizer_randomize_starting_coins,
+                        fonts, s, row_pad_y, false);
+        }
+        ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
       }
     }
     ImGui::EndChild();
@@ -2372,6 +2449,7 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
         settings.netplay_address = keep.netplay_address;
         settings.netplay_port = keep.netplay_port;
         settings.netplay_buffer = keep.netplay_buffer;
+        std::snprintf(rand_seed_buf, sizeof(rand_seed_buf), "%u", settings.randomizer_seed);
         save_error.clear();
       }
       ImGui::SetCursorScreenPos(ImVec2(right_x + restore_w + gap, btn_y));
@@ -2577,6 +2655,16 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
         settings.netplay_nickname = nick;
       if (port_ok)
         settings.netplay_port = port;
+      {
+        std::string seed_text = rand_seed_buf;
+        try {
+          std::size_t pos = 0;
+          const unsigned long long parsed = std::stoull(seed_text, &pos);
+          if (pos == seed_text.size() && parsed <= 0xFFFFFFFFull)
+            settings.randomizer_seed = parsed == 0 ? 1u : static_cast<std::uint32_t>(parsed);
+        } catch (...) {
+        }
+      }
       if (net == 2 && addr_ok) {
         settings.netplay_address = host_address;
         if (host_port > 0)

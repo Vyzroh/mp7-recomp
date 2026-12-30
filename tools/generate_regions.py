@@ -35,6 +35,14 @@ REGION_META = {
         "mic_block_size": 104,
         "status_watch_table": 0x80244B30,
         "block_wait_helper": 0x8000E864,
+        "randomizer": {
+            "minigame_table": 0x80259DF0,
+            "capsule_table": 0x80274488,
+            "space_array": 0x802F3B70,
+            "space_count": 0x802F3B78,
+            "space_group": 0x802F3B7C,
+            "gw_player": 0x80290C98,
+        },
         "real_mode_sha1": {
             "os_vector": "ad0085fa71c343cfe39f077065b258b004d6e04e",
             "os_syscall": "d4f8f6b99dcdb630f2d88a0528948377c375558e",
@@ -53,6 +61,14 @@ REGION_META = {
         "mic_block_size": 108,
         "status_watch_table": 0x80249D30,
         "block_wait_helper": 0x8000E838,
+        "randomizer": {
+            "minigame_table": 0x8025F28C,
+            "capsule_table": 0x80296F88,
+            "space_array": 0x80316930,
+            "space_count": 0x80316938,
+            "space_group": 0x8031693C,
+            "gw_player": 0x802B3798,
+        },
     },
     "GP7J01": {
         "id": "GP7J01",
@@ -65,6 +81,14 @@ REGION_META = {
         "mic_block_size": 108,
         "status_watch_table": 0x802456B0,
         "block_wait_helper": 0x8000E864,
+        "randomizer": {
+            "minigame_table": 0x8025AB2C,
+            "capsule_table": 0x80275228,
+            "space_array": 0x802F4970,
+            "space_count": 0x802F4978,
+            "space_group": 0x802F497C,
+            "gw_player": 0x80291A38,
+        },
     },
 }
 
@@ -284,6 +308,7 @@ def extract_region(json_data: dict, use_usa: bool, meta: dict) -> dict:
             "player_config": addr(start_at, "start_at.kPlayerConfig"),
             "minigame_table": addr(start_at, "start_at.kMinigameTable"),
         },
+        "randomizer": meta["randomizer"],
         "real_mode": rm_list,
     }
 
@@ -299,6 +324,7 @@ def format_region_cpp(var_name: str, r: dict) -> str:
     a = r["audio"]
     co = r["core"]
     sa = r["start_at"]
+    rz = r["randomizer"]
 
     lines = [
         f"constexpr Region {var_name} = {{",
@@ -362,6 +388,10 @@ def format_region_cpp(var_name: str, r: dict) -> str:
         f"    // start_at",
         f"    {{{hex32(sa['overlay_table'])}, {hex32(sa['current_overlay'])}, {hex32(sa['previous_overlay'])},",
         f"     {hex32(sa['player_config'])}, {hex32(sa['minigame_table'])}}},",
+        f"    // randomizer",
+        f"    {{{hex32(rz['minigame_table'])}, {hex32(rz['capsule_table'])},",
+        f"     {hex32(rz['space_array'])}, {hex32(rz['space_count'])},",
+        f"     {hex32(rz['space_group'])}, {hex32(rz['gw_player'])}}},",
         f"    // real_mode",
         f"    {{{{",
     ]

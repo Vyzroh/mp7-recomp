@@ -20,6 +20,7 @@
 #include "mp7_start_at_core.hpp"
 #include "mic_cubeb.hpp"
 #include "netplay.hpp"
+#include "randomizer.hpp"
 #include "save_paths.hpp"
 #include "window_sdl.hpp"
 
@@ -72,7 +73,8 @@ public:
   // Run; the library is polled at every VI field and stopped by ShutdownAchievements().
   bool StartAchievements() {
     return m_achievements.Start(m_core.Ram(), m_core.RamSize(), m_start_at ? "start-at" : nullptr,
-                                m_cheats && m_cheats->Any() ? "cheats" : nullptr);
+                                m_cheats && m_cheats->Any() ? "cheats" : nullptr,
+                                m_randomizer && m_randomizer->Config().enabled ? "randomizer" : nullptr);
   }
   // The field length of the picture mode the game runs in, from the VI (ViFieldCycles), for the
   // pace of a netplay window. Without it, 59.94 fields a second.
@@ -83,6 +85,11 @@ public:
   // Player cheat codes (cheats.hpp), applied first at every VI field. Null for none.
   void SetCheats(cheats::Engine *engine) {
     m_cheats = engine;
+    m_core.SetFieldHook(OnField, this);
+  }
+  // Runtime randomizer (randomizer.hpp), applied at every VI field alongside cheats. Null for none.
+  void SetRandomizer(Randomizer *randomizer) {
+    m_randomizer = randomizer;
     m_core.SetFieldHook(OnField, this);
   }
   void ShutdownAchievements() { m_achievements.Shutdown(); }
@@ -223,6 +230,7 @@ private:
   bool m_start_failed = false;
   Achievements m_achievements;
   cheats::Engine *m_cheats = nullptr;
+  Randomizer *m_randomizer = nullptr;
   static void OnField(void *context, u64 field);
   // This side's pad at a local port for a field: window, replay script.
   GCPadStatus LocalPad(u32 port, u64 field);

@@ -86,6 +86,7 @@
 #include "netplay_config.hpp"
 #include "pack_manager.hpp"
 #include "pack_status.hpp"
+#include "randomizer.hpp"
 #include "save_paths.hpp"
 #include "savestate.hpp"
 #include "settings_config.hpp"
@@ -180,6 +181,7 @@ int Usage(std::FILE *out = stderr) {
                "        backend and options, then exit; no game)\n"
                "       [--shader-seed <folder>]  (pipeline lists to merge, default <exe dir>/ShaderSeed)\n"
                "       [--load-state <file>]  (load a native .gp7state file at startup; off in netplay)\n"
+               "       [--randomizer | --no-randomizer] [--randomizer-seed <n>]\n"
                "       [--test-crash <segv|abort|terminate|thread|stack>]  (for tests: trigger a crash)\n"
                "       [--test-freeze]  (for tests: pause the guest once so the watchdog fires)\n");
   return out == stdout ? gp7::kExitOk : kCouldNotStart;
@@ -596,6 +598,9 @@ int Run(int argc, char **argv) {
   bool force_settings = false, skip_settings = false;
   bool no_mic = false, no_mic_set = false;
   int party_mode_flag = -1;  // -1: config.ini decides, 0: --no-8p, 1: --8p / --8pm
+  int randomizer_flag = -1;  // -1: config.ini decides, 0: --no-randomizer, 1: --randomizer
+  bool randomizer_seed_set = false;
+  std::uint32_t randomizer_seed_flag = 12345;
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
   gp7::party::Seats configured_party_seats;
   bool party_seats_configured = false;
@@ -685,6 +690,24 @@ int Run(int argc, char **argv) {
     else if (arg == "--no-mic") { no_mic = true; no_mic_set = true; }
     else if (arg == "--8p" || arg == "--8pm") party_mode_flag = 1;
     else if (arg == "--no-8p") party_mode_flag = 0;
+    else if (arg == "--randomizer") randomizer_flag = 1;
+    else if (arg == "--no-randomizer") randomizer_flag = 0;
+    else if (arg == "--randomizer-seed") {
+      const std::string text = value();
+      try {
+        std::size_t used = 0;
+        const unsigned long long parsed = std::stoull(text, &used);
+        if (used == 0 || used != text.size() || parsed > 0xFFFFFFFFull) {
+          std::fprintf(stderr, "--randomizer-seed: unsigned 32-bit integer, not \"%s\"\n", text.c_str());
+          return Usage();
+        }
+        randomizer_seed_flag = parsed == 0 ? 1u : static_cast<std::uint32_t>(parsed);
+        randomizer_seed_set = true;
+      } catch (const std::exception &) {
+        std::fprintf(stderr, "--randomizer-seed: unsigned 32-bit integer, not \"%s\"\n", text.c_str());
+        return Usage();
+      }
+    }
     else if (arg == "--allow-interpreter" || arg == "--auto-controllers" ||
              arg == "--no-mods" || arg == "--no-fallback") {}
     else if (arg == "--replay") script = value();
@@ -1329,6 +1352,33 @@ int Run(int argc, char **argv) {
   if (cheats.Any())
     host.SetCheats(&cheats);
 
+  gp7::RandomizerConfig randomizer_config;
+  if (have_config) {
+    randomizer_config.enabled = ui_settings.randomizer_enabled;
+    randomizer_config.seed = ui_settings.randomizer_seed;
+    randomizer_config.shuffle_minigames = ui_settings.randomizer_shuffle_minigames;
+    randomizer_config.shuffle_board_spaces = ui_settings.randomizer_shuffle_board_spaces;
+    randomizer_config.randomize_orb_prices = ui_settings.randomizer_randomize_orb_prices;
+    randomizer_config.randomize_starting_coins = ui_settings.randomizer_randomize_starting_coins;
+  }
+  if (randomizer_flag >= 0)
+    randomizer_config.enabled = (randomizer_flag == 1);
+  if (randomizer_seed_set)
+    randomizer_config.seed = randomizer_seed_flag;
+  randomizer_config.allow_mic_spaces = !no_mic && !party_mode;
+
+  gp7::Randomizer randomizer(randomizer_config, region.randomizer);
+  if (randomizer_config.enabled) {
+    host.SetRandomizer(&randomizer);
+    std::printf("[native] randomizer: enabled seed=%u mg=%d sp=%d orb=%d coins=%d mic=%d\n",
+                randomizer_config.EffectiveSeed(),
+                randomizer_config.shuffle_minigames ? 1 : 0,
+                randomizer_config.shuffle_board_spaces ? 1 : 0,
+                randomizer_config.randomize_orb_prices ? 1 : 0,
+                randomizer_config.randomize_starting_coins ? 1 : 0,
+                randomizer_config.allow_mic_spaces ? 1 : 0);
+  }
+
   std::unique_ptr<gp7::Netplay> netplay;
   std::string fingerprint;
   gp7::Netplay::CardExchange card_exchange;
@@ -1378,6 +1428,10 @@ int Run(int argc, char **argv) {
                                         : Hex(gp7::Netplay::HashRam(
                                               reinterpret_cast<const std::uint8_t *>(codes.data()), codes.size()))) +
               "\n";
+      // Append randomizer fingerprint only when enabled so non-randomizer netplay stays compatible.
+      const std::string rand_fp = randomizer_config.Fingerprint();
+      if (!rand_fp.empty())
+        text += rand_fp + "\n";
       std::fprintf(stderr, "netplay: compatibility fingerprint %s\n",
                    Hex(gp7::Netplay::HashRam(reinterpret_cast<const std::uint8_t *>(text.data()), text.size())).c_str());
       return text;

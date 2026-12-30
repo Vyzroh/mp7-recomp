@@ -97,7 +97,13 @@
         "Game/language": "english",
         "Setup/compile_mode": "play",
         "UI/settings_at_start": "true",
-        "Controls/eight_controller_mode": "false"
+        "Controls/eight_controller_mode": "false",
+        "Randomizer/enabled": "false",
+        "Randomizer/seed": "12345",
+        "Randomizer/shuffle_minigames": "true",
+        "Randomizer/shuffle_board_spaces": "true",
+        "Randomizer/randomize_orb_prices": "true",
+        "Randomizer/randomize_starting_coins": "false"
       },
       "new": {
         "Video/resolution": "1280x720",
@@ -122,14 +128,21 @@
         "Game/language": "english",
         "Setup/compile_mode": "play",
         "UI/settings_at_start": "true",
-        "Controls/eight_controller_mode": "false"
+        "Controls/eight_controller_mode": "false",
+        "Randomizer/enabled": "false",
+        "Randomizer/seed": "12345",
+        "Randomizer/shuffle_minigames": "true",
+        "Randomizer/shuffle_board_spaces": "true",
+        "Randomizer/randomize_orb_prices": "true",
+        "Randomizer/randomize_starting_coins": "false"
       }
     }
   ],
   "groups": [
     { "id": "Display" },
     { "id": "Audio" },
-    { "id": "Multiplayer" }
+    { "id": "Multiplayer" },
+    { "id": "Randomizer (WIP)" }
   ],
   "settings": [
     {
@@ -391,6 +404,71 @@
         { "label": "6 frames", "set": { "Netplay/buffer": "6" } },
         { "label": "8 frames", "set": { "Netplay/buffer": "8" } }
       ]
+    },
+    {
+      "id": "randomizer_enabled",
+      "group": "Randomizer (WIP)",
+      "label": "Enable Randomizer (WIP)",
+      "help": "Experimental runtime randomizer. Game files are never modified; achievements are marked Casual while enabled.",
+      "choices": [
+        { "label": "Off", "set": { "Randomizer/enabled": "false" } },
+        { "label": "On (WIP)", "set": { "Randomizer/enabled": "true" } }
+      ],
+      "defaults": {
+        "Randomizer/enabled": "false"
+      }
+    },
+    {
+      "id": "randomizer_shuffle_minigames",
+      "group": "Randomizer (WIP)",
+      "label": "Shuffle Minigames",
+      "help": "Shuffles minigames within each category so teams and previews stay intact.",
+      "choices": [
+        { "label": "On", "set": { "Randomizer/shuffle_minigames": "true" } },
+        { "label": "Off", "set": { "Randomizer/shuffle_minigames": "false" } }
+      ],
+      "defaults": {
+        "Randomizer/shuffle_minigames": "true"
+      }
+    },
+    {
+      "id": "randomizer_shuffle_board_spaces",
+      "group": "Randomizer (WIP)",
+      "label": "Shuffle Board Spaces",
+      "help": "Shuffles Blue, Red, Duel, DK, and Bowser spaces while keeping Start, Star, Shop, and ? spaces safe.",
+      "choices": [
+        { "label": "On", "set": { "Randomizer/shuffle_board_spaces": "true" } },
+        { "label": "Off", "set": { "Randomizer/shuffle_board_spaces": "false" } }
+      ],
+      "defaults": {
+        "Randomizer/shuffle_board_spaces": "true"
+      }
+    },
+    {
+      "id": "randomizer_randomize_orb_prices",
+      "group": "Randomizer (WIP)",
+      "label": "Randomize Orb Prices",
+      "help": "Randomizes Orb Shop prices between 5 and 30 coins.",
+      "choices": [
+        { "label": "On", "set": { "Randomizer/randomize_orb_prices": "true" } },
+        { "label": "Off", "set": { "Randomizer/randomize_orb_prices": "false" } }
+      ],
+      "defaults": {
+        "Randomizer/randomize_orb_prices": "true"
+      }
+    },
+    {
+      "id": "randomizer_randomize_starting_coins",
+      "group": "Randomizer (WIP)",
+      "label": "Random Starting Coins",
+      "help": "Gives each player a random starting coin total (5-50) when a board begins.",
+      "choices": [
+        { "label": "Off", "set": { "Randomizer/randomize_starting_coins": "false" } },
+        { "label": "On", "set": { "Randomizer/randomize_starting_coins": "true" } }
+      ],
+      "defaults": {
+        "Randomizer/randomize_starting_coins": "false"
+      }
     }
   ],
   "looks": {

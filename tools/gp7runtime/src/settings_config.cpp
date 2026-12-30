@@ -189,6 +189,26 @@ void ParseSettingsFromText(const std::string &text, SettingsValues &values) {
       if (key == "eight_controller_mode") {
         ParseBool(val, &values.eight_controller_mode);
       }
+    } else if (section == "randomizer") {
+      if (key == "enabled") {
+        ParseBool(val, &values.randomizer_enabled);
+      } else if (key == "seed") {
+        try {
+          std::size_t pos = 0;
+          const unsigned long long parsed = std::stoull(raw_val, &pos);
+          if (pos == raw_val.size() && parsed <= 0xFFFFFFFFull)
+            values.randomizer_seed = parsed == 0 ? 1u : static_cast<std::uint32_t>(parsed);
+        } catch (...) {
+        }
+      } else if (key == "shuffle_minigames") {
+        ParseBool(val, &values.randomizer_shuffle_minigames);
+      } else if (key == "shuffle_board_spaces") {
+        ParseBool(val, &values.randomizer_shuffle_board_spaces);
+      } else if (key == "randomize_orb_prices") {
+        ParseBool(val, &values.randomizer_randomize_orb_prices);
+      } else if (key == "randomize_starting_coins") {
+        ParseBool(val, &values.randomizer_randomize_starting_coins);
+      }
     }
   }
 }
@@ -491,6 +511,12 @@ bool SaveSettingsToUserDir(const std::filesystem::path &user_dir,
       {"Setup", "compile_mode", values.compile_mode == "first" ? "first" : "play"},
       {"UI", "settings_at_start", values.settings_at_start ? "true" : "false"},
       {"Controls", "eight_controller_mode", values.eight_controller_mode ? "true" : "false"},
+      {"Randomizer", "enabled", values.randomizer_enabled ? "true" : "false"},
+      {"Randomizer", "seed", std::to_string(values.randomizer_seed == 0 ? 1u : values.randomizer_seed)},
+      {"Randomizer", "shuffle_minigames", values.randomizer_shuffle_minigames ? "true" : "false"},
+      {"Randomizer", "shuffle_board_spaces", values.randomizer_shuffle_board_spaces ? "true" : "false"},
+      {"Randomizer", "randomize_orb_prices", values.randomizer_randomize_orb_prices ? "true" : "false"},
+      {"Randomizer", "randomize_starting_coins", values.randomizer_randomize_starting_coins ? "true" : "false"},
   };
   std::vector<IniUpdate> all = updates;
   // Netplay: only what config.ini's reader accepts (a bad value would stop the game from

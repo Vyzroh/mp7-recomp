@@ -295,6 +295,8 @@ void NativeHost::OnField(void *context, u64 field) {
   // Cheat codes first, at the same point of every field on both netplay sides.
   if (self->m_cheats)
     self->m_cheats->Apply(self->m_core.Ram(), self->m_core.RamSize());
+  if (self->m_randomizer)
+    self->m_randomizer->OnField(self->m_core.Ram(), self->m_core.RamSize());
   self->m_achievements.Frame();
   if (self->m_start_at && !self->m_start_failed) {
     const auto press = [self](mp7::StartAtCore::Button button, bool down) {

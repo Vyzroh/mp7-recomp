@@ -43,6 +43,14 @@ inline constexpr const char *kDefaultConfigIni =
     "settings_at_start=true\n"
     "\n"
     "[Controls]\n"
-    "eight_controller_mode=false\n";
+    "eight_controller_mode=false\n"
+    "\n"
+    "[Randomizer]\n"
+    "enabled=false\n"
+    "seed=12345\n"
+    "shuffle_minigames=true\n"
+    "shuffle_board_spaces=true\n"
+    "randomize_orb_prices=true\n"
+    "randomize_starting_coins=false\n";
 
 }  // namespace gp7

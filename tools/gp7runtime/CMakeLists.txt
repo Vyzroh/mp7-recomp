@@ -49,6 +49,7 @@ add_executable(gp7-native
   src/savestate.cpp
   src/video_options.cpp
   src/settings_config.cpp
+  src/randomizer.cpp
   # Player Gecko / Action Replay codes; Dolphin's AR decrypter (Common only).
   src/cheats.cpp
   ${GP7RUNTIME_DOLPHIN}/Source/Core/Core/Cheats/ARDecrypt.cpp
@@ -249,6 +250,8 @@ if(TARGET imgui AND (TARGET SDL3::SDL3 OR TARGET SDL3::SDL3-static OR TARGET SDL
     src/local_addresses.cpp
     src/pack_manager.cpp
     src/pack_status.cpp
+    src/thread_placement.cpp
+    src/diag.cpp
     src/settings_ui.cpp
     src/compile_ui.cpp
     third_party/imgui_backends/imgui_impl_sdl3.cpp
@@ -283,7 +286,7 @@ if(TARGET imgui AND (TARGET SDL3::SDL3 OR TARGET SDL3::SDL3-static OR TARGET SDL
   endif()
   target_link_libraries(gp7-settings-ui-demo PRIVATE imgui common)
   if(WIN32)
-    target_link_libraries(gp7-settings-ui-demo PRIVATE ws2_32 iphlpapi)  # local_addresses.cpp
+    target_link_libraries(gp7-settings-ui-demo PRIVATE ws2_32 iphlpapi powrprof)  # local_addresses.cpp; diag.cpp
   endif()
   if(TARGET SDL3::SDL3)
     target_link_libraries(gp7-settings-ui-demo PRIVATE SDL3::SDL3)
@@ -358,6 +361,20 @@ set_target_properties(gp7-party-input-test PROPERTIES
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF)
 target_include_directories(gp7-party-input-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+# Runtime randomizer unit test (no SDL dependency).
+add_executable(gp7-randomizer-test
+  tests/randomizer_test.cpp
+  src/randomizer.cpp
+  ${GP7RUNTIME_ROOT}/tools/mp7_region.cpp)
+set_target_properties(gp7-randomizer-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(gp7-randomizer-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${GP7RUNTIME_ROOT}/tools")
 
 # Test of save path resolution, copy-only migration, SRAM write-back and backups (tests/test_save_paths.py).
 add_executable(gp7-save-paths-test tests/save_paths_test.cpp src/save_paths.cpp)

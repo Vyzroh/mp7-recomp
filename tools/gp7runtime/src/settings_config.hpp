@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -51,6 +52,14 @@ struct SettingsValues {
 
   // [Controls]
   bool eight_controller_mode = false;
+
+  // [Randomizer]
+  bool randomizer_enabled = false;
+  std::uint32_t randomizer_seed = 12345;
+  bool randomizer_shuffle_minigames = true;
+  bool randomizer_shuffle_board_spaces = true;
+  bool randomizer_randomize_orb_prices = true;
+  bool randomizer_randomize_starting_coins = false;
 };
 
 constexpr int kDefaultNetplayPort = 2626;

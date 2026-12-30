@@ -135,7 +135,7 @@ jobs:
             echo ::error::The Windows release must be built with MSVC.
             exit /b 1
           )
-          cmake --build build/mg --target dolrecomp gp7-native mp7-runner mp7-prepare mp7-setup-gui gp7-party-input-test gp7-save-paths-test gp7-settings-config-test gp7-window-pads-test
+          cmake --build build/mg --target dolrecomp gp7-native mp7-runner mp7-prepare mp7-setup-gui gp7-party-input-test gp7-save-paths-test gp7-settings-config-test gp7-randomizer-test gp7-window-pads-test
 
       - name: Run unit tests (Windows)
         if: runner.os == 'Windows'
@@ -144,13 +144,14 @@ jobs:
           build\mg\gp7-party-input-test.exe || exit /b 1
           build\mg\gp7-save-paths-test.exe || exit /b 1
           build\mg\gp7-settings-config-test.exe || exit /b 1
+          build\mg\gp7-randomizer-test.exe || exit /b 1
           build\mg\gp7-window-pads-test.exe || exit /b 1
 
       - name: Configure & build (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
           cmake -S . -B build/mg -G Ninja ${{ matrix.cmake_args }} -DGP7RUNTIME_WITH_GP7VIDEO=ON -DMP7_RECOMP_VERSION=${{ steps.ver.outputs.version }} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          cmake --build build/mg --target dolrecomp gp7-native mp7-runner mp7-prepare gp7-party-input-test gp7-save-paths-test gp7-settings-config-test gp7-window-pads-test
+          cmake --build build/mg --target dolrecomp gp7-native mp7-runner mp7-prepare gp7-party-input-test gp7-save-paths-test gp7-settings-config-test gp7-randomizer-test gp7-window-pads-test
 
       - name: Run unit tests (Linux / macOS)
         if: runner.os != 'Windows'
@@ -158,6 +159,7 @@ jobs:
           ./build/mg/gp7-party-input-test
           ./build/mg/gp7-save-paths-test
           ./build/mg/gp7-settings-config-test
+          ./build/mg/gp7-randomizer-test
           SDL_VIDEODRIVER=dummy ./build/mg/gp7-window-pads-test || echo "window_pads_test skipped/failed under dummy driver (exit $?)"
 
       - name: Package & audit clean RecompLauncher release archive

@@ -47,6 +47,12 @@ void TestDefaultsAndPresets() {
   CHECK(def.compile_mode == "play");
   CHECK(def.settings_at_start == true);
   CHECK(def.eight_controller_mode == false);
+  CHECK(def.randomizer_enabled == false);
+  CHECK(def.randomizer_seed == 12345u);
+  CHECK(def.randomizer_shuffle_minigames == true);
+  CHECK(def.randomizer_shuffle_board_spaces == true);
+  CHECK(def.randomizer_randomize_orb_prices == true);
+  CHECK(def.randomizer_randomize_starting_coins == false);
   CHECK(gp7::DetectPerformancePreset(def) == gp7::PerformancePreset::Balanced);
 
   gp7::SettingsValues v = def;
@@ -192,6 +198,12 @@ void TestAtomicRoundTrip() {
   loaded.audio_microphone = false;
   loaded.settings_at_start = false;
   loaded.eight_controller_mode = true;
+  loaded.randomizer_enabled = true;
+  loaded.randomizer_seed = 987654u;
+  loaded.randomizer_shuffle_minigames = false;
+  loaded.randomizer_shuffle_board_spaces = true;
+  loaded.randomizer_randomize_orb_prices = false;
+  loaded.randomizer_randomize_starting_coins = true;
 
   CHECK(gp7::SaveSettingsToUserDir(temp_dir, loaded, &err));
   CHECK(err.empty());
@@ -209,6 +221,11 @@ void TestAtomicRoundTrip() {
   CHECK(raw.find("compile_mode=first\n") != std::string::npos);
   CHECK(raw.find("settings_at_start=false\n") != std::string::npos);
   CHECK(raw.find("eight_controller_mode=true\n") != std::string::npos);
+  CHECK(raw.find("[Randomizer]\n") != std::string::npos);
+  CHECK(raw.find("enabled=true\n") != std::string::npos);
+  CHECK(raw.find("seed=987654\n") != std::string::npos);
+  CHECK(raw.find("shuffle_minigames=false\n") != std::string::npos);
+  CHECK(raw.find("randomize_starting_coins=true\n") != std::string::npos);
 
   gp7::SettingsValues reloaded = gp7::LoadSettingsFromUserDir(temp_dir, &err);
   CHECK(err.empty());
@@ -228,6 +245,12 @@ void TestAtomicRoundTrip() {
   CHECK(reloaded.audio_microphone == false);
   CHECK(reloaded.settings_at_start == false);
   CHECK(reloaded.eight_controller_mode == true);
+  CHECK(reloaded.randomizer_enabled == true);
+  CHECK(reloaded.randomizer_seed == 987654u);
+  CHECK(reloaded.randomizer_shuffle_minigames == false);
+  CHECK(reloaded.randomizer_shuffle_board_spaces == true);
+  CHECK(reloaded.randomizer_randomize_orb_prices == false);
+  CHECK(reloaded.randomizer_randomize_starting_coins == true);
   CHECK(reloaded.language == "italian");
   CHECK(reloaded.compile_mode == "first");
 
